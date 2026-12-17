@@ -1,0 +1,2 @@
+# expect-error: exponent
+print((-8.0) ** 0.5)

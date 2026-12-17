@@ -1,0 +1,10 @@
+# printf-style formatting: `*` takes the width or the precision from the argument tuple
+print("[%*d] [%-*d] [%*d]" % (6, 42, 6, 42, -6, 42))
+print("[%.*f] [%.*f] [%.*f]" % (2, 3.14159, 0, 2.5, -2, 3.14159))
+print("[%*.*f] [%-*.*f]" % (10, 3, 3.14159, 10, 3, 3.14159))
+print("[%*s] [%.*s] [%*.*s]" % (6, "ab", 1, "ab", 6, 1, "ab"))
+print("[%0*d] [%+*d]" % (6, 42, 6, 42))
+print("[%*d]" % (True, 5))
+print("[%*c]" % (4, 65))
+print("[%.*d] [%#.*x]" % (5, 42, 4, 255))
+print("[%*d]" % (0, 7))

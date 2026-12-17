@@ -1,0 +1,1663 @@
+# canopy design
+
+canopy translates a statically analysable subset of Python 3.12 into one C11 file and calls the
+system C compiler. This document is both the design record and the contract between the stages
+(lexer, parser, checker, emitter, runtime). `src/common.odin` holds the shared data definitions.
+
+**Correctness rule.** For every accepted program the binary has the same stdout and exit code as
+`python3`. If that cannot be guaranteed the compiler rejects the program with
+`file:line:col: error: message` (line, col 1-based). Rejecting is always fine; a silent difference is a bug.
+The first error aborts the compilation (`fatal` in `common.odin`), exit code 1.
+
+## Pipeline and files
+
+| stage | file | public entry |
+|---|---|---|
+| lexer | `src/lexer.odin` | `lex(src: []byte) -> #soa[dynamic]Token` |
+| parser | `src/parser.odin` | `parse()` reads `source`, `tokens`; fills `nodes`, `extra`, `module_root` |
+| checker | `src/checker.odin` | `check()` annotates the AST, fills `symbols`, `types` |
+| emitter | `src/emitter.odin` | `emit_c() -> string` (text lives in `c_arena`) |
+| driver | `src/main.odin` | `main` |
+
+Shared: `src/common.odin` (arenas, interning, token/node/type/symbol definitions, `fatal`),
+`src/debug.odin` (`dump_ast`, behind `--dump-ast`). Runtime: `runtime/rt.h`, `runtime/rt.c`.
+Helper procedures inside a stage's file are fine; each stage has exactly one entry point other files call.
+
+Build: `odin build src -out:canopy -vet -strict-style` (output `./canopy` at the repository root).
+
+<!-- dowel:claim key=driver-embedded-runtime kind=derived_fact supports=entity-04c327c557eb93bf -->
+Command line: `canopy file.py -o out` | `--emit-c out.c` | `--cc <path>` (default `cc`) |
+`--dump-tokens` | `--dump-ast` | `--progress` | `--no-progress` | `--no-split` | `--lib-notes`. The executable is self-contained: the whole `runtime/` folder (`rt.c`, `rt.h`, every
+`rt_*.inc`, `unicode_tables.h`) is compiled into it by `#load_directory("../runtime")` in `src/main.odin`, so every file in that
+folder is picked up by the next `odin build` and a missing folder is a build error. For `-o`, the driver creates a private
+temporary directory per run (`canopy-XXXXXXXXXX` under `$TMPDIR` or `/tmp`, so concurrent runs never share files), writes the
+generated C and the embedded runtime into it, then builds the program from one C file per Python module and the split runtime archive `libcanopy_rt.a` (the paragraphs after this one); with `--no-split`, or when the C text cannot be split, it compiles `gen.c` to `program.o`, compiles/reuses the 35 split runtime objects archived into `libcanopy_rt.a`, and links with dead-stripping and default symbol stripping (`--no-strip` keeps symbols). It removes the directory
+whether the C compiler succeeds or fails (not when canopy is killed by a signal). `$CANOPY_RUNTIME` is an optional override:
+when set, the driver compiles that on-disk runtime directory instead of the embedded copy (for runtime development, so edits
+need no `odin build`). A `runtime/` folder next to the executable is deliberately never used: it could silently differ from the
+runtime the executable was built with. After changing `runtime/`, rebuild canopy so the embedded copy is current.
+
+<!-- dowel:claim key=runtime-object-cache kind=derived_fact supports=entity-35e39289134f927c,entity-78eaa0d74f04ff3a,entity-3fd2748a305b9410,entity-7125580029fa72d4,entity-0b891582eb2e8133,entity-4d16bf5958de5299,entity-cfa2104b2dcbde83,entity-9a723bec72c8faca,entity-6f3e1b29eb05a77d -->
+**Object cache** (`src/cache.odin`, `runtime_objects` in `src/main.odin`, `build_split` in `src/cbuild.odin`). The generated C includes only `rt.h`, and the runtime is split into 35 standalone plain-ISO-C11 translation units (`RT_UNITS` in `src/cache.odin`), so every runtime subsystem object and every Python module object is compiled in parallel and cached individually as `rt-<key>-<sha256 of the object>.o` and `tu-<key>-<sha256 of the object>.o` in `$CANOPY_CACHE_DIR`, else in the user cache folder plus `canopy` (macOS `~/Library/Caches/canopy`, Linux `$XDG_CACHE_HOME/canopy` or `~/.cache/canopy`). A compiler fingerprint (`cc_fingerprint`) hashes the C compiler's resolved path, size, modification time, `--version`, `-dumpmachine`, and compiler environment variables (`RT_CC_ENV`: `SDKROOT`, `CPATH`, ...). Each runtime unit key (`rt_unit_cache_key`) hashes `RT_CACHE_FORMAT` (`"canopy-object-4"`), `"rt"`, unit name, compiler fingerprint, `RT_CC_FLAGS` (`-std=c11 -O2 -c` on macOS/Windows, adding `-ffunction-sections -fdata-sections` on Linux/ELF), `rt.h`, `rt_internal.h`, and that unit's own `.c`/`.inc`/`.h` dependencies (read from the embedded table or from `$CANOPY_RUNTIME` on disk, so editing one subsystem recompiles only that one unit); each module key (`tu_cache_key`) hashes `RT_CACHE_FORMAT`, `"tu"`, compiler fingerprint, `RT_CC_FLAGS`, `rt.h`, and the module's C text. A lookup checks the file against the hash in its name, deleting and recompiling any corrupt entry; a missing or unwritable cache folder falls back silently to compiling. Stores write a temporary file and rename atomically; pruning keeps the 256 newest `rt-*.o` entries and the 256 newest `tu-*.o` entries (`RT_CACHE_KEEP`, `TU_CACHE_KEEP`). The system headers and libraries the compiler reads are not in the key (docs/GAPS.md).
+
+<!-- dowel:claim key=linker-dead-strip-and-split-runtime kind=derived_fact supports=entity-c7410b39f57aec33,entity-eae0012c9b7bba91,entity-6d1426cde2669497,entity-6f3e1b29eb05a77d,entity-9a723bec72c8faca -->
+**Linker dead-stripping, symbol stripping, and modular split runtime** (`src/main.odin`, `src/cbuild.odin`, `runtime/rt_internal.h`, `runtime/rt_*.c`, `runtime/rt.c`). Both split and `--no-split` builds pack the 35 runtime `.o` objects into a static archive (`ar rcs libcanopy_rt.a`) and link with platform dead-stripping (`-Wl,-dead_strip` on macOS; `-ffunction-sections -fdata-sections` + `-Wl,--gc-sections` and `-Wl,--start-group libcanopy_rt.a -Wl,--end-group` on Linux/ELF). Debug and symbol tables are stripped by default (`-Wl,-S -Wl,-x` plus post-link `strip` on macOS, preserving arm64 ad-hoc signing; `-Wl,-s` on Linux/ELF); `--no-strip` disables stripping for debugging. Heavy read-only tables (`unicode_tables.h` in `rt_unicode.c`, `codec_tables.h` in `rt_codecs.c`) and optional subsystems (`rt_big.c`, `rt_bytes.c`, `rt_set.c`, `rt_cls.c`, `rt_fmt.c`, `rt_gen.c`, and all 17 native stdlib cores) are decoupled from `rt_base.c`, `rt_gc.c`, `rt_cont.c`, `rt_val.c`, and `rt_obj.c` using plain standard C11 function-pointer hooks (zero compiler extensions): `rt_throw_hook`, `rt_attr_err_suffix_hook`, `rt_io_*_hook`, `rt_atexit_run_hook`, `rt_gc_shutdown_hook`, `rt_big_to_str_hook`, `rt_abc_check_abstract_hook`, `rt_bytes_ops`, `rt_set_ops`, `rt_cls_ops`, dynamic `rt_native_register()` (emitter calls `rt_reg_mod_<mod>()` only for imported native cores), lazy `rt_get_argv()`, and the `RT_CLS_BUILTIN` flag bit on `rt_class.ready`. `runtime/rt.c` remains as a thin `#include` amalgamation of all 35 `rt_*.c` units so single-TU consumers (`--emit-c`, `tests/*_driver.c`) continue to work identically.
+
+<!-- dowel:claim key=module-c-files kind=derived_fact supports=entity-9e2416eea7f9f9a9,entity-6f3e1b29eb05a77d,entity-0409848d1ca88e10,entity-2f2dcec688b69729 -->
+**One C file per Python module** (`src/split.odin`, `src/emit_init.odin`, `src/cbuild.odin`, `src/cbuild_retry.odin`, `src/module_tags.odin`). `emit_c` still writes the whole program as one C text, and `--emit-c` writes exactly that one file (it is what the test harness compiles). The module-level code is not one long `main`: it is written as functions `canopy_m<T>_init_<K>` of the module with tag T and `main` calls them in order. `split_program` cuts the text into its top-level items and gives each function and variable to the file of the module whose tag its C name carries (`__canopy_m<T>_`; no tag means the main file, module 0). Each file starts with `rt.h` and then holds the struct definitions, prototypes and `extern` declarations of the whole program that it mentions, directly or through others, and then its own definitions; the `static` of every function and variable is dropped. A file of another module than the main file leaves out the declarations of the main file's own `py_` names (a Lib function's local `p` is `py_p`, which would otherwise pull in a global `p` of the user's program); if the C compiler then refuses a module, the modules are compiled again with every declaration they mention (`Split_Unit.full_text`; `CANOPY_SPLIT_STRICT=2` makes that second attempt an error, to see whether it happens). Where an item goes cannot change what the program does, and the key of an object is the hash of exactly the text that is compiled, so an object is only reused for a byte-identical C file. What the text of a module depends on is kept to the module itself: the tag T is a hash of the module's name (the next free number when two modules of one program hash alike), the counters of hidden names (`__canopy_fn<N>`, `__canopy_cb<N>`, `__genexpr_<N>`, ...) restart at 0 for every file that is parsed (`parse_counters_reset`), and the names of the lambdas and comprehension variables of a module come from the position inside its own file. What still changes the text of a module is the whole-program part: the instances made for the argument types of the callers (`py_f__1`), and the split of the module's start-up into `canopy_m<T>_init_<K>` pieces when the body of another module runs in between. A text with a shape the splitter does not know (a typedef, a preprocessor line other than `#include`, `#pragma`, `#define`, `#undef`, a declaration over several lines) is not split. `build_split` takes the split runtime objects (packed into `libcanopy_rt.a`) and each module's object from the cache, compiles the misses in parallel (one C compiler process per core, output of each kept in a log and shown afterwards), and links with platform dead-stripping and default symbol stripping (`--no-strip` disables stripping). If any compile or the link fails, the driver builds the program as one file, as before; `$CANOPY_SPLIT_STRICT` makes that an error instead, for tests (`CANOPY_TEST_SPLIT=1 python3 tests/run_tests.py` builds every program of the harness this way under `-pedantic-errors -Wall -Wextra -Werror`).
+
+<!-- dowel:claim key=build-progress kind=derived_fact supports=entity-360787c6bb330abc,entity-ab973af6c197ff37,entity-4fc43948d09ab540,entity-62684ab84de3cc88 -->
+**Build progress** (`src/progress.odin`, `src/cbuild.odin`, `src/termsize.odin`). It goes to stderr only. When stderr is a terminal, canopy shows one self-overwriting line while it parses the Python files (the count is "found so far", the total is known when the last import has been found) and while it checks and emits C, and a drawn bar while the modules' C is compiled (`[#######.............] 7/10 Lib/random.py  (4 from cache)  0.3 s`: units done of the total, the module being worked on, how many came from the cache, the time of the C step; it is redrawn when a unit finishes and every 0.1 s). A unit is a module; when the runtime object has to be compiled it is one more unit (`10/11 the runtime` until it finishes), so the bar is never full before the C step is done, and with the runtime cached the count is the modules only. The bar fits the terminal's width (read with `ioctl` from stderr, else `$COLUMNS`, else 80): it shrinks first, then the cache count and the time go, and the module name is cut from its left, so the line never wraps. The kept lines are the runtime object, a summary that counts modules and runtime separately (`C: 10 modules (5 compiled, 5 from cache), runtime from cache, 0.3 s`) and the link. When stderr is not a terminal it writes nothing extra. `--no-progress` turns it off; `--progress` prints the same events as plain lines, one per module, terminal or not; `-w` does not change it. Every other write to stderr (error, warning, note) erases a live line first (`progress_clear`). The notes about imports inside functions of CPython Lib files that canopy cannot compile (`ImportError` when run) are collected while the files load and written as one line (`8 imports inside CPython Lib functions raise ImportError if run (annotationlib, warnings, ...); --lib-notes lists them`); `--lib-notes` writes each of them (`src/lib_notes.odin`).
+
+## Memory
+
+* No individual `free` or `delete` anywhere in the compiler.
+* `context.allocator` is the **whole-run growing arena** (`whole_arena`): source text, interned strings,
+  types, symbols, the intern map. Never freed.
+* The **token array**, the **AST node array** (`nodes`) and the **AST list array** (`extra`) are each alone in
+  their own *static* virtual arena with a 4 GiB reservation (`token_arena`, `node_arena`, `extra_arena`).
+  They grow in place and never move (`ast_verify_stable` asserts it for nodes/extra). Because nothing
+  else is allocated in those arenas, `append` resizes in place. The lexer reserves the token capacity up
+  front (the number of tokens is bounded by a small multiple of the source length) so the `#soa` layout
+  never has to be re-laid-out.
+* Scratch data for one function or one pass uses `context.temp_allocator`, with
+  `free_all(context.temp_allocator)` after each function / statement / pass.
+* The generated C text is built in `c_arena` (growing) and the arena is destroyed after the file is written.
+
+## Tokens
+
+`#soa[dynamic]Token`, `Token{kind, start, len}` (`u8`, `u32`, `u32`). No per-token allocation. Kinds are
+CPython `tokenize` kinds: `Name, Number, String, Op, Newline, Indent, Dedent, Endmarker`. No NL, no COMMENT.
+Offsets: `Indent` covers the indentation whitespace; `Dedent` has length 0 and the offset of the first token of the
+line that caused it (at end of input: offset `len(source)`); `Newline` covers the newline characters (`\n` or
+`\r\n`; length 0 at end of input without a trailing newline); `Endmarker` has length 0 at offset `len(source)`.
+Keywords are `Name` tokens (the parser interns the text and compares against `Name_Id`).
+`--dump-tokens` prints `<KIND> <line>:<col> <json text>` per token (line 1-based, col the 0-based byte column).
+
+## Interning
+
+`intern(string) -> u32` is one table for identifiers and string constants. The first ids are the
+`Name_Id` enum (keywords, builtin names, `sep`, `end`, `__name__`, `__main__`); id 0 is the empty string.
+After lexing the compiler compares names by id.
+
+## AST
+
+`Node` is 32 bytes: `kind, op, builtin, flags, type, pos, a, b, c, d, e`. `pos` is the byte offset of the node's first token.
+`nodes[0]` is the invalid node (all zero). A **list ref** is an index into `extra`: `extra[ref] = n`, followed by n words;
+ref 0 is the empty list (`list_add`, `list_get`). `Type_Id`, symbol ids, interned ids are all `u32`.
+All child fields are node indices unless marked otherwise. `0` in an optional child means "absent".
+
+| kind | fields |
+|---|---|
+| `Int_Lit` | value: low 32 bits in `a`, high 32 bits in `b` (an i64; `node_i64`) |
+| `Float_Lit` | f64 bits in `a`,`b` (`node_f64`) |
+| `Str_Lit` | `a` = interned decoded value |
+| `Bool_Lit` | `a` = 0 or 1 |
+| `None_Lit` | |
+| `Name` | `a` = interned name; `b` = symbol id (checker) |
+| `Unary` | `op` = Neg/Pos/Not/Invert; `a` = operand |
+| `Binary` | `op` = Add/Sub/Mul/Div/Floor_Div/Mod/Pow/Shl/Shr/Bit_And/Bit_Or/Bit_Xor; `a` = lhs, `b` = rhs |
+| `Bool_Op` | `op` = And/Or; `a` = lhs, `b` = rhs (left-associative nesting) |
+| `Compare` | `a` = first operand; `b` = list ref of `2n` words `op0, rhs0, op1, rhs1, ...` (`op` as `u32(Op)`: Eq/Ne/Lt/Le/Gt/Ge/In/Not_In/Is/Is_Not, rhs node index) |
+| `If_Exp` | `a` = condition, `b` = value if true, `c` = value if false |
+| `Walrus` | `(name := value)`: `a` = the target `Name` node, `b` = the value; the value of the expression is the variable after the store (`src/walrus.odin`) |
+| `Call` | `a` = callee (a `Name` node); `b` = list ref of positional argument nodes; `c` = list ref of `2m` words `name0, value0, ...` (keyword arguments: interned name, node); `builtin` set by the checker |
+| `Module` | `a` = list ref of statements (the root, `module_root`) |
+| `Expr_Stmt` | `a` = expression |
+| `Assign` | `a` = first target (`Name`), `b` = value, `c` = list ref of further targets (`Name`s) of a chained assignment `a = b = v` (0 if none): the value is evaluated once, then assigned to `a`, then to the `c` targets in order |
+| `Ann_Assign` | `a` = target (`Name`), `b` = annotation (`Name` or `None_Lit`), `c` = value or 0 |
+| `Aug_Assign` | `op` = Add/Sub/Mul/Div/Floor_Div/Mod/Pow/Shl/Shr/Bit_And/Bit_Or/Bit_Xor; `a` = target (`Name`), `b` = value; `type` = type of the binary result (checker) |
+| `If` | `a` = condition, `b` = body list ref, `c` = else list ref (an `elif` is an else list holding one `If`) |
+| `While` | `a` = condition, `b` = body list ref |
+| `For` | `a` = target (`Name`), `b` = iterable (a `Call` of `range`), `c` = body list ref |
+| `Break`, `Continue`, `Pass` | |
+| `Return` | `a` = value or 0 |
+| `Assert` | `a` = test, `b` = message or 0 |
+| `Func_Def` | `a` = interned name; `b` = list ref of `3n` words `name, annotation node, symbol id` per parameter (symbol id 0 until the checker fills it); `c` = body list ref; `d` = return annotation node (0 if missing); `e` = symbol id (checker); `type` = the Func type (checker) |
+
+Flags: `.Cond` is set by the checker on an expression whose value is only used for its truth (see Checker).
+The parser folds a unary minus applied directly to an integer literal into a negative literal (so
+`-9223372036854775808` works); a literal that does not fit in 64 bits is `Int_Lit` with `Node_Flag.Big_Lit` (its `c` is the decimal text,
+`a`/`b` hold the value clamped to int64; see "Big ints"), and one of more than 4300 digits is a compile error, as in CPython.
+
+## Types
+
+`Type_Id` indexes `types`. Fixed ids: `TY_INVALID 0, TY_NONE 1, TY_BOOL 2, TY_INT 3, TY_FLOAT 4, TY_STR 5`.
+A `Type` is `{kind, a, b}`; a function type has `a` = return type and `b` = list ref of parameter types
+(created with `type_func`). A later milestone can add compound types and further tags to `Num` as new kinds
+without changing existing entries. Every expression node has `type` set by the checker.
+
+## Symbols
+
+`symbols[0]` is invalid. `Symbol{name, kind, builtin, type, func, node}`. Kinds: `Builtin` (pre-created for
+print, len, abs, min, max, int, float, str, bool, range), `Func` (module-level def), `Global` (module-level
+variable), `Local`, `Param` (`func` = owning `Func_Def` node). A `Name` expression node points at its
+symbol through `b`.
+
+## Names in the generated C
+
+Every Python identifier `x` (function, global, local, parameter) becomes `py_x`. Compiler temporaries are `t<N>`
+(numbered per C function). Everything from the runtime starts with `rt_` / `RT_`. The three prefixes cannot clash
+with each other or with C keywords, and a Python name `t1` becomes `py_t1`, never `t1`.
+C types: `int` -> `rt_pint` (an `rt_val` whose tag is `RT_T_INT` or `RT_T_BIG`, see "Big ints"; `rt_int` is the int64_t inside), `float` -> `rt_float` (double), `bool` -> `rt_bool` (bool),
+`str` -> `rt_str` (`{const char *p; int64_t len;}`, UTF-8, not NUL terminated), `None` -> `rt_none`
+(a small integer; value `RT_NONE`; a function returning `None` is a C `void` function).
+The file starts with `#include "rt.h"`, then prototypes of all functions, then module-level variables, then
+the functions, then `int main(void)` with the module-level statements between `rt_init();` and `rt_finish();`.
+
+## Semantic rules every stage relies on
+
+These decide what the checker must reject and what the emitter must generate. Every one of them was
+checked against `python3` unless it says otherwise.
+
+### Typing
+
+* Static types only: `int float bool str None`. Annotated names get their declared type; unannotated
+  locals/globals get the type of their first assignment; the type of a name never changes.
+* **No implicit conversions between types anywhere** (assignment, argument passing, `return`, `+=`), with one
+  decided exception (see "Float slots holding an int or bool" below): an `int` or `bool` value may be stored where
+  `float` is declared and a `bool` where `int` is declared (`f: float = 1`, `i: int = True`, `g(2)` for a `float` parameter,
+  `return True` from `-> int`); CPython keeps the object as it is (an int stays an int, a bool stays a bool), and so does canopy.
+  A `float` where `int` or `bool` is expected, an `int` where `bool` is expected, and a change of type of an *inferred* (not
+  declared) variable stay rejected.
+
+### Float slots holding an int (decision: tagged number)
+
+Type `Num` (`TY_NUM`, C type `rt_num`) is the *value type* of a slot declared `float` into which an int can flow. It is the first
+piece of the tagged runtime value, which is reserved for values whose type cannot be worked out at compile time (see "Untyped parameters:
+planned design" at the end of this document): `typedef struct { uint8_t tag; union { rt_int i; rt_float f; } v; } rt_num;`
+with `RT_NUM_INT 0`, `RT_NUM_FLOAT 1` (later tags: bool, str, none, ...). The checker assigns `Num` to a declared-`float` variable,
+parameter or return only when an int-typed (or `Num`-typed) expression can reach it; when every value stored there is provably a float
+(float literal, `float(...)`, `/`, float arithmetic) the slot stays plain `rt_float`. Anything of type `Num` is dispatched by tag at runtime:
+`+ - * //  % **` (int result stays int with overflow check, any float operand gives float, `/` gives float), comparisons (exact int/float rules),
+`print`, `str()`, `int()`, `float()`, `bool()`, `abs`, `min`, `max`, unary `-`, truthiness. The result type of an operation involving a `Num` is `Num`
+(`/` and `float()` give `float`; `int()` gives `int`; comparisons `bool`). Runtime functions: `rt_num_int(i)`, `rt_num_float(f)`, `rt_num_add/sub/mul/truediv/floordiv/mod/pow/neg/abs`,
+`rt_num_cmp` (-1/0/1/2), `rt_num_to_str`, `rt_write_num`, `rt_num_to_int`, `rt_num_to_float`, `rt_num_truthy`. Mixed `Num` with `int`/`float`/`bool` operands
+are promoted with `rt_num_int`/`rt_num_float` first. `**` with a `Num` base keeps the same exponent restrictions (the exponent must be provably non-negative when
+both could be ints).
+
+### Float slots holding an int or bool (decision: tag sets)
+
+Decision: a `bool` stored in an `int` or `float` slot is accepted and stays a bool (`i: int = True; print(i)` prints `True`,
+`str(i)` is `'True'`). It is the same mechanism as int-in-float, not a second one: `rt_num` gets a third tag
+`RT_NUM_BOOL 2` (`rt_num_bool(b)`), and the type `Num` (`Type_Kind.Num`) carries the **set of tags the value can have** in `Type.a`
+(bit mask `NUM_INT 1, NUM_FLOAT 2, NUM_BOOL 4`, at least two bits; `TY_NUM` stays as the id of the generic entry, other masks are created with
+`type_num(mask)`; a single bit means the plain type `int`/`float`/`bool`). The C type of every `Num` is `rt_num` whatever the mask;
+the mask only lets the checker accept or reject (an `int` slot with mask `{int,bool}` never receives a `float`: a `{int,bool}` value
+can flow into an `int` or `float` slot, a `{int,float}` value only into a `float` slot, anything else is rejected).
+
+<!-- dowel:claim key=int-overflow-becomes-big-int kind=derived_fact supports=entity-1f1f32a660aa08f0,entity-e74818c7edd0eeec,entity-c835f42ad2c06227 -->
+* A slot (annotated variable, parameter, return) declared `int` has the mask `{int}`, plus `bool` when a bool-typed or Num-with-bool value can reach it;
+  declared `float`: `{float}`, plus `int` and/or `bool` for what can reach it; declared `bool` accepts only `bool`; `str`/`None` never mix.
+  The checker computes the masks by the same monotone fixpoint (a slot's mask only grows; re-run until stable). A slot whose mask stays one bit is a plain C type.
+* Expression types are masks: `+ - * // % **`: a combination with a possible float operand gives `float`, otherwise `int`
+  (bool counts as int); the result mask is the union over the possible tag pairs (`bool + bool` is `int`; `Num{int,float} + int` is `{int,float}`);
+  `/` is `float`; unary `-` / `abs` map bool to int; `& | ^`: `bool` when both operands are bool, `int` otherwise
+  (two plain bools give plain bool; `Num{int,bool} & bool` is `{int,bool}`); `<< >>` give `int`; comparisons give `bool`;
+  `int()` `int`, `float()` `float`, `bool()` `bool`, `str()` `str`; `min`/`max`/`and`/`or`/conditional expression return an operand unchanged
+  (the tag survives): the result mask is the union of the operand masks, and operands of different numeric types (`bool`, `int`, `float`,
+  `Num`) are allowed in them and give a `Num` of the union (`x: int = True if c else 2`; `min(True, 2)` prints `True`). Operands of different
+  non-numeric types stay rejected.
+* A `Num` whose mask contains `float` is rejected as an operand of `& | ^ << >> ~` (`unsupported operand type(s) ...`); `~` on a
+  bool or on a Num whose mask has no float tag gives an `int` (CPython 3.12+ only prints a DeprecationWarning on stderr; stdout and exit code
+  match; the emitter uses `~x` on ints and `rt_num_to_int(rt_num_xor(x, rt_num_int(-1)))` on a Num). `int ** int` with a
+  non-literal Num exponent is not provably non-negative gives the tagged `Num` result (`rt_num_pow`, see "Numbers"); a `Num` base
+  whose mask has `float` keeps the float rule of `**` above.
+* Augmented assignment changes the tag: `i: int = True; i += 1` stores the int `2` (the target's mask must contain the result's tags).
+* Runtime: every `rt_num_*` operation treats the bool tag as int for arithmetic (result tag int, float if the other side is a float),
+  except `rt_num_and/or/xor` (bool with bool gives a bool tag), `rt_num_to_str` / `rt_write_num` (`True`/`False`), `rt_num_truthy`,
+  `rt_num_to_int`, `rt_num_to_float`, `rt_num_cmp`, `rt_num_neg`, `rt_num_abs`, plus `rt_num_shl` / `rt_num_shr` for `<<` `>>`.
+  The emitter converts with `rt_num_bool(x)` where a bool flows into a `Num` slot.
+* Arithmetic promotion inside an expression is allowed and exact: `bool` operands count as `int`
+  (`True + 1` is `2`); `int` mixed with `float` converts the int to double; the result is `float`.
+  `/` always gives `float`. Unary `-`/`+` on `bool` gives `int`; `not x` is `bool`.
+* `str`: `+` (both str), `*` with an int (either order), `==`, `!=`, `<`, `<=`, `>`, `>=` between two strs.
+  `len(str)` counts Unicode code points (not bytes). Ordering by bytes equals ordering by code point for UTF-8.
+* Comparisons: numeric types (`bool/int/float`) compare with each other (an int/float comparison must be exact,
+  not done by converting the int to double: `rt_cmp_if`); `str` only with `str`; any other mix is rejected.
+  `None`: `==` / `!=` with a `None` operand is accepted and is a constant (equal only when both sides are `None`; the operands are still
+  evaluated once); `<`, `<=`, `>`, `>=` with `None` are rejected (TypeError in CPython). Chained comparisons evaluate each operand once.
+* `in` / `not in`: only `str in str` (substring test, `rt_str_in(needle, haystack)`; `'' in s` is True; works on UTF-8), result `bool`.
+  A non-str operand is rejected. `is` / `is not`: only `<expr> is None` / `<expr> is not None` or the reversed `None is <expr>` (one side is the literal `None`;
+  `None is None` is True).
+  The result is a constant (`True` only when the left side has type `None`: `None is None`), but the left operand is still evaluated once
+  (a call to a `-> None` function keeps its side effects). Every other use of `is` is rejected (`'is' is only supported with None`).
+  `in`/`is` may appear inside chained comparisons (decided, follow CPython): a chain expands pairwise like any other (`'a' in s < 'z'` is
+  `'a' in s and s < 'z'`, each operand evaluated once); every pair still has to be a supported form (`str in str`, `x is None`, `None is x`).
+* `and`/`or` return an operand. In a value context both operands must have the same type (else reject).
+  In a *condition context* (`if`, `while`, `assert`, `not`, the test of an `if` expression, the operands of an
+  `and`/`or` that is itself in a condition context) operands may have any types: the node gets `.Cond`,
+  type `bool`, and only truthiness is computed. Truthiness: int/float != 0 (NaN is true), str non-empty, None false.
+* `x if c else y`: both branches must have the same type.
+* `min`/`max` (>= 2 args): all arguments str, or all numeric (bool/int/float/Num; mixed numeric types give a `Num` that keeps the tag
+  of the chosen operand, see "tag sets"). Result: left fold keeping the first on ties:
+  `max` replaces only if `later > current`, `min` only if `later < current` (matters for NaN and `-0.0`).
+* `abs`: int (overflow check for `INT64_MIN`), float, bool (gives int). `len`: str only.
+* `int(x)`: from int, bool, float, Num (truncate toward zero; NaN -> ValueError, +-inf -> OverflowError, out of int64
+  range -> a big int, as in CPython), or a **str
+  literal** (decided: only when the argument is a string *literal*, which `rt_str_to_int` parses at run time with CPython's rules; invalid text ->
+  `ValueError` and exit 1, a value outside int64 -> a big int (`ValueError` beyond 4300 digits, CPython's limit); a str variable or any other str expression, and `int(s, base)`, are
+  rejected; a literal containing a non-ASCII character is rejected because CPython's Unicode digit/space rules are not implemented). `float(x)`: int, bool,
+  float, or a str literal (same rules, `inf`/`infinity`/`nan` in any case, `'1e500'` is `inf`). `str(x)`: any type; `bool(x)`: any type (truthiness). One-argument calls only; no-arg `int()`/`float()`/
+  `str()`/`bool()` are rejected.
+* `**`: `int ** int` (bool counts as int) with an exponent that is provably non-negative (a non-negative int literal or a
+  `bool`-typed expression) has the result `int`, overflow checked, `0 ** 0 == 1`. With an exponent that may be negative (any other int
+  expression: `2 ** n`, `x ** -1`) the result is a `Num` (int or float, decided at run time by `rt_num_pow`: `int ** negative int` is a float, as in
+  CPython; it is never a complex number, so no further proof is asked). The warnings pass still models `int ** int` as an int.
+  Also counted as proof (exact, the result stays an int; switches `CK_POW_EXTENDED_NONNEG` and `CK_POW_RANGE_VAR_NONNEG` in the checker):
+  a `len(..)` or `abs(..)` call, a `range(...)` loop variable that is provably >= 0 and that the loop body never reassigns, a sum, product or
+  floor quotient of such proofs, and `x % <positive int literal>`.
+  **Any `**` with a float operand** (`float ** float`, `int ** float`, `float ** int`, a `Num` operand): rejected unless the **base is a
+  non-negative numeric literal** (`2`, `2.5`, `0.0`) or the **exponent is a constant whole number** (an int literal, or a float literal with an
+  integral value such as `2.0`, optionally negated: `-1`, `-2.0`). Reason: a negative base with a fractional exponent is a `complex` in Python.
+  **Literal exponent (decided):** the exponent counts as a constant when it is one numeric literal, with any number of bracket pairs around it, optionally
+  under one unary minus (that minus may itself have brackets around it or around the literal): `x ** -1`, `x ** (-1)`, `x ** ((-1))`, `x ** -(2.0)`,
+  `x ** (-(2.0))`, `x ** -((1e300))`. The parser drops brackets, so the checker sees a literal or a single `Unary(Neg)` of one literal. No folding:
+  `x ** (1 + 1)`, `x ** --2.0` and anything with a name or a call are not constants (error mentions the exponent).
+  A huge whole-number exponent (`x ** 1e300`) is accepted and follows CPython: OverflowError (exit 1) when the result overflows, otherwise `0.0` / `1.0` as `rt_pow_f` computes.
+  **Non-negative constant int base with an exponent from a float slot (decided)**: `3 ** f` (`f: float` holding bool, int or float) is accepted and
+  dispatches on the exponent's tag at runtime like CPython: bool tag gives the int `3` / `1`; int tag >= 0 gives an int (overflow checked); int tag < 0 gives a
+  float (`0 ** -1` is ZeroDivisionError); float tag gives a float with CPython's float errors. The result is a `Num` (`rt_num_pow`). Only for a float-slot
+  (Num) exponent: an int-slot exponent that may be negative (`a: int = True; 3 ** a`) stays under the int rule and is rejected. `(-3) ** f` stays rejected.
+  Accepted forms keep CPython's errors: `0.0 ** -1` -> `ZeroDivisionError`, overflow -> `OverflowError`; result type `float` (`Num` when an
+  `int ** int` can be involved through a `Num` operand, see rt_num_pow).
+* Floats: `+ - *` are plain IEEE; `/` raises `ZeroDivisionError` on a zero divisor; `//` and `%` follow CPython's
+  `float_floor_div` / `float_rem` exactly (floor semantics, sign of the divisor, NaN/inf rules); `int / int` is
+  correctly rounded like CPython's `long_true_divide` (not `(double)a / (double)b` for operands above 2**53).
+* Ints are arbitrary precision (F13, "Big ints"); `+ - *`, unary `-`, `**`, `abs`, `//` (`INT64_MIN // -1`) leave int64 into a big int instead of
+  failing. `//` and `%` floor toward negative infinity; zero divisor
+  -> `ZeroDivisionError`. `<<` on ints (and bool) is accepted: `rt_ishl(a, n)`: `n < 0` -> `ValueError: negative shift count`; a result outside
+  int64 is a big int (`0 << n` is 0 for any `n >= 0`; a count beyond what memory can hold is a `MemoryError`).
+* Bitwise (decided): `>>` (`rt_shr(a, n)`: `n < 0` -> `ValueError: negative shift count`; `n >= 64` gives 0 for `a >= 0` and -1 for `a < 0`;
+  arithmetic shift), `&`, `|`, `^`, unary `~` (`-x - 1`, cannot overflow) on int/bool. Precedence (low to high): comparisons, `|`, `^`, `&`,
+  `<< >>`, `+ -`. Augmented `<<= >>= &= |= ^=`. Result type: `&`, `|`, `^` of two bools is `bool`; any other combination (a bool with an int, `<<`, `>>`) is
+  `int`. `~bool` gives `-2` / `-1` as in CPython (the stderr DeprecationWarning is not reproduced). A `float` operand, or a `Num` whose mask has the float
+  tag, of any bitwise operator is rejected with `unsupported operand type(s) for <op>: ...`.
+* **Integer overflow becomes a big int (F13, "Big ints")**: `10 ** 19`, `9223372036854775807 + 1` and an integer literal beyond
+  int64 compile to arbitrary-precision values instead of raising OverflowError. The emitter still never folds constants in C
+  source in a way that can warn (no overflowing C constant expressions; always go through `rt_*` or the checked builtins).
+* Literals: ints (decimal/hex/octal/binary, `_`), floats, `True`, `False`, `None`, strings. A float literal that
+  overflows to infinity is rejected. Complex literals (`1j`) are rejected. Strings are UTF-8 and may contain non-ASCII text
+  (source is UTF-8); `\x`, `\u`, `\U` escapes encode to UTF-8; escapes that denote a surrogate (U+D800..U+DFFF), e.g. `'\ud800'`,
+  and `\N{...}` are rejected. Non-ASCII *identifiers* stay rejected. `--dump-tokens` text is `json.dumps` with `ensure_ascii` (`\uXXXX`).
+* `__name__` evaluates to the str constant `"__main__"` (so `if __name__ == "__main__":` works); assigning it is rejected.
+* Recursion: CPython raises `RecursionError` beyond its limit (1000); emitted functions call `rt_enter()` on entry and
+  `rt_leave()` before every return so the binary fails the same way (`RecursionError: maximum recursion depth
+  exceeded`, exit 1). The limit is calibrated against `python3`.
+
+### Scoping and flow
+
+* A function parameter without annotation: `untyped parameters are not supported yet`. A missing return annotation is rejected.
+  (Decided design for a later milestone: "Untyped parameters: planned design" at the end of this document. Milestone 1 behaviour is unchanged.)
+* `def` only at module level (no nested defs). Functions are not first-class values (a function name may only be
+  called). User definitions may not shadow builtin names.
+* A name assigned anywhere inside a function is local to it (no `global`/`nonlocal`, both rejected); functions only *read*
+  module-level variables.
+* **Definite assignment.** Flow analysis over `if/else` and loops decides where a variable is definitely assigned. A read of a variable that is
+  *not* definitely assigned (for example the loop variable after a `for`, whose range may be empty) is accepted and compiled to a **run-time
+  check**: the checker sets `Node_Flag.Maybe_Unbound` on the `Name` and `Symbol.needs_set_flag`; the emitter keeps a `rt_bool py_x_set` flag next
+  to the variable (set on every assignment) and calls `rt_unbound("x")` when it is clear: `UnboundLocalError: cannot access local variable 'x' where it is not associated with a value` (module level: `NameError: name 'x' is not defined`), exit 1, exactly where CPython raises. A read that is certainly unbound (no assignment can precede it) is still a compile error.
+  A function reading a module-level variable still requires the variable to be definitely assigned at every call from module level (execution-order rule below).
+* A module-level function call executes the callee's body at that point. Therefore at every call made in module-level code
+  the callee and every function reachable from it through calls must already be defined (their `def` statement precedes the
+  call) and every module-level variable they read must be definitely assigned at that point. Otherwise reject.
+  A function may call any module-level function (before or after it textually); only module-level *execution order*
+  matters.
+* Every non-`None` function must return on all paths: the body must end in `return`, or an `if/elif/else` whose
+  branches all end that way, or `while True:` without `break`. Otherwise reject `missing return statement`.
+* `for x in range(...)`: 1-3 arguments, each of type exactly `int` (`bool` and `float` are rejected), the target a plain name of
+  type `int`. The range is evaluated once; the iteration count is computed without overflow
+  (`rt_range_len`, step 0 -> `ValueError`); assignments to the loop variable inside the body do not change the iteration.
+  `while ... else`, `for ... else`, `break`/`continue` outside a loop are rejected.
+* `print(*values, sep=str, end=str)`: any supported type for values; `sep`/`end` must be `str` or the literal `None`.
+  Other keywords (`file`, `flush`) are rejected. `print(f())` where `f` returns `None` prints `None`.
+  The value of a `None`-typed call may be used (the emitter writes `(call, RT_NONE)`).
+* `assert test[, msg]`: on failure `AssertionError[: str(msg)]`, exit 1; `msg` is evaluated only on failure.
+* Evaluation order is Python's: left to right, operands of one operator before the operator runs. The emitter lowers every
+  expression to **three-address statements** (every non-atomic operand is stored in a temp `t<N>` in order, `and`/`or`/
+  `if`-expressions/chained comparisons become `if` statements), because C does not sequence operands or call arguments.
+
+### Runtime errors
+
+One line `<ErrorName>: <message>` on stderr after flushing stdout, exit code 1: `ZeroDivisionError`, `OverflowError`
+(`integer result does not fit in 64 bits`), `AssertionError`, `ValueError`, `RecursionError`, `MemoryError`.
+
+## Runtime API (`runtime/rt.h`)
+
+The runtime must be warning free under `cc -std=c11 -Wall -Wextra -Werror` (clang on macOS, gcc on Linux) together with
+the generated code, and must not need anything beyond libc and libm. Names (and signatures) below are the contract; the
+runtime may add internals but not rename these. Trivial ones may be `static inline` in the header.
+
+```c
+typedef int64_t rt_int; typedef double rt_float; typedef bool rt_bool; typedef int8_t rt_none;
+#define RT_NONE ((rt_none)0)
+typedef struct { const char *p; int64_t len; } rt_str;            /* len in bytes */
+#define RT_STR(lit) ((rt_str){ "" lit, (int64_t)(sizeof("" lit) - 1) })   /* literal with escapes, embedded NULs ok */
+
+void rt_init(void);                    /* stdout buffer, string arena */
+void rt_finish(void);                  /* flush stdout */
+void rt_enter(void); void rt_leave(void);                         /* recursion depth, fails like CPython */
+_Noreturn void rt_fail(const char *error_name, const char *message);   /* flush stdout, `Name: msg` on stderr, exit(1) */
+_Noreturn void rt_overflow(void);                                      /* OverflowError: integer result does not fit in 64 bits */
+_Noreturn void rt_assert_fail(void);                                   /* AssertionError */
+_Noreturn void rt_assert_fail_msg(rt_str message);                     /* AssertionError: message */
+_Noreturn void rt_unreachable(void);
+
+rt_int rt_add(rt_int, rt_int);  rt_int rt_sub(rt_int, rt_int);  rt_int rt_mul(rt_int, rt_int);
+rt_int rt_neg(rt_int);  rt_int rt_abs(rt_int);
+rt_int rt_floordiv(rt_int, rt_int);  rt_int rt_mod(rt_int, rt_int);  /* ZeroDivisionError; floor semantics */
+rt_int rt_pow(rt_int base, rt_int exp);                                 /* exp >= 0 guaranteed by the checker */
+rt_float rt_truediv_int(rt_int, rt_int);                                /* correctly rounded */
+rt_float rt_truediv(rt_float, rt_float);
+rt_float rt_floordiv_f(rt_float, rt_float);  rt_float rt_mod_f(rt_float, rt_float);  rt_float rt_pow_f(rt_float, rt_float);
+int rt_cmp_if(rt_int a, rt_float b);  int rt_cmp_fi(rt_float a, rt_int b);   /* exact: -1, 0, 1, or 2 if unordered (NaN) */
+
+rt_str rt_str_concat(rt_str, rt_str);  rt_str rt_str_repeat(rt_str, rt_int);  rt_int rt_str_len(rt_str);   /* code points */
+int rt_str_cmp(rt_str, rt_str);        rt_bool rt_str_eq(rt_str, rt_str);
+
+rt_str rt_int_to_str(rt_int);  rt_str rt_float_to_str(rt_float);  rt_str rt_bool_to_str(rt_bool);   /* float: CPython repr */
+rt_int rt_float_to_int(rt_float);  rt_int rt_str_to_int(rt_str);  rt_float rt_str_to_float(rt_str);
+
+void rt_write(rt_str);  void rt_write_int(rt_int);  void rt_write_float(rt_float);  void rt_write_bool(rt_bool);
+
+uint64_t rt_range_len(rt_int start, rt_int stop, rt_int step);          /* ValueError on step 0 */
+rt_int rt_range_at(rt_int start, rt_int step, uint64_t k);              /* start + k*step, wrapping arithmetic */
+```
+
+`print(a, b, sep=s, end=e)` is emitted as `rt_write_X(a); rt_write(s); rt_write_X(b); rt_write(e);` after all
+operands are evaluated. `None` is written with `rt_write(RT_STR("None"))`.
+
+## Rejected constructs
+
+Every one is a compile error `file:line:col: error: <message>`. Reasons: *not in milestone 1* (the construct is planned or just
+out of scope) or *cannot match CPython* (listed again under Known gaps).
+
+Banned for good (`eval`, `exec`, `compile`: "dynamic code execution is not supported and never will be"). Monkey-patching, `setattr`/`getattr`
+with non-constant names, `__dict__`, `__class__` changes and metaclasses are not supported yet (they need slots, planned): they are rejected
+because their syntax (attribute access, classes) is rejected.
+
+Lexer (CPython-like wording): unterminated or mismatched brackets, bad dedent ("unindent does not match any outer indentation level"), tabs/spaces
+mixed inconsistently, a lone `\r` as line ending, non-printable characters, invalid number literals (`01`, `1__0`, bad digits), unexpected EOF.
+Driver: a UTF-8 byte order mark, NUL bytes, invalid UTF-8, files over 4 GB.
+
+Parser (not in milestone 1): classes; list/dict/set/tuple displays, comprehensions and generator expressions; subscripts and attribute access;
+lambda; f-strings; bytes literals; triple-quoted strings (the spec accepts only single-line strings); imports; `try`, `with`, `raise`, `del`, `global`,
+`nonlocal`, `match`, `type` statements and type parameters; decorators; `async`/`await`/`yield`; the walrus `:=`; `@`; `...`; imaginary literals;
+star arguments and parameters, default values, `/` in parameters, keyword-only markers; tuple targets and unpacking, assignment targets other than
+plain names, chained assignment with an annotation; `for`/`while ... else`; nested `def`; `for` over anything but `range(...)` (checker).
+Parser (cannot match CPython): float literals that overflow to infinity, `\N{...}` escapes and surrogate escapes (`'\ud800'`: CPython
+cannot print them), non-ASCII identifiers.
+
+Checker (not in milestone 1): types other than `int`, `float`, `bool`, `str`, `None`; untyped parameters ("untyped parameters are not supported
+yet"); missing return annotation; keyword arguments on user functions; functions as values; calling a variable; `print` keywords other than
+`sep`/`end`; `min`/`max`/`len`/`abs` outside their documented argument types, `min`/`max` of one iterable; `range` outside a `for`; builtins other
+than the ten listed; dunder names other than `__name__`; shadowing a builtin; function redefinition; duplicate parameters; re-annotating a variable;
+changing the type of an inferred variable; `str % x` formatting; `is`/`in` forms other than `x is None` and `str in str`.
+Checker (cannot match CPython): a negative or unknown base with a non-constant fractional exponent (a complex number in CPython);
+`int()`/`float()` of anything but an ASCII string literal;
+reading a variable that no assignment can reach (compile error, exactly what CPython reports at run time as UnboundLocalError/NameError); a call at module level
+that runs a function defined later or reading a not yet assigned global (execution-order rule).
+
+## Tests
+
+`python3 tests/run_tests.py` runs `tests/run` (differential against `python3`), `tests/reject`, `tests/runtime` (runtime errors), a build smoke test,
+## String appends (growable buffers)
+
+**Why.** `s += x` used to be `rt_str_concat`: allocate `len(s) + len(x)` bytes from the arena and copy both. The arena never frees, so `n` appends to one
+string allocated and copied about `n * L / 2` bytes (`L` = final length). `bench/string_append.py` (200,000 appends, final length 436,524) took 65 s and
+reached a footprint of 48 GB (11.9 GiB resident); the same loop with 5,000, 10,000 and 20,000 appends peaked at about 0, 115 and 440 MB: doubling the appends
+quadrupled the memory, which is what a copy per append that is never freed predicts.
+
+<!-- dowel:claim key=str-append-runtime-layout kind=derived_fact supports=entity-ef79ffe6f6e8f3aa -->
+**Layout.** A string value is still `rt_str { const char *p; int64_t len; }`, UTF-8, not NUL terminated, immutable. Nothing about it changed: literals, slices
+(`s.p + start`), `rt_str_index` results and every other producer are as before. A *buffer* is one `rt_alloc_atomic` block of `cap` bytes whose first `used` bytes
+hold characters; a string built in a buffer has `p == base` (the start pointer `rt_alloc_atomic` returned) and `len <= used`. The runtime keeps a weak registry
+(`sbuf` in `runtime/rt.c`: an open-addressing table allocated with `calloc` outside the GC heap, keyed by `base`) of `{base, used, cap, ncp}` for every live buffer; `ncp` is the number of code
+points in `[0, used)`. Only results of at least 256 bytes (`SBUF_MIN`) get a buffer; shorter ones are exact copies as before.
+
+<!-- dowel:claim key=str-append-contract kind=derived_fact supports=entity-ef79ffe6f6e8f3aa,entity-032d541372b21c1f,entity-bd979ac7e603eac0 -->
+**Contract.**
+* `rt_str_append(a, b)` and `rt_val_append(a, b)` return the same value as `rt_str_concat` / `rt_val_add` (an empty operand returns the other one; two Values that are
+  not both str behave exactly like `rt_val_add`, including its `TypeError`). The emitter calls them for `x += v` with any target (name, global, field, item) and for the
+  `+` chain that starts at the plain name x in `x = x + a + b` (`em_appending`, `em_append_pattern` in `src/emitter.odin`). Every other `+` stays `rt_str_concat`: an exact
+  copy with no spare room, so `a + b` in an expression costs no extra memory. Choosing append or concat can only change speed, never the value.
+* **Rule 1: bytes below `used` are never written again.** The only write into a buffer is at `[used, used + len(b))`, and it happens before any string refers to
+  those bytes. So every string that points into `[0, used)` keeps its value, hash and code point count for ever.
+* **Rule 2: a string may extend its buffer in place only if `a.p == base && a.len == used && cap - used >= b.len`.** Then the bytes after `a` belong to no string. The
+  append copies `b` there, moves `used` and returns `{a.p, a.len + b.len}`; `b` lies below `used` or in another block, so it never overlaps the target (`s += s` is fine).
+* **Otherwise** (not at the end, not a start pointer, or no room): a result under 256 bytes is an exact copy; a longer one gets a new buffer with `cap = 2 * n`
+  (`1.5 * n` above 64 MiB), `a` and `b` are copied into it and it is registered. The old buffer stays as it is, valid for every string that points into it. Growth is
+  geometric, so appends are amortised O(len(b)).
+* **Why aliasing is correct.** `t = s` copies `{p, len}`; both end at `used`. The first of them to append moves `used`; from then on the other no longer ends at `used`,
+  so its append takes the copy path and the first one's bytes are untouched. The same holds for a string passed to a function, stored in a list, dict or field, or
+  used as a dict key: all of them are `{p, len}` copies of bytes that Rule 1 freezes. A prefix of a string (`s[:k]`, an older snapshot) has `len < used` and always
+  copies. Two Values holding the same str share the header or the bytes, never a mutable header (`rt_val_append` boxes the result in a new 16-byte header).
+* **`len(s)`** is O(1) for a string that ends at `used` (`rt_str_len` reads `ncp`, which every in-place append updates by the code points of `b`); other long strings are
+  counted by scanning, as before. The one-entry cache in `str_ncp` (`rt_str.inc`) is keyed by `(p, len)` and is cleared (`rt_str_ncp_clear`) on every GC sweep so a
+  recycled address can never return a stale code-point count.
+* **Memory API.** Buffers come from `rt_alloc_atomic` (pointer-free GC blocks) and the `sbuf` registry table lives outside the GC heap (`calloc`/`free`) and is NOT
+  rooted. The collector recognises both start pointers and interior pointers (slices and `rt_str_index`), so a buffer stays alive while any string or slice points into
+  it. During each GC cycle, after marking and finalizer rescue and before dead blocks are freed or reused, `rt_sbuf_sweep` drops every unmarked entry from `sbuf_tab`
+  and compacts/shrinks the table.
+* **Not append paths.** `s *= n` is `rt_str_repeat` and `s %= x` is `rt_str_format`: one allocation of the result each, like CPython. `s = t + s` (prepend), `d[k] = d[k] + x`
+  and `self.s = self.s + x` are O(len) per operation in CPython too; canopy does the same work and, because it never frees, also keeps every intermediate string
+  (quadratic memory, see docs/STATUS.md). The same holds for `lst = lst + [x]`; `lst += [x]` and `lst.append(x)` are amortised O(1) (`list_reserve` grows by 1.5).
+* **Measured.** `bench/string_append.py` after the change: median 4.1 ms (python3 700 ms in the same session), peak resident 3.0 MiB (python3 14.4 to 15.0 MiB); see `docs/NUITKA_COMPARISON.md`.
+  Tests: `tests/run/str_append_aliasing.py`, `tests/dynamic/dyn_str_append_value.py`, `tests/dynamic/err_dyn_str_append_int.py`, `tests/run/str_append_large.py` (runs under
+  `# max-mem-mb: 256` and `# max-seconds: 5`), and `tests/fuzz_str_append.py` (random programs with aliasing, compared with `python3`).
+
+## Tests
+
+`python3 tests/run_tests.py` runs `tests/run` (differential against `python3`), `tests/reject`, `tests/runtime` (runtime errors), a build smoke test,
+the lexer test against `tokenize` and `mypy --strict` on `tests/run`.
+
+## Known gaps
+
+Each construct below is rejected (or differs on purpose) because an exact match with CPython is not feasible in this milestone, or because the
+person decided it.
+
+Current list: `docs/GAPS.md`.
+
+* **Integers beyond 64 bits** are implemented (F13, "Big ints"); the 64-bit `OverflowError` rule is gone. What remains is listed in `docs/GAPS.md`:
+  `range()` with a bound beyond int64, the fixed 4300-digit int-string limit, and the speed and memory of big numbers.
+* **Complex numbers**: `x ** y` with a float operand is rejected unless the base is a non-negative literal or the exponent a literal whole number
+  (decided). `float ** int-variable` can never be complex and could be matched exactly; it is rejected only because of that decided rule.
+* **`int(s)` / `float(s)` of a str that is not a literal**, `int(s, base)`, and literals with non-ASCII characters (CPython's Unicode digit and
+  whitespace tables are not implemented).
+* **Non-ASCII identifiers, `\N{...}` and surrogate escapes** (decided).
+* **Variables first assigned inside a loop body and read earlier in that body**: CPython accepts, canopy rejects ("type is not known yet").
+* **A bool, int or float stored into an inferred (not declared) variable of another type** is rejected; only declared slots hold tagged values.
+* **Recursion**: `RecursionError` is emulated with CPython's limit (depth 999 from module level fails like CPython 3.12/3.13/3.15). The C stack is
+  the default 8 MB; a function whose frame is over about 8 KB, recursed to the limit, would crash instead.
+* **Memory**: runtime strings are never freed; `str * n` above 16 GiB is a `MemoryError`.
+* **Error text**: only the first line `<ErrorName>: <message>` on stderr is produced, no traceback; ZeroDivisionError messages use the 3.12 wording.
+  The DeprecationWarning of `~bool` is not printed.
+* **Targets**: milestone 1 was tested on macOS (Apple clang). Milestone 2 also compiled the runtime and the generated C of `tests/run`, `tests/dynamic` and
+  `tests/codon_gap` with GCC 14.4.0 on Linux (Docker image `gcc:14`, aarch64 container) at `-std=c11 -Wall -Wextra -Werror -O2`: see STATUS.md. x86-64 Linux was not tested.
+  The C is plain ISO C11 with no compiler extension (see "Portable C (plain C11)" at the end of this file).
+
+## Untyped parameters: planned design (decided, not built in milestone 1)
+
+In a later milestone, a function parameter without an annotation is compiled as **one specialised copy of the function per
+argument-type combination used in the program**, as Codon does: `add(1, 2)` and `add('a', 'b')` produce two C functions, each with plain C
+types, found by inferring the argument types at every call site. The tagged runtime value (`rt_num` and its later tags) is **not** the
+mechanism for untyped parameters or untyped code. It is only for values whose type cannot be worked out at compile time. Today that is a
+slot declared `float` or `int` that an int or bool can reach (see "Float slots holding an int" and "tag sets" above).
+
+Milestone 1 behaviour is unchanged: an unannotated parameter is still rejected with `untyped parameters are not supported yet`.
+Nothing in the current design blocks the planned copies: the checker already keeps one function type per symbol, and a specialised copy
+would be one more symbol with its own `Func` type and a mangled name in the generated C.
+
+# Milestone 2: dynamic features (the contract of the stages; written before the implementation)
+
+Goal: the 20 programs of `tests/codon_gap/` compile and match `python3`. This section is the contract between parser, checker, emitter and
+runtime for the new features. Where it contradicts a milestone-1 statement above, this section wins; the contradictions are listed in
+"What changes from milestone 1". The correctness rule is unchanged: a binary never differs from CPython (apart from the decided 64-bit
+`int`); a construct whose behaviour cannot be matched is rejected at compile time and listed under "Known gaps (milestone 2)".
+
+## M2.1 Principle: gradual typing
+
+The checker still gives every expression one static type. Where it cannot determine **one** type, the type is `Value` (C `rt_val`, a tagged
+value) instead of an error. Everything else keeps its plain C type (`rt_int`, `rt_float`, `rt_bool`, `rt_str`, ...). A `Value` is never used
+where one type is known. Declared scalar annotations (`int float bool str None`) keep their milestone-1 meaning (checked at compile time,
+`Num` tag sets for `float`/`int` slots that an int/bool can reach).
+
+**Types added** (`Type_Kind`; ids are assigned by `common.odin`): `List`, `Dict`, `Tuple` (no element type: **the elements of every container are
+`Value`**, decided simplification, see P1), `Instance` (`a` = class id), `Class_Obj` (`a` = class id; the class itself as a value),
+`Value`, `Type_Obj` (the result of `type(x)`; only `.__name__` may be applied to it), and the existing `Func` and `Num`.
+`Num` is a `Value` restricted to the numeric tags and uses the same C type (`rt_val`; `rt_num` stays as a typedef).
+
+<!-- dowel:claim key=pep604-annotations-design kind=derived_fact supports=entity-0dfa0627f0a2b958,entity-6e2f5465f00f73b5,entity-1312ff059d1928c1,entity-536e07343ebf24de,entity-1c63874209a68bd6 -->
+**Join.** The type of an unannotated variable is the join of the types of everything assigned to it anywhere in its scope (flow-insensitive),
+computed by the same kind of monotone rounds as the milestone-1 slot fixpoint. `join(t, t) = t`; two members of `{int, float, bool}` give the
+`Num` of the union of their tags; anything else gives `Value`; `Value` absorbs everything. The same join gives the type of `a if c else b`,
+of `a or b`, `a and b`, of the return type of a function (all `return` expressions; a path that falls off the end contributes `None`),
+and of the elements stored into a field. An **annotated** variable is a hint, not an enforced type (the new rule replacing P3/P4):
+a value that does not fit its annotation produces the default warning and widens the slot to a tagged `Value` (or a `Num` tag set for the
+numeric tolerances), so the compiled program ignores annotations and behaves like CPython. Annotation mapping: `int float bool str` and `None` as in milestone 1; `list`, `list[X]`, `dict`, `dict[K, V]`, `tuple`, `tuple[...]`
+give `List`/`Dict`/`Tuple` (the arguments are checked to be well-formed annotations and ignored); `Union[...]`, `Optional[X]` and the PEP 604 spellings `X | Y` and `X | None`
+(any number of members, any order, duplicates allowed; `X | None` and `None | X` mean `Optional[X]`; no `typing` import needed) give `Value`; a class name gives `Instance`;
+string annotations, forward annotations, `from __future__ import annotations`, and `X | Y` outside annotations (`canopy` has no `types.UnionType`) are rejected; anything else is rejected `unsupported type annotation`.
+
+**Conversions.** The emitter inserts a conversion wherever an expression's type differs from its destination (assignment, argument, return,
+container store, operator operand): plain -> `Value`: box (`rt_val_int(x)` ...); `Num` -> `Value`: no-op; `Value` -> plain or `Num`: unbox with a
+run-time tag check (for a slot the warning plan proved compatible with its annotation, e.g. an annotated function returning a `list[int]` item;
+a mypy-clean program never sees a tag mismatch). Where the warning plan found an annotation mismatch or could not prove the value fits, the
+checker widens the variable/parameter/return to a tagged `Value` instead, so no checked unbox runs and an accepted program never raises a
+`TypeError` that CPython would not raise (see "Warnings"). The checker never reports a `Value` -> declared-type flow as an error.
+
+**Operators.** If both operand types are plain scalars the milestone-1 typing rules apply unchanged. If either operand is `Value` the operation
+is dynamic: `rt_val_add(a, b)` etc., the result is `Value` (comparisons, `in`, `not`, `isinstance`, `is None` give `bool`), and every
+combination CPython supports is implemented by the runtime (numeric tags per milestone 1, `str + str`, `str * int`, `list + list`, `list * int`,
+`tuple + tuple`, comparisons of numbers, of two strs, of two lists/tuples element-wise, `==` of anything). An operand combination CPython
+rejects raises `TypeError: unsupported operand type(s) for +: 'int' and 'str'` at run time (exit 1). A **statically known** ill-typed scalar
+operation (`1 + 'a'`) stays a compile error in ordinary code (milestone 1) and becomes the same run-time `TypeError` inside a specialised copy of a
+function (M2.6), because that code may be dead for the types of that copy (P2).
+
+## M2.2 Item 1: containers
+
+Syntax: list/dict/tuple displays (`[]`, `[1, 2]`, `{}`, `{'a': 1}`, `()`, `(1,)`, `(1, 2)`), subscripts `x[i]`, slices `x[a:b]`, `x[a:b:c]` (any part
+optional), list and dict comprehension-free **list comprehensions** `[e for t in it if c]` (one or more `for` clauses, any number of `if`), generator
+expressions as the sole argument of a call (fused into the consumer's loop and lazy; the earlier eager list, P5, is superseded: see "Generator expressions"), subscript/attribute/tuple targets of assignment
+(`x[i] = v`, `x[i] += v`, `o.a = v`, `o.a += v`), `del x[i]`, `del o.a`, method calls `x.m(args)`, and `for` over any iterable.
+Not supported (rejected with a clear message): sets, dict comprehensions, tuple unpacking targets (`a, b = ...`), starred expressions, `del x`, `*args`.
+
+<!-- dowel:claim key=pep604-isinstance-design kind=derived_fact supports=entity-2bb7e46ab3327812,entity-58b5446271103914,entity-309c30d2a692ad35,entity-e1e0917ad41c6622 -->
+Semantics (all checked against `python3`): indexing with negative indices and `IndexError: list index out of range` / `tuple index out of range` /
+`string index out of range`; `KeyError: <repr of key>`; slicing with all `step`/clamping rules (also on `str`, by **code point**); `len` of
+list/dict/tuple/str; `in`/`not in` for list, tuple, dict (keys), str (substring); `for` over list (live: appending during iteration is seen), tuple,
+str (code points), dict (keys, insertion order; `RuntimeError: dictionary changed size during iteration`), `range`, and the views `d.keys()`,
+`d.values()`, `d.items()` (items are 2-tuples); `list.append`; `list(x)` of any iterable, `tuple(x)` likewise; `sum(iterable)` (ints, floats, bools; start 0);
+`x == y` deep equality (a list never equals a tuple; `1 == 1.0 == True`); ordering `<` of two lists or two tuples (lexicographic) and of numbers and
+strs; **dicts keep insertion order**, deleting then re-inserting a key moves it to the end; keys may be `int`, `float`, `bool`, `str`, `None`, tuples
+of those (`1`, `1.0` and `True` are the same key); other keys (`list`, `dict`) give `TypeError: unhashable type: 'list'`.
+`repr`/`str`/`print` of containers use CPython's exact format: `[1, 'a', None]`, `{'a': 1}`, `(1,)`, `(1, 2)`, `[]`, `{}`, `()`, strings by
+`repr` quoting rules (`'it\'s'` -> `"it's"`, escapes `\n \t \\ \x.. \u....`, non-printable code points escaped as CPython does: the runtime ships a
+table generated from `python3`'s `str.isprintable()`), floats by `repr`, nested containers, `True`/`None`. Strings: `s[i]`, `s[a:b:c]`, `for ch in s`,
+`ord`, `chr`, `s.upper()`, `s.lower()` (full Unicode simple case mapping and the special cases of CPython from a generated table; other `str` methods
+are rejected), `str * int`, `in`.
+Builtins added: `repr`, `type` (only as `type(x).__name__`, a `str`), `isinstance(x, T)` (`T` one of `int float bool str list dict tuple`, a class name, a
+tuple of those, or a PEP 604 union `X | Y` of those treated like a tuple; `None` as a member of such a union (`int | None`) tests for a None value like CPython (`ISA_NONE`), while `None` inside a tuple is an ordinary value that raises TypeError when reached; `isinstance(True, int)` is True; `object` as a member makes the answer True; any other type argument, such as a variable, `type(x)`, a nested tuple or a literal that is not a type, is an ordinary value that the run time tests in order (`rt_f3_isinstance`, TypeError `isinstance() arg 2 must be a type, a tuple of types, or a union` when a member is reached that is not a class), and `issubclass(c, object)` is True for a class), `list`, `tuple`, `sum`, `ord`, `chr`, `hasattr`/`getattr`/`setattr` (item 7).
+
+Runtime layout (C): `rt_list { int64_t len, cap; rt_val *items; }`, `rt_tuple { int64_t len; rt_val items[]; }`,
+`rt_dict` = insertion-ordered compact hash table (dense entries array with tombstones plus an open-addressing index, like CPython 3.7+),
+all allocated from the runtime arena (never freed, P7). Static types `List`/`Dict`/`Tuple` are the pointers `rt_list *`, `rt_dict *`, `rt_tuple *`.
+
+## M2.3 Item 2: classes
+
+Accepted: `class C:` (no bases, no decorators, no keywords) whose body holds `def` methods (first parameter is the receiver, any name), `pass`, and a
+docstring-style string statement; module level only. `C(args)` allocates an instance and runs `__init__` if the class has one (no `__init__`:
+no arguments). Fields are the names assigned as `self.x = ...` in any method (and, item 7, assigned from outside). Attribute read/write,
+method calls `o.m(args)`, `isinstance(o, C)`, `type(o).__name__` (the class name), `print`/`str`/`repr` of an instance
+(`<__main__.C object at 0x...>`, the address is not reproducible; tests do not print it). Rejected: base classes, `__slots__`, class-body
+assignments other than methods, nested classes, special methods other than `__init__` (`__str__`, `__eq__`, ... are known gaps), `@staticmethod` and any decorator.
+Instance = `struct cls_<Name> { rt_obj hdr; rt_val <field>...; }` with one `rt_val` per field (field types are `Value`, P1); static `Instance(c)` is
+`struct cls_<Name> *`; methods are C functions `py_<Class>_<method>` whose first parameter is the instance pointer; a call through a statically known
+receiver and an unpatched method is a **direct C call**.
+
+*As built.* A class is `struct cls_<Name> { rt_obj hdr; rt_val f_<field>...; uint8_t has_<field>...; }` plus a static `rt_class` descriptor
+`{name, fields, nfields, slots, nslots, cattrs, ncattrs, size, construct, extra, ready}` (field table entries `RT_FIELD(name, offsetof, present_offset or -1)`,
+method slot entries `RT_SLOT(name)`, class attribute entries `RT_CATTR(name)`; the layout is documented above `struct rt_class` in `runtime/rt.h`).
+`rt_obj { rt_class *cls; void *extra; }` is the instance header; `extra` is the lazily allocated per-instance table. The class statement runs `rt_class_define`
+to fill the method slots with `rt_func` values when it executes. Methods get no per-argument-type copies: their unannotated parameters are `Value`. A field
+with a present flag is read through the flag; an absent field raises `AttributeError: 'C' object has no attribute 'x'` (`rt_attr_fail_obj`).
+Method C names are `py_<Class>_<method>` (underscores are added on a clash with a global, a function instance or another method).
+
+## M2.4 Item 3: imports
+
+Accepted: `from typing import Union, Optional` (one or both names, no `as`, no `*`) and a plain `import sys` (see M2.13), only at module level before use.
+The typing names are valid only inside annotations. Every other import form is rejected: `import x`, `from x import y`, `from typing import Any`,
+`import sys as s`, `from sys import argv`, `import sys, os`, relative imports.
+(Decided by the person in round 4: `import sys` is allowed with only `sys.argv`; this resolved the conflict with `tests/codon_gap/var_types_branch.py`.)
+
+## M2.5 Item 4: one copy of a function per argument-type combination
+
+A `def` parameter without annotation is allowed (it replaces "untyped parameters are not supported yet"). Annotated parameters keep their declared
+type. A parameter may have a **constant default** (`int`/`float`/`str`/`bool`/`None` literal, optionally negated); other defaults are rejected.
+A return annotation is optional; without it the return type is inferred. The checker keeps a table of **function instances**:
+`(function, tuple of parameter Type_Ids)` -> `Func_Instance{ symbol, cloned Func_Def node, param types, return type, c name }`. Every call to a
+module-level function whose parameters are not all annotated looks up (or creates) the instance for the static types of its arguments (a missing
+argument takes the type of its default). The instance's body is a **deep copy of the Func_Def subtree** (flat nodes appended to `nodes`), so every
+copy has its own node types and local symbols. Return type = join of the returns of the copy; a recursive call inside the copy being checked uses the
+current estimate (rounds to a fixpoint). `Value`-typed arguments produce the instance whose parameter is `Value`. At most 32 instances per function:
+the rest collapse into the all-`Value` instance. Fully annotated functions have exactly one instance (as in milestone 1). C names are
+`py_<name>` for the first/only instance and `py_<name>__<n>` otherwise. Only instances reachable from module-level code in the final round are emitted.
+Keyword arguments in calls to user functions: still rejected. Inside an instance the static types of the parameters are the instance's, so
+`isinstance(x, int)` with `x: int` is the constant True.
+
+*As built.* The instance key uses only the types of the unannotated parameters. A parameter type that does not settle becomes `Value`; a function with more
+than 32 instances sends the rest to the all-`Value` instance. Return types come from a monotone fixpoint (an estimate that is still unknown becomes `None`
+before the final strict round). Inside an instance (a "specialised copy") an ill-typed operation is not a compile error: the node gets `Node_Flag.Rt_Error`
+and the emitter raises the `TypeError`/`AttributeError` CPython would raise when that node runs (P2); `==` and `!=` between unrelated plain types are the constants
+False/True, as in CPython. Unsupported-feature errors (for example `%` formatting, keyword arguments, closures) stay compile errors inside copies.
+
+## M2.6 Item 5: functions as values
+
+A function name is a value of `Func` type. Accepted: `name = other_function`, `old = price`, a second `def` of the same name, `lambda params: expr`
+(compiled as an anonymous module-level function; a lambda that uses a variable of an enclosing function is a closure, see "Closures, cells,
+decorators and descriptors"), passing and returning functions, calling a variable or any `Value` that holds a function. A module-level name that is bound more than
+once to a function (two `def`s, or `price = cheap`, or any assignment to a name that is also a `def`) becomes a **slot**: a global `rt_val` holding
+an `rt_func *`; calls to it go through the slot (looked up at call time, so an old caller sees the new binding, as in CPython) with the dynamic
+calling convention. Dynamic calling convention: `rt_func { rt_val (*fn)(rt_val *args, int64_t nargs); const char *name; int64_t nparams, ndefaults; rt_val *defaults; }`;
+the `fn` of a function is a **thunk** that unboxes its arguments into the all-`Value` instance (or the unique instance) and boxes the result;
+wrong argument count raises `TypeError: f() takes N positional arguments but M were given` (CPython 3.12 wording). Statically bound calls (the callee name is bound
+exactly once) stay direct calls.
+
+*As built.* A function name or lambda read as a value is `rt_val_func(<cname>__fn)`; each function used as a value has a thunk
+`rt_val <cname>__thunk(rt_val *args, int64_t nargs)` and an `rt_func` record created with `rt_func_new_pn` (parameter names for CPython's
+`missing 1 required positional argument: 'y'`, boxed defaults). A slot is one global `Value` symbol; every `def` of that name assigns it at its position, and
+calls through it use `Method.Call_Value` (callee evaluated first, copied to a temp, then the arguments, then `rt_val_call`). Wrong argument counts through a
+value are run-time `TypeError`s; a wrong count to a statically bound function stays a compile error. An `o.m` bound-method value is `RT_T_BOUND` in the
+runtime, but the checker rejects methods used as values (known gap).
+
+## M2.7 Item 6: the tagged value
+
+`rt_val` extends the milestone-1 `rt_num`: `{ uint8_t tag; union { rt_int i; rt_float f; rt_bool b; const rt_str *s; rt_list *l; rt_dict *d; rt_tuple *t;
+rt_obj *o; rt_class *c; rt_func *fn; } }` (16 bytes). Tags: `RT_T_INT 0, RT_T_FLOAT 1, RT_T_BOOL 2` (the milestone-1 values `RT_NUM_*`, unchanged)
+then `RT_T_NONE, RT_T_STR, RT_T_LIST, RT_T_DICT, RT_T_TUPLE, RT_T_OBJ, RT_T_CLASS, RT_T_FUNC`. `typedef rt_val rt_num;` and every existing `rt_num_*` function keep
+their name and meaning; the new generic operations are `rt_val_*` (arithmetic, comparison, equality, hash, truthiness, `str`, `repr`, `len`, getitem,
+setitem, slice, contains, iteration, method call by name, attribute get/set by name, isinstance, type name, call). `Value` is used only where the checker
+cannot find one type: the join of different types (variables, branches, returns), the elements of containers, fields, `Union`/`Optional`, results of
+dynamic operations.
+
+*As built.* Extra tags beyond the list above: `RT_T_VIEW 11` (the result of `d.keys()/values()/items()`), `RT_T_RANGE 12` (a `range` used as a value),
+`RT_T_BOUND 13` (a bound method), and `RT_T_DUMMY 255` (internal dict tombstone). The union members are `i f b s l d t o c fn w r m`. A str value holds a pointer to
+an arena allocated `rt_str` header (boxing copies the 16-byte header, not the characters). A bool keeps its value in `v.i`. Everything is allocated from the
+runtime arena (`rt_alloc`, 16-byte aligned) and never freed. `rt_dict` is a CPython-style compact table with a `keykind` field that mirrors CPython's resize
+when a str-only dict gets its first non-str key, so iteration under mutation behaves like CPython. Unicode data (`isprintable`, `upper`, `lower`, final sigma)
+is generated by `tools/gen_unicode_tables.py` into `runtime/unicode_tables.h`.
+
+## M2.8 Item 7: run-time changes of classes and names
+
+Only classes and names that are the target of such a statement use the slow paths; all other classes keep direct fields and direct calls.
+The checker finds the targets from the whole program (every patch target is visible in the source, as decided in milestone 1):
+* **Method assigned to a class or replaced** (`Dog.speak = f`, `Greeter.hello = loud`): the method name of that class becomes a **function-pointer slot**
+  `cls_<Name>.slots[k]` (an `rt_val` holding an `rt_func *`); calls `o.speak()` read the slot (`rt_call_slot`), whether the name was a `def` method or
+  new. `hasattr(o, 'speak')` is true once the slot is set.
+* **Function assigned to one instance** (`a.show = f` / `lambda`): a **per-instance slot**, checked before the class slot (an instance attribute table
+  `rt_obj.extra`, allocated on first use, lookup by interned name id); the receiver of the call is not bound (as in CPython, the function is called
+  with the arguments given).
+* **New attribute assigned from outside** (`p.label = ...`, `Config.debug = ...` with a constant name): the name is visible, so the class gets a field
+  for it at compile time (`present` flag per such field; class-level attributes are fields of the class record `cls_<Name>.cattrs`, read through the
+  instance when the instance has no field of that name). Reading it before it is assigned raises `AttributeError: 'Point' object has no attribute 'z'`
+  (class: `type object 'Config' has no attribute 'debug'`).
+* **`del o.a`**: a **present flag** per deletable field; reading a deleted field raises `AttributeError`; `hasattr` reads the flag.
+* **`setattr` / `getattr` / `hasattr` / `delattr` with a computed name** (and `getattr(o, n, default)`): a **name -> field table per class**
+  (`rt_class.fields[]` name id, offset, present-flag offset) and a **per-instance hash table** for names that are not fields; `getattr` with a default
+  returns the default when absent. Classes that are targets of a computed-name `setattr` keep all fields as `Value`.
+* **`globals()[name]`**: reading and replacing module-level names. Every module-level name that can be the target (all of them when the key is not
+  a constant string; the single name when it is) is addressable through a **name -> global slot table** (`rt_globals`, name id -> `rt_val *`);
+  module-level functions in the table are slots (M2.6).
+Constant-name `getattr/setattr/hasattr/delattr` are compiled like `o.name`, `o.name = v`, a present-flag test and `del o.name`.
+
+*As built.* Lookup order of `o.name` follows CPython (not the order in the first draft): the instance's `extra` table, the instance field (when present),
+the class method slot (when set), the class attribute, the class `extra` table, else `AttributeError`. A function found on the class comes back bound; one found
+on the instance comes back as it is. `C.name` finds slots, class attributes, the class extra table and `__name__`; it does not find instance fields.
+The checker records, per program: the method names that are assigned through a class (slots), per-instance function stores, names assigned from outside
+(`ck_mark_outside`: new fields with present flags, or class attributes), deleted fields (`ck_mark_deleted`: present flags), and classes reachable by a
+computed-name `setattr`/`delattr` (`ck_mark_by_name`: a name table). `globals()[k]` with a constant key forces that one module-level name to a `Value` global
+registered with `rt_globals_register`; a computed key forces all of them. The runtime keeps `rt_globals_get/set/has/del` and the `getitem/setitem/contains/delitem`
+forms. A name that is assigned nowhere in the program and is an attribute of a builtin type (`real`, `bit_length`, `count`, ...) is rejected when read through
+a value of unknown type or with constant-name `hasattr`/`getattr`, because the runtime would report `AttributeError` where CPython finds it on an int, str or list.
+
+## M2.9 Decisions made while writing this contract (not from the person's spec; recorded so they can be reversed)
+
+* **P1 Containers hold `Value` elements and classes hold `Value` fields.** No element-type inference, so no alias analysis is needed and a typed
+  container can never be corrupted through an alias. Reading an element gives `Value`. Cost: tag checks and boxing; benefit: correctness by construction.
+  For `list[int]` the person later decided on an unboxed fast path, to be built after `import random` compiles: speed-recovery plan step 5 in "Portable C (plain C11)".
+* **P2 Ill-typed operations** are compile errors in ordinary code and run-time `TypeError` in specialised copies (code may be dead for those types).
+* **P3/P4 superseded by the annotation-hint rule (round 7).** Annotations are warnings, not runtime checks: a contradicting value warns
+  (`[-Wannotation]`) and widens the slot/parameter/return to a tagged `Value`; the program ignores annotations and matches CPython. A
+  mypy-clean program has no mismatch and keeps the same generated C. Container element types are checked too: a contradicting
+  element warns and widens the container (round 8; see "Warnings"; current gap list: `docs/GAPS.md`).
+* **P5 Generator expressions are evaluated eagerly** (as a list) and only as a call argument; the difference from CPython is observable only for a
+  generator with side effects consumed by an early-exiting consumer or an erroring one.
+  *(Superseded: generator expressions are now fused into their consumer and lazy; see "Generator expressions".)*
+* **P6 Inheritance, special methods, decorators, sets, dict comprehensions, tuple unpacking, closures over function locals, `*args`/`**kwargs`, keyword
+  arguments to user functions, `global`/`nonlocal` stay rejected** (not in the milestone-2 list; each is a known gap).
+* **P7 Memory is never freed** (lists, dicts, instances, strings come from the runtime arena), as the milestone says.
+* **P8 Unicode data** (`isprintable`, `upper`, `lower`) comes from tables generated from the installed `python3` (3.15, Unicode 17); CPython 3.12 uses Unicode 15.
+
+## M2.10 What changes from milestone 1
+
+* "Static types only", "the type of a name never changes": an **unannotated** variable may now hold different types and becomes `Num`/`Value`.
+* "Untyped parameters are not supported yet": removed (M2.5). Functions are first-class values (M2.6).
+* Rejected before, accepted now: classes, lists, dicts, tuples, subscripts, slices, attribute access, comprehensions, lambda, `del` of subscripts and
+  attributes, `from typing import Union, Optional`, defaults on parameters, `for` over containers, `isinstance`, `type`, `repr`, `hasattr`/`getattr`/`setattr`.
+  The milestone-1 reject tests that expected these to be rejected are edited or moved (listed in STATUS.md).
+
+## M2.11 Rejected constructs of milestone 2
+
+Every one is a compile error `file:line:col: error: <message>`. Reason *spec* = not in the milestone-2 list; *cannot match* = CPython behaviour is not feasible here.
+
+Current list: `docs/GAPS.md`.
+
+* Inheritance and class keywords/metaclasses (spec); `__slots__`, class-body assignments, nested classes, nested functions, decorators and `@staticmethod`
+  (spec); special methods other than `__init__` (`__str__`, `__eq__`, `__repr__`, `__len__`, `__getattr__`, ... : spec); `__dict__`, `__class__` and any dunder
+  attribute (spec, planned slow path not built); methods used as values and class names used as values (spec); `C.m(...)` through the class; attributes of
+  functions; `del C.name`; `a is b` between instances (only `is None` exists).
+* *Lifted in milestone 3 (see M3):* sets, dict and set comprehensions, tuple unpacking (assignment, `for`, comprehension targets), starred assignment targets, keyword
+  arguments to user functions, non-constant default values. *Still rejected:* starred expressions in displays and calls, `*args`/`**kwargs`, closures over function locals,
+  `global`/`nonlocal`, `del x` of a plain name, slice assignment and slice deletion, generator expressions except as the sole argument of `sum`, `list`, `tuple`, `min`,
+  `max`, `sorted` (spec).
+* Imports other than `from typing import Union, Optional` and plain `import sys` (spec); `Any`, `import typing`, aliases, `*`, relative imports, `from sys import ...`.
+* Every `sys` attribute except `argv`, and every use of `sys.argv` that could expose `argv[0]` (see M2.13).
+* `abs()`, `int()`, `float()` of a value of unknown type or of a container; `int(s)`/`float(s)` of anything but an ASCII literal (cannot match: Unicode digit rules;
+  decided); `min`/`max` of containers; `range` of a bool or float; `len` used as a value; `dict()` (write a display); `type()` other than `type(x).__name__`.
+
+* `globals()` other than `globals()[name]`, `vars`, `locals`, `dir`, `eval`, `exec`, `compile` (the last three banned for good); `getattr`/`hasattr`/`setattr`/
+  `delattr` with a class as first argument; `setattr`/`delattr` on a builtin value; `hasattr`/`getattr` of builtin attribute names (see M2.8).
+* Builtin methods: *lifted in milestone 3* for every method the runtime implements (M3.5). Still rejected: `str.encode/format/format_map/maketrans/translate` and
+  attributes of builtin types.
+* A variable first assigned inside a loop at module level and read earlier in that loop; a declared (annotated, non-`Union`) module variable read through `globals()`.
+
+
+## M2.12 Known gaps of milestone 2
+
+Constructs that are accepted but can differ from CPython, then constructs rejected because an exact match is not feasible now.
+
+Current list: `docs/GAPS.md`.
+
+<!-- dowel:claim key=big-int-percent-float kind=derived_fact supports=entity-2f6cd6734960e98d,entity-1f7cc57f7d97f010 -->
+* **`%` formatting** (see M2.13): `%d`/`%i`/`%u`/`%o`/`%x`/`%X` of a float whose truncated value is outside int64 prints the big integer as CPython does (F13, "Big ints").
+  Error texts and exception classes follow CPython 3.15 (the installed `python3`): positions, argument numbers and keys, required/got counts (`tests/dynamic/format_error_texts.py`, `tests/dynamic/bytes_percent_format.py`).
+* **Builtin attributes** (round 5, M2.14): the common builtin str/list/tuple/dict/number methods and attributes now work on a value of unknown type, and the names of the
+  rest are rejected when a class of the program also uses them. Remaining: a computed-name `getattr(v, name)` on a builtin receiver, for a name with no implementation,
+  aborts with `NotImplementedError`; `hasattr` is exact.
+* **Computed-name attribute aborts** (decided in round 6, accepted known gaps, no code change): a computed-name `getattr(v, name)` on a builtin receiver for a name with no
+  implementation (`isalpha`, `title`, dunders; also the dict-view route `getattr(d, 'keys')`) aborts with `NotImplementedError`; `setattr(p, <computed>, getattr(o, <computed>))`
+  that copies a `__class__` or `__name__` aborts with `NotImplementedError`. `Value ** Value` with a base that cannot be proved non-negative stays a compile error (rule V1).
+* **Annotation hints (round 7, replacing the earlier "canopy trusts annotations" P3).** A value that contradicts an annotation now produces the
+  default `[-Wannotation]` warning and widens the slot/parameter/return to a tagged `Value` (see "Warnings"), so an accepted program behaves like
+  `python3` and never raises a `TypeError` merely because an annotation is wrong. Container element types (`list[int]`, ...) are the remaining gap.
+  *(Superseded by round 8: container element types now warn and widen; current list: `docs/GAPS.md`.)*
+* **P5**: generator expressions are evaluated eagerly (observable only with side effects and early exit). *(Superseded: they are now fused into their consumer and lazy; see "Generator expressions".)*
+* **`sys.argv`** (see M2.13): it cannot be modified (item or slice assignment, `del`, rebinding), `argv[0]` cannot be read, and only literal indices and slices
+  from a literal lower bound >= 1 are accepted. CPython allows all of these.
+* Complex numbers, non-ASCII `int()`/`float()` strings: unchanged from milestone 1 (big ints: see "Big ints").
+* **Error text**: only `<ErrorName>: <message>` on stderr, no traceback; messages follow CPython 3.15 (the installed `python3`), 3.12 wording was not checked
+  against a real 3.12. Unicode tables are those of the installed `python3` (Unicode 17), which differ from 3.12's (Unicode 15) for newly assigned code points.
+* **Name clash**: a Python local named like a function instance's generated C name (for example `h__1`) could shadow it inside a function that also calls that instance.
+* **Dict corner cases** not generated by the differential tests (`copy()`, presizing, `clear()`) are not verified against CPython's resize policy; NaN keys inside containers
+  are untested.
+* **Memory** is never reclaimed; a string literal boxed as a value allocates a 16-byte header each time.
+* **Recursion and nesting**: see M2.14 (stack floor, `rt_nest`) and M2.15. Remaining differences: container nesting stops at 50000 (CPython about 65000), the parser rejects
+  expression chains over 8000 levels (CPython about 61000 terms of `+`; M2.15), a constructor costs 2 frames (CPython varies).
+* **Milestone 3 gaps** (iterator memory, `enumerate` start near 2**63, lambda defaults, set orders of address-hashed elements, ...): see M3.9.
+
+## M2.13 Round 4: `import sys` with only `sys.argv`, and printf-style `%`
+
+**`sys.argv` (decided: allow `import sys` with only `sys.argv`, a list of str).** Under `python3 f.py a b`, `argv[0]` is the script path as typed; in the binary it is
+the executable path, so no accepted form may expose its text. `sys.argv` is therefore not a first-class value. The parent form approves it; any other context is a
+compile error that says why. Accepted: `len(sys.argv)`; `sys.argv[k]` with a literal int `k >= 1` (out of range: `IndexError` like a list); `sys.argv[k:]`,
+`sys.argv[k:u]`, `sys.argv[k:u:s]` with literal `k >= 1`, `s` absent or a literal `>= 1`, and any `u` (a fresh `list[str]`, usable like any list). Rejected: bare `sys.argv`
+(assignment, print, `for`, `in`, call arguments, `+=`), `sys.argv[0]`, negative, non-literal or bool indices, slices that can include index 0, negative, zero or computed
+steps, assignment or `del` of `sys.argv` or its items, every other `sys.<attr>` (`path`, `exit`, `version`, `stdout`, ...), `sys` used as a value, rebinding the name `sys`
+(assignment, `for`, `def`, parameter, lambda or comprehension variable, class), use before `import sys`, `import sys` outside module level.
+Contract: the Attribute node has `d = ATTR_SYS_ARGV`, type `list`; the emitter writes the C atom `rt_argv`. The generated `main` is `int main(int argc, char **argv)` and
+calls `rt_init_args(argc, argv)` right after `rt_init()`. Each argument is decoded like CPython's UTF-8 mode: an ill-formed byte becomes a lone surrogate U+DC80..U+DCFF
+(surrogateescape), stored as 3 bytes like `chr()`. `argv[0]` is the executable path and is counted by `len`, exactly as `len(sys.argv)` counts it under CPython; no
+accepted form can reach its text. Harness convention: an optional `# args: a b 'c d'` line in the leading comment block passes the arguments to both `python3` and the binary.
+
+**`%` formatting (decided: implement it in the runtime).** `rt_str rt_str_format(rt_str fmt, rt_val args)` (`runtime/rt_fmt.inc`, declared in `rt.h`) implements
+`str % args` for every case: a static `str` left operand (checker: result `str`, any boxable right operand; emitter: `rt_str_format(l, box(r))`), a `Value` left operand
+(`rt_val_mod` formats when the tag is str, otherwise keeps numeric modulo, result type stays `Value`), and `s %= x`. `rt_val_ascii` / `rt_str_ascii` give `ascii()`.
+Covered: conversions `d i u o x X e E f F g G c r s a %`; flags `- + space # 0`; width and precision as digits or `*` (taken from the argument tuple; a `*` width of
+INT64_MIN wraps like CPython); the length modifiers `h l L`; a tuple as the argument list versus a single value; `%(key)` with a dict, list or range mapping; width and
+precision counted in code points; float arguments to `%d` truncate with the 64-bit range check; CPython's scanning order, so a malformed format fails at the same point with
+the same exception class and the CPython 3.15 message text (`not all arguments converted during string formatting (required 1, got 2)`, `not enough arguments for format string (got 1)`,
+`format argument 2: %d requires a real number, not str`, `unsupported format %y at position N`, `stray % at position N`, `format argument 1: * requires int, not str`, `format requires a mapping, not tuple`, `KeyError`;
+`tests/dynamic/format_error_texts.py` compares 90 of them, str and bytes, with python3 3.15.3).
+No `%` form is rejected any more; the `NotImplementedError` path is removed.
+
+## M2.14 Round 5: audit of runtime fallbacks
+
+The person chose to check every runtime fallback that fails where CPython would run the program, and for each to prove it unreachable, match CPython, or reject at
+compile time, with a test. Order of preference was fixed in that order; where none was clean, the choice stays with the person (STATUS.md M2.10, questions 1 to 5).
+
+<!-- dowel:claim key=dict-view-comparison-semantics kind=derived_fact supports=entity-1fe18a12dda439b7,entity-9dd8a920538c2990,entity-5f7fcbf13f6234a4 -->
+* **`**` on values (rule V1).** A `Value ** Value` can be complex in CPython (negative base, fractional exponent). `ck_dyn_pow_ok` accepts it only when the exponent
+  is statically an int/bool/Num without a float tag or a literal whole number, or the base is a non-negative literal, `abs()`/`len()` or a provably non-negative int.
+  Other forms are compile errors. `rt_val_pow` keeps its abort as a defence. Deliberate cost: `xs[0] ** xs[1]` with an unprovable base is rejected.
+* **Dict views (rule V2).** `d.keys()/values()/items()` have the checker type `TY_VIEW` (id 12, kind `Value`, so the emitter is unchanged). A view is accepted only where it is
+  consumed: iterable of `for`/comprehension, `list tuple sum min max len str repr bool print`, `in`, `==`/`!=`, a truth test, an expression statement, or assignment to a
+  plain name that only ever holds views. `==`/`!=` follow CPython: keys() and items() views compare like sets against a set, a frozenset or another keys/items view (either order),
+  values() views compare by identity only, and a view never equals a list, tuple, dict or None. Set operators, ordering, storing in a container or field, passing or returning, `or`/ternary and annotations are rejected for a view the checker
+  knows the type of. A view that comes out of a `Value` (a bound `keys`/`items`/`values` read through a Value receiver or a computed `getattr(d, 'keys')`, then called) is not known to the checker, so `rt_val.inc` implements `| & - ^` and
+  `< <= > >=` for it with CPython's results and set order (`view_binop`, `view_order`; a values() view has none, and `set |= view` rebinds to a new set); there is no abort left for views.
+* **`int()`/`float()` of str.** Only an ASCII `Str_Lit` argument is accepted and converted at compile time of the call (`rt_str_to_int/float`); `rt_val_to_int/float` are
+  never emitted. `int()/float()/abs()` of a `Value` inside specialised copies and lambdas is now a compile error (`ck_unsupported`), the same as in ordinary code.
+* **Builtin methods on values (`rt_meth.inc`, `rt_dunder.inc`).** A method call on a `Value` dispatches on the tag; implemented names match CPython (list sort follows
+  CPython 3.15 run detection, exact for NaN under 64 elements). `hasattr` is exact for every dunder. Names with no implementation (`isalpha`, `title`, `format`, `encode`,
+  `hex`, `translate`, ...) are rejected at compile time when a class of the program also defines or uses the name (the only way a Value receiver could meet it), for
+  method calls and constant-name `getattr/hasattr`. The abort `method X.Y is not supported` stays for a computed name.
+* **`__class__`, `__name__`, `__qualname__`, `__module__`, `__dict__` assignment.** Every constant form (`o.__class__ = X`, `setattr/getattr/hasattr/delattr(o, '__class__', ...)`,
+  also through a Value receiver) is rejected; classes are not values, so no accepted program can name a class to assign. Assigning a non-class value through a computed name
+  gives CPython's `TypeError`. Assigning a class or a str through `setattr(p, <computed>, getattr(o, <computed>))` still aborts (a mutable class name or a class change
+  would touch every static layout); recorded as question 1.
+* **Field delete (`rt_val_delattr`).** Unreachable without a present flag: every delete path (`del o.f`, `del v.f`, `delattr(v, 'f')` through a Value, a computed
+  `delattr` which sets `all_flags`) makes the checker give the field a flag, and fields only come from stores the fixpoint already sees. The runtime check stays.
+* **`globals()`.** Keys that are str go to the module slots as before; any other hashable key lives in `g_extra`, a plain runtime dict, with `KeyError`/`TypeError` as CPython.
+  Classes are registered at their class statement (`rt_globals_register_class`) so `globals()['C']` returns the class and a store to a class name is rejected.
+  `__name__`, `__package__` and `__spec__` return the script values; a module variable that was never assigned raises `KeyError`. Rejected: statically non-str keys,
+  `in`, `del`, `+=`, a constant `globals()['sys']`.
+* **P3 (Value into a declared slot; historical, superseded in round 7).** Every unbox goes through `em_unbox` (`rt_val_as_*`, `cls_<C>_cast`, `em_check_num`);
+  the round-6 decision kept runtime tag checks for a `Value` stored into a declared slot, after a first prototype of widening every slot was rejected for
+  changing 39/652 generated programs and not terminating on 34/352 fuzz programs. Round 7 replaced that rule: the warning plan marks mismatched or
+  unprovable slots/parameters/returns and only those widen to `Value` (`ck_value_vars`, `ck_value_params`, `ck_value_rets`); `-Wannotation` warns and
+  accepted programs match `python3`. The truthful unbox path remains only where the plan proves the value fits (a mypy-clean program keeps its C).
+* **Recursion and stack.** `rt_enter` also compares the stack pointer to `rt_stack_floor`, and start-up raises the soft stack limit to at most 64 MB, so a function with a
+  big frame raises `RecursionError` instead of segfaulting. Container-walk recursion (`==`, ordering, `repr`, `hash`) uses a separate counter `rt_nest` with limit
+  `RT_NEST_LIMIT` = 50000. Constructors and generator expressions call `rt_enter/rt_leave` for the frames CPython counts (constructor: 2).
+* **Checker and emitter.** `assert False`/`assert 0` ends a typed function's flow (no "missing return"). `em_cond` folds a chain of `not` into one condition, because about
+  900 nested `not` crashed clang on the generated C.
+* **Tests.** Per-site tests are listed in STATUS.md M2.14; edited test: `tests/dynamic/dyn_value_arith.py`; all notes in `tests/CHANGES_M2.md` (round 5).
+
+## M2.15 Round 6: the expression nesting limit
+
+<!-- dowel:claim key=nesting-limit-8000 kind=derived_fact supports=entity-b6e199bfab438463,entity-028d6a7495059285 -->
+`P_MAX_NESTING` (parser) is 8000. The parser counts one level per link of a chain: each operator of a left-associative chain (`+ - * / // % << >> & | ^`), each operand of an
+`and`/`or` chain, each unary operator, each `**` and each `if`/`else` link of a conditional expression, and each trailer (`.name`, `(...)`, `[...]`, so a method call is two);
+an expression deeper than the limit is a compile error ("expression is nested too deeply"). Comparison chains are one flat node and have no limit; nested parentheses and
+brackets stop at 200 in the lexer, as in CPython. The checker and emitter recurse once per level, so `main` calls `raise_stack_limit` first (soft stack limit to 64 MB or the
+hard limit; the main thread's stack grows on demand, as in `rt.c`).
+
+The limit holds only because the emitted C stays flat for every chain form. clang stops at 2048 nested brackets and GCC's memory grows with the number of temporaries, so:
+
+<!-- dowel:claim key=chains-emitted-flat kind=derived_fact supports=entity-b12bab830cacdfb4,entity-0620017f1fbe7f02,entity-9a75d14953e71f61 -->
+* `em_compare` writes a comparison chain as `do { ...; if (!r) break; r = <next link>; ... } while (0);`, not one nested `if` per link.
+* `em_if_exp` writes a chain of `a if c1 else b if c2 else d` whose links have the outer type as `do { if (c1) { r = a; break; } if (c2) { r = b; break; } r = d; } while (0);`.
+  Links of another type, and a single link, keep the old nested form.
+* `em_bool_op` extends the left operand's result temp in place when that operand is an `and`/`or` of the same type (and not in condition position), so a chain of N operands
+  has one result temp, not N. `em_cond` already folded `not` chains.
+
+Why 8000: with the limit at 100000 every chain form (about 50, module level and in a function) built with clang and matched `python3` up to 10000. GCC 14 `-O2` in a 2 GB container
+compiled a `v and v and ...` chain of 9250 tagged-value terms inside a function and was killed at 9500, so the limit leaves a margin below that. Measurements and the tests
+(generated by `tests/run_tests.py`: `chain_*` in `dynamic`, `chain_unary_ternary` in `runtime`, `nest_over_*` in `reject`) are in STATUS.md M2.15.
+
+## M3 Milestone 3 (Tier 1): unpacking, iterators, typed methods, f-strings, keyword arguments, sets
+
+Six features, built in parallel and then audited together (STATUS.md, "Milestone 3"). The test harness, the Linux GCC check and the sanitizer run are in M3.10.
+
+### M3.1 New files
+
+* `src/iterfn.odin`: checker and emitter of `enumerate`, `zip`, `reversed`, `sorted`, `min/max(key=)` and the unpacked-`for` fast path. `runtime/rt_iterfn.inc`: their runtime.
+* `src/typed_methods.odin`: per-type tables of the methods implemented on `str`, `list`, `dict`, `tuple` (and their result types). Runtime: `rt_str_call_method`,
+  `rt_val_call_method`, `rt_list_sort_kw`; `runtime/unicode_tables.h` is generated by `tools/gen_unicode_tables.py`.
+* `src/fstring_parse.odin` (f-string splitting), `src/fstring.odin` (`format` builtin: `ck_format_call`, `em_format_call`); `runtime/rt_format.inc`, included at the end of
+  `rt_fmt.inc` (port of CPython's `formatter_unicode.c`).
+* `src/callbind.odin`, `src/callbind_emit.odin`, `src/callbind_defaults.odin`: keyword-argument binder, call plans, hoisted defaults (their header comments are the contract).
+* `runtime/rt_set.inc`: sets (port of CPython's `setobject.c`). `runtime/rt_unpack.inc`: `rt_unpack`.
+* Fuzzers (not run by `run_tests.py`): `tests/fuzz_sets.py`, `tests/fuzz_format.py` (with `tests/fmt_driver.c`), `tests/fuzz_methods.py`.
+
+### M3.2 Tuple unpacking
+
+The parser desugars every tuple or list target into plain statements, so the checker and emitter see only names, subscripts and calls (comment above `p_hidden_id` in
+`src/parser.odin`). `a, b = x, y` becomes hidden temporaries; any other right side, a starred target or a `for` target becomes `u = __canopy_unpack(x, n, star)` followed by
+`target_k = u[k]` (`rt_unpack`: CPython's ValueError and TypeError texts). A `for` target becomes a hidden loop variable and the unpack as the first body statement; a comprehension
+target becomes single-name clauses over one-element lists, so the count check runs when the element is bound. Targets may be names, fields, subscripts, nested and starred.
+
+<!-- dowel:claim key=m3-for-unpack-fast-path kind=derived_fact supports=entity-65814f6dd1894bab,entity-2d4622a5aa3afb32 -->
+Fast path (`emi_for_unpacked`, `rt_iter_next_n`): a `for` statement over `enumerate(...)` or `zip(...)` whose first body statement is exactly the parser's unpack of the hidden
+target with the count the iterator yields (2, or the number of `zip` arguments) and no star, builds no tuple and no unpack list. The iterator writes the parts into one list
+that every step reuses, and the body copies the items out. Any other shape (a starred target, another count, a comprehension) takes the ordinary path.
+
+### M3.3 Iterator model (rule V2)
+
+<!-- dowel:claim key=m3-iterator-rule-v2 kind=derived_fact supports=entity-4b9e8272d60d1331,entity-e808f273d3ae9153 -->
+`enumerate`, `zip` and `reversed` are `Builtin` kinds with no value tag and no checker type (the call node keeps `builtin` set and type `TY_INVALID`, like a `range` call). The checker
+accepts them only in `ck_iterable`: the iterable of `for` and comprehension clauses, an argument of `enumerate`/`zip`, and the eager consumers `list`, `tuple`, `sum`, `min`,
+`max`, `sorted`. In any other position (stored, printed, passed, returned, in an if-expression) it is a compile error "only supported where an iterable is consumed ... (rule V2)",
+as for dict views (M2.14). Generator-expression arguments of `enumerate`/`zip` and `reversed(enumerate(...))` are rejected. The element type is `Value` (tuples for `enumerate`
+and `zip`). Where laziness is observable (a `for` that appends to the list it iterates) the runtime iterators are live like CPython's: `rt_iter` has kinds `RT_IT_ENUM`, `ZIP`,
+`REV_LIST`, `REV_TUPLE`, `REV_RANGE`, `REV_DICT`, reached through `rt_iter_next` -> `rt_iter_next_ext`. `zip(strict=True)` and `enumerate(start=)` follow CPython.
+
+### M3.4 sorted and key=
+
+`sorted(xs, key=, reverse=)` returns a list and shares `rt_list_sort_kw` with `list.sort`: keys computed once, an index array sorted with the existing stable CPython-style sort,
+`reverse=True` as reverse-sort-reverse, `ValueError: list modified during sort`. `min`/`max(key=, default=)` keep the first of equal keys. `key=` takes a lambda or one of
+`len abs str repr bool` (`rt_key_builtin`); other builtins are not first-class values.
+
+### M3.5 Typed method calls
+
+A method call on a receiver of static type `str`, `list`, `dict` or `tuple` is accepted when the table in `typed_methods.odin` lists it, with a precise result type
+(`s.split()` is a `list`, `s.find(x)` an `int`, `d.get(k)` a `Value`). The emitter boxes the arguments and calls `rt_str_call_method` (the `str` receiver is not boxed) or
+`rt_val_call_method`, then unboxes the result with a run-time tag check. Keywords are mapped to positions at compile time. The same methods are allowed on a receiver of unknown
+type when no class defines the name (a wrong receiver is a run-time `AttributeError`). The `is*`, `title`, `capitalize`, `swapcase`, `casefold` methods use tables generated from
+the installed `python3` (unicodedata 17.0.0); lone surrogates are not covered by tables. Argument-count and argument-type error texts are CPython 3.15's.
+
+### M3.6 f-strings and `format`
+
+The lexer produces one String token per f-string. The parser (`fstring_parse.odin`) splits it into literal pieces and replacement fields, lexes each field's source slice
+(`lex(src, begin, in_field)`: field mode behaves like an open bracket, token offsets stay absolute), and desugars to `Binary .Add` of `Str_Lit` pieces and calls of the hidden
+builtin `<format>(value, spec, conv)` (conv 0 none, 1 `!r`, 2 `!s`, 3 `!a`). The `=` form emits the field's source text as a literal. The user builtin `format(value, spec='')` is the
+same `Builtin.Format`. `rt_val_format` implements CPython's format-spec mini-language for every tag; float digits for `e f` come from printf, and `g` and the empty type are laid out
+from exact `%e` digits because macOS `%g` keeps a trailing zero after a rounding tie. Instances get the object default (`str(x)`; canopy has no `__format__`). `str.format` is not implemented.
+
+### M3.7 Keyword arguments and defaults
+
+<!-- dowel:claim key=m3-lambda-default-rule kind=derived_fact supports=entity-569110621283601c,entity-d9b39bef3fe670e9 -->
+`Node.f` on a Call holds the bound-argument plan, or the TypeError text when `Node_Flag.Bad_Arity` is set. `ck_bind` mirrors CPython's `initialize_locals` order (keywords, too many positionals,
+missing positionals, missing keyword-only). Arguments are lowered left to right (positional, then keywords as written) before any conversion; an omitted argument is a per-call-site copy of
+the default. A keyword-only parameter is a `Param_Default` word with `c = 1`; `param_npos` counts positional parameters only. A non-constant default is replaced by a hidden global
+`__canopy_dN`, assigned once before the statement holding the `def` (before the class statement for methods). A lambda with a non-constant default at module level outside any loop, `while` header,
+comprehension or lambda body is hoisted the same way. In those places the default stays in the lambda expression (`p_hoist_default`; a comprehension takes back the defaults its lambdas hoisted,
+`p_unhoist_lambdas`; only a loop of a class body is still a compile error) and `cv_lc_lift_lambda` makes a def and a `__canopy_closure` call. Inside a function the default is not hoisted: the lambda is a closure and its defaults are evaluated each time it is
+created (`cv_lift_params`). Wrong argument counts are run-time `TypeError`s. *(Superseded: `*args`, `**kwargs`, call-site `*xs`/`**d` (also after a keyword
+argument; positional operands are evaluated before the keyword values, as in CPython), `{**d}` in dict displays and keywords through function values now work;
+star arguments in a call of a builtin function are still a compile error except `print`.)*
+
+### M3.8 Sets
+
+`TY_SET` (id 13) is a `Value`-kind type; the boxed value has tag `RT_T_SET`, `v.st` points at `rt_set {fill, used, mask, table, hash, finger, frozen}` and `frozen` marks frozensets. A set
+comprehension is `List_Comp` with `c = 1`, a dict comprehension `c = 2` with a key/value tuple; `Set_Display` is its own node.
+
+**Iteration order matches CPython** because `rt_set.inc` replicates `setobject.c`: 9 linear probes, perturb shift 5, resize at `fill*5 >= mask*3`, growth to `used*4` (`used*2` above 50000),
+presizing in merge and update, the intersection, difference and symmetric-difference strategies, the pop finger, and dummy entries (CPython 3.15 reuses the *last* dummy slot it passes while
+inserting; found by differential testing). Hashes of int (modulo 2**61-1, -1 hashes to -2), float, bool, None, tuple (xxHash-based) and frozenset follow CPython and match under any seed.
+
+**Decision: str hashes.** CPython randomises str hashes per run, so a printed set of strs has no fixed order. canopy's str hash is CPython's siphash13 with a zero key over the PEP 393
+canonical buffer (1, 2 or 4 bytes per code point, little endian), which is what `python3` does under `PYTHONHASHSEED=0`. So canopy matches CPython for str elements only when CPython runs with
+`PYTHONHASHSEED=0`. The harness runs the oracle that way (`run_cpython` in `tests/run_tests.py`, `tests/fuzz_sets.py`, and the GCC and sanitizer drivers). Evidence (worker report): on python3
+3.15.3 ten of ten str hashes computed with the variable set matched, and several str-set orders matched. Display construction follows CPython: three or more constants form a frozenset constant merged into a
+new set, except the iterable of a comprehension, which is an ordinary display. Errors use CPython 3.15's text (`cannot use 'list' as a set element (unhashable type: 'list')`).
+
+### M3.9 Known gaps of milestone 3
+
+Current list: `docs/GAPS.md`.
+
+* **Memory.** Nothing is freed. An `enumerate`/`zip` item in a `for` whose first statement unpacks it costs nothing (M3.2); `for p in enumerate(xs)`, comprehensions and eager consumers still allocate one
+  tuple per item (about 48 bytes: 1,000,000 items peaked at 99.9 MB against 51.7 MB with the fast path and 53.6 MB for python3). Each typed method call boxes its `str` arguments (16 bytes of arena, never freed)
+  and dispatches by `strcmp`.
+* `sorted` with 64 or more elements of mixed or NaN items could fail on a different pair than CPython (fuzz found none).
+* `key=int`, `key=float`, `key=ord`, `key=chr` are rejected (builtins are not values); `enumerate(iterable=...)` is rejected.
+* Keyword defaults: a default that uses a name defined later is a compile error instead of a `NameError`; a conditional `def` called outside its branch names the hidden variable in its `NameError`;
+  user names starting with `__canopy_d` are rejected.
+* Sets: `isinstance(x, set)`, `{*x}`, `s.method` as a value and ordering comparisons or set operators on dict views are rejected; instances, functions and NaN hash by address (NaN hashes to 0), so their set order cannot match CPython;
+  a display of three or more identifier-like str constants is rebuilt by CPython when a member is already interned (interning state is not modelled), and displays of about 30 or more constants showed rare
+  differences that were not isolated.
+* f-strings and `format`: width and precision accept ASCII digits only; width above 2**31 is a `MemoryError`; an error message containing a NUL from the spec is cut at the NUL; a result that is a lone surrogate
+  cannot be printed. Dowel's own Python parser cannot read some PEP 701 forms in committed `.py` files (same-quote reuse inside a field), so tests avoid them.
+* Typed methods: `l.sort(len)` and `xs.sort(key=len)` are rejected; `d.update(a=1)` is rejected; `str.encode/format/format_map/maketrans/translate` are rejected.
+
+### M3.10 Checks
+
+`python3 tests/run_tests.py` is the full suite (STATUS.md has the last run). The Linux check builds every program of `tests/run`, `tests/dynamic` and `tests/codon_gap` with GCC 14 in Docker
+(`docker run --rm --memory=2g --pids-limit=256`, `-std=c11 -Wall -Wextra -Werror -O2`) and compares stdout and exit code with `PYTHONHASHSEED=0 python3`; the sanitizer run does the same with
+`-fsanitize=address,undefined -fno-sanitize-recover=all` (leak detection off: memory is never freed by design). GCC 14 found one error the host compiler did not, a `-Wtype-limits` comparison in `fs_double`.
+
+# M4 Milestone 4: imports and `math` (`random` was removed again, see "The stdlib rule")
+
+**Import forms.** At module level canopy accepts `import m`, `import m as n`, `from m import a, b as c` and
+`from m import *` for the built-in module `math` and for user modules (`mymod.py` next to the main
+file). `import sys` (only `sys.argv`, M2.13) and `from typing import Union, Optional` keep their earlier rules.
+Other modules (`os`, `time`, `json`, ...), relative imports, packages/dotted names, `import a, b`, imports inside a
+function or nested block, and circular imports are compile errors (the missing-module error names the module; see
+`docs/GAPS.md`). `math.*` functions may only be called directly (not used as values) and unsupported names are
+compile errors. `import random`, like any module canopy cannot compile, is the compile error
+`module 'random' is not supported` (see "The stdlib rule" below and `docs/GAPS.md`).
+
+**The stdlib rule (decided by the person).** canopy compiles Python. The standard library comes from compiling
+CPython's own `.py` files unmodified; only the parts that are native C in CPython (`Modules/*.c`, `Objects/*.c`,
+`Python/*.c`) are written in C here, as a small core under `runtime/`. Rewriting stdlib Python in C is ruled out:
+a port forks the library and has to be maintained by hand, and counts as a failure. `math` is C in CPython
+(`Modules/mathmodule.c`, `Modules/mathintegermodule.c`), so `runtime/rt_math.inc` is a native core and stays.
+`random` is Python (`Lib/random.py`) on top of the C core `_random` (`Modules/_randommodule.c`: the Mersenne Twister,
+`seed`, `random`, `getrandbits`, `getstate`, `setstate`). The first version of this milestone rewrote
+`Lib/random.py` in C (`runtime/rt_random.inc`); that was removed, together with every compiler path for it.
+`import random` and `from random import ...` now compile CPython's own `Lib/random.py` unmodified, with its import
+closure (`os`, `posixpath`, `genericpath`, `abc`, `_collections_abc`, `operator`, `bisect`), on the native cores
+`_random`, `_sha2` (for `seed(str)`), `_abc`, `_bisect`, `_operator` (`index`), `posix`, `itertools`, `sys`, `errno`,
+`builtins` and `_weakref`; the programs are in `tests/run` and `tests/dynamic` and are compared with python3.
+A `random.py` next to the main file is an ordinary user module (the script directory comes first, as in CPython).
+
+**Precisely:** everything the stdlib does at run time comes only from compiling CPython's own `.py` files, plus native cores for the parts that are C in CPython. The compiler may read annotations itself at compile time, as mypy does, so the checker's handling of `typing`'s `Union`/`Optional` (M2.1) is allowed. Run-time use of typing objects (for example `print(Optional[int])` or `t = Union[int, str]`) stays a compile error until `Lib/typing.py` compiles (decided by the person).
+
+**Resolution and module semantics (`src/modules_load.odin`).** The driver parses the main file as before, then
+`load_user_modules_and_flatten` scans its top-level imports and recursively loads user modules from the main
+file's directory (`<dir>/<name>.py`). The script directory is searched first, so a user `math.py`
+there shadows the built-in module, as in CPython. Every module is lexed/parsed with the same stages; declarations
+from all modules share the one AST. A per-module prefix (`__canopy_m<T>_`, `<T>` a tag taken from the module's name) mangles every module-level name of an
+imported module (globals, functions, classes, imported aliases); `__name__` in an imported module is rewritten to
+its module-name string literal, and `mymod.name` / `mymod.name = v` / `mymod.f(...)` are rewritten to the target
+module's mangled global, function or class name. Every module's top-level statements are expanded in place at the
+first import that reaches it (each module once, in import order); chained imports therefore run in dependency
+order. `from mymod import f` for a function or class aliases the target's mangled name; for a module global it
+creates a separate global in the importer and emits an assignment copy at the import statement, so later
+`mymod.x = v` changes the module's global but not the imported name (and the reverse). `from mymod import *` binds
+every public top-level function, class and global of the target.
+
+The checker/emitter then see one flat module. Each source file has a `Source_Unit` in `common.odin` with its
+path, base offset in the combined `source` and module name; `line_col`, `path_at`, errors and warnings map
+positions to the right file and line. Because module statements are reordered into execution order, the
+module-level execution-order rule compares the index of each top-level statement in the flattened list
+(`ck_top_order` / `ck_order_pos`), not raw byte offsets. Imported classes keep their Python `display_name` for
+`type(x).__name__`, class descriptors and diagnostics while their C identifiers use the mangled name. The main
+file's statements/C output are unchanged when no user module is imported.
+
+**`math` (`runtime/rt_math.inc`).** The runtime is a port of CPython's `Modules/mathmodule.c` and
+`Modules/mathintegermodule.c`: constants `pi`, `e`, `tau`, `inf`, `nan` (`rt_math_const`); `sqrt`, `floor`, `ceil`,
+`trunc`, `fabs`, `pow`, `exp`, `log` (1/2 args), `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+`atan2`, `hypot`, `degrees`, `radians`, `isnan`, `isinf`, `isfinite`, `isclose`, `copysign`, `fmod`, `modf`, `gcd`,
+`lcm`, `isqrt`, `factorial`, `comb`, `perm`, `prod`, `fsum`, `dist`. Error texts and special cases follow CPython
+3.15 (including the int-argument `loghelper` wording); `math_1`/`math_2`/`pow` domain and range rules,
+`is_error`, `loghelper`, the `fsum` partial-sums algorithm and `vector_norm` (DoubleLength with `fma`) for
+`hypot`/`dist` are ported from `mathmodule.c`; `gcd`/`lcm`/`isqrt`/`factorial`/`comb`/`perm` use 64-bit
+arithmetic and raise the decided `OverflowError` when a result exceeds int64. Arguments are passed as boxed
+`rt_val` values and converted with CPython's type-error texts. Compiler support is in `src/modules.odin` (imports,
+call binding, argument evaluation left to right, keyword defaults); `math` functions are direct runtime calls, not
+first-class values.
+
+**Tests.** `tests/run` has the math programs and `err_math_*` error programs, `tests/multi/<name>/main.py` the
+multi-file programs (compared with `python3 main.py` run in that directory), `tests/reject/import_random.py` and
+`import_random_from.py` the random rejections, and `tests/fuzz_math.py` the differential fuzzer for `math`
+(it was `fuzz_math_random.py` before the random half was removed).
+
+**Known gaps added by milestone 4** are recorded in `docs/GAPS.md` (`random` not supported, math functions as
+values, circular imports (F7 added packages, dotted and relative imports; a missing module is a run-time `ModuleNotFoundError`), imported-module
+`globals()`/metadata and `from mymod import f` aliasing semantics).
+
+# F7 imports (`src/modules_load.odin`)
+
+F7 replaces the M4 loader (one flat list of top-level imports) with a loader that finds every import statement in the program, resolves it, and
+rewrites the program into the single flat module the checker already understands. The checker and emitter are unchanged.
+
+<!-- dowel:claim key=f7-loader-behaviour kind=derived_fact supports=entity-49c90018289d45d1,entity-ff512cd1898afc03,entity-00b2dd12e356dea2,entity-05851e4bf7857e2a,entity-d27b24875da0d46b,entity-4a5821acaa5670ec,entity-b9e03ebd0717e282 -->
+* **Search path.** The main file's folder first, then CPython's `Lib/` (`$CANOPY_LIB`, else the Homebrew `python@3.15` Lib, probed by looking for
+  `bisect.py`). For each name: `name/__init__.py` (a package), `name.py`, then a plain folder (a namespace package). `import a.b.c`, `import a as x`,
+  `import a, b`, `from a import b as c`, `from a import *` (honours a literal `__all__`; otherwise every name not starting with `_`), relative imports
+  (`from . import x`, `from .m import y`, `from .. import z`) and module `__getattr__` (PEP 562) are resolved here. `from pkg import name` takes `name` from
+  the package's own body, then from its `__getattr__`, and loads the submodule `pkg/name.py` only when neither has it.
+* **Phases.** (1) *scan*: parse the main file, find every import site (also in `if`, `try`, loops and functions), load the modules they name, and
+  repeat for the functions that can be reached (name-based: a function is reached when its name or a method name is used in reachable code). Imports in
+  unreached functions are never looked up. (2) *compute*: for each module, the names it exports (functions, classes, globals, names it imported),
+  and what each import statement binds. (3) *rewrite*: a module body is expanded in place at its first fixed-place import or becomes an init function
+  (`src/modules_dyn.odin`, below), names are mangled `__canopy_m<T>_<name>` (`<T>` is `ld_tag`, a tag of the module's name, so it does not change when another module is added), `m.name` becomes the mangled global, and `m.name` of a module with
+  `__getattr__` becomes a call of it.
+* **Where a module body runs** (`src/modules_dyn.odin`). CPython runs a module body once, at the first import that executes. A module whose body is only
+  definitions and constants (*inert*) is hoisted to the start of the program, so a function or a conditional block may import it. Any other module is
+  expanded in place when its first import is at a fixed place of the flat program (an unconditional statement of the main module or of a module that
+  itself runs in place); later imports of it do nothing. When the first import met is inside a function, an `if`, a loop or an `except` block, or inside
+  another module that runs this way, the body becomes the function `__canopy_init_m<T>()` with a started flag `__canopy_started_m<T>`: the flag is
+  tested and set before the body runs (so an import from inside the body sees the partly run module), each assignment target of the body is marked
+  `Global_Target`, a placeholder `x = None` declares each module variable, and every import of the module is a call of the init function, which does
+  nothing from the second call on. The placeholders and the init function are emitted before the module's definitions, and the warnings pass treats a
+  global-target assignment as a store to the module variable (so a module function reading it is not warned about the placeholder).
+  The annotation of a module-level `x: T = v` is kept in `ld_dyn_annotation` (the checker sees a plain assignment) and `w_collect_annotations` declares the
+  module variable with it, so `-Wannotation` warns for these modules as for the ones that run in place (`tests/multi/dyn_module_annotations`); a bare `x: T`
+  is dropped. The whole body runs inside `try: ... except BaseException:` whose handler clears the started flag (and the bound flags, below) and raises
+  again: CPython removes a module whose body raised from `sys.modules`, so the next import runs the body again.
+* **Errors at run time.** A module that does not exist is `ModuleNotFoundError: No module named 'x'` raised where the import runs, so
+  `try: import x / except ImportError:` works; a relative import in the main file is `ImportError: attempted relative import with no known parent package`;
+  `from m import name` of a missing name is `ImportError`, also when `m.__getattr__` raises `AttributeError`.
+* **Native modules.** `sys`, `typing`, `math` and the native cores in `NATIVE_MODULES` (`src/native.odin`) stay statements of the checker; the loader only moves
+  them to the top of the program and gives them module-unique names when needed. A `math.py` next to the main file wins over `math`. The `_bisect` core
+  (`runtime/rt_core_bisect.inc`) implements `bisect_left`, `bisect_right`, `insort_left` and `insort_right` with CPython's argument handling and error
+  texts; `Lib/bisect.py` is compiled unmodified and its `from _bisect import *` takes the C functions (`from <core> import *` in an imported module binds
+  the module's mangled names).
+* **C modules without a core** (`LD_C_MODULES`): a compile error. Inside a CPython Lib module an import of one under `try ... except ImportError` runs the
+  `except` branch instead, which is how CPython's own accelerator pattern is written for the cores canopy does not have; canopy takes that path only for
+  Lib files, because a fallback in the program's own code can print something else than python3.
+* **Circular imports.** A module is registered before its body runs (its placeholders exist first and the started flag is set before the body), so an
+  `import a` inside a cycle sees the partly run module, and `a.name` defined further down the body reads it after the cycle unwinds
+  (`tests/multi/circular_import`). A `from a import X` of a name `a` has not defined yet raises `ImportError` with python3 3.15.3's text:
+  `cannot import name 'X' from 'a' (consider renaming '<path>' if it has the same name as a library you intended to import)` for a top-level module in
+  the script directory (`ld_partial_text`), and `cannot import name 'X' from partially initialized module 'pkg.a' (most likely due to a circular import) (<path>)`
+  otherwise (`tests/multi/circular_import_error`). A read `a.name` of a module that is still running raises `AttributeError` with python3 3.15.3's text
+  (`ld_attr_text`: `module 'a' has no attribute 'name' (consider renaming '<path>' ...)` for a script-directory module, `partially initialized module 'a' from
+  '<path>' has no attribute 'name' (most likely due to a circular import)` otherwise): `rw_attr_unbound` decides at compile time, for a module level read in a
+  module that runs in place inside the one it reads, that the name is not bound yet, and the read becomes a call of a helper function that raises
+  (`ld_unbound_read`; its two unreachable `return`s of different types let the call stand wherever the read stood). `getattr(a, "name", d)`, `getattr(a, "name")`
+  and `hasattr(a, "name")` with a literal name are decided the same way (`rw_module_getattr`), and `a.f(args)` raises before the arguments run
+  (`tests/multi/circular_partial_attr`). A cycle through modules that run at the first import that executes (the order is decided at run time) keeps a flag
+  `__canopy_bound_m<T>_<name>` for each module variable of a module that is in a cycle: false before the body, set to true right after the statement of the body
+  that binds the name. `from a import x` of such a module is `if flag: pass else: raise ImportError(...)`, `a.x` is `x if flag else <the AttributeError>`,
+  `hasattr(a, "x")` is the flag (`rw_attr_check`, `ld_import_check`, `rw_checked_attr`; `tests/multi/circular_dynamic_import`, `circular_dynamic_import_error`).
+  It is still a compile error (`tests/multi/reject_circular_dynamic`) when the module that is read runs in place (its statements are emitted before the flags
+  could be known) and when the name is a function or a class (the definitions are lifted out of the body); a function that reads a name of a module that is
+  still running and is called meanwhile is the checker's `not definitely assigned` error (`tests/multi/reject_circular_function_read`). `random` stays blocked by name
+  until `Lib/random.py` compiles.
+* **`collections` and `sys.modules`.** Not part of F7. `collections/__init__.py` assigns `sys.modules['collections.abc']`; that belongs to the native `sys`
+  core, and `import collections` fails earlier on `lazy from ... import` (F12).
+* **Tests.** `tests/multi/` `func_imports`, `func_import_effectful`, `func_import_effectful_call`, `cond_imports`, `cond_first_import`, `pkg_relative`,
+  `module_getattr`, `import_order`, `import_errors_runtime`, `circular_import`, `circular_import_error`, `circular_partial_attr`, `circular_dynamic_import`,
+  `circular_dynamic_import_error`, `dyn_module_annotations`, `import_error_paths` (the absolute, symlink-resolved path of the module file in the
+  `ImportError` for a missing name: `ld_missing_name_text`, which uses the partly-run wording for a module that imports itself), `bisect_lib` (CPython's own `Lib/bisect.py` on
+  the `_bisect` core, with the error texts and argument handling), and the rejections `reject_c_module`, `reject_circular_dynamic`; the former reject
+  tests of imports that now work are in `tests/dynamic/`.
+
+# M5 Milestone 5: exceptions and the class core
+
+
+**Exceptions.** The parser has `Try` (a = body, b = `Except_Handler` nodes, c = else list, d = finally list), `Except_Handler` and `Raise` (a = exception expression, b = `from` cause, a `None_Lit` for `from None`).
+`except E as e:` puts `e = __canopy_exc()` first in the handler body. Forms: bare `except:`, a class, a tuple of classes (also through a variable), `as` names, `else`, `finally`, bare `raise`,
+`raise E`, `raise E(...)`, `raise ... from ...`, `raise ... from None`, `return`/`break`/`continue` leaving a `try` or `finally`.
+
+*Emitted code.* A `try` with handlers is `rt_try t; rt_try_push(&t); if (RT_SETJMP(t.jb) == 0) { body; rt_try_pop(&t); else-body } else { rt_val volatile ex = rt_try_caught(&t); handler chain }`.
+The chain tests each clause with `rt_exc_match(ex, cls)`; no match is `rt_raise_again(ex)`. A handler runs between `rt_handler_enter` / `rt_handler_exit`, which keep the handled-exception stack that bare `raise`
+and `__context__` read. A `finally` wraps the whole statement in a second frame; an exception, or a `break`/`continue`/`return` that leaves the region, records a pending action in `fs<N>` (the return value in `fr<N>`)
+and jumps to the finally body, which then repeats the action. `raise` is `longjmp` to the innermost frame, so a function or loop that does not execute a `try` pays nothing. A function that contains a `try`
+declares its locals and parameters `volatile` (the C rule for variables that live across `setjmp`), and so are the caught exception, the emitted temporaries (`tN`, except `rt_iter` iterators, which are passed by address), the loop counter
+and the value a `finally` keeps for `return`: GCC 14's `-Wclobbered` reported each of them under `-Werror` in the Docker check (`tests/run/exc_flow.py`, `tests/dynamic/exc_chain_attrs.py` and the fuzz programs).
+The same holds for module-level code that contains a `try` (`main`). Functions without a `try` emit the same C as before.
+*Built-in hierarchy.* `RT_EXC_LIST` in `runtime/rt.h` lists every built-in exception class with its base (`BaseException` is the root, as in CPython 3.15); each is a `rt_class` named `rt_exc_<Name>` in
+`runtime/rt_exc.inc`, an instance is a `struct rt_exc` (`args`, `__cause__`, `__context__`, `__suppress_context__`, `__traceback__`), and `BaseException.__init__/__str__/__repr__/with_traceback` are the class slots. These are
+C in CPython too, which is why they are runtime C and not compiled Python (the stdlib rule). `OSError(errno, message)` aborts with `NotImplementedError` (CPython picks the subclass from errno and changes `str()`).
+*Uncaught.* The program prints `Name: message` (CPython's last traceback line; a user class prints without a module because it lives in `__main__`) to stderr and exits 1; frames and the chained-exception text are not printed.
+
+**Class core.** A class is *static* (the pre-milestone-5 machinery: a C struct of typed fields, direct calls) unless it is a *hierarchy class* (`Class_Info.dyn`): it has base classes, is a base class, uses `super()`, defines a
+special method other than `__init__`, defines a method that the program reads as a value (`g = a.f`, `Leaf.who`) or calls through the class (`A.f(a, 1)`, `ck_class_hierarchy`). An instance of a hierarchy class has the static type
+`Value` and no struct fields: its attributes live in the instance's extra table (`hdr.extra`), its methods are registered in the class slots when the `class` statement runs (`rt_class_define`), and every call is dispatched by name
+at run time along the C3 method resolution order (`class_compute_mro` in `runtime/rt_obj.inc`; a conflicting order is CPython's `TypeError: Cannot create a consistent method resolution order (MRO) for bases X, Y`).
+`C(args)` is `rt_val_call(rt_val_class(&cls_C_desc))`: allocate, then the first `__init__` along the MRO. Zero-argument `super()` is `Method.Super_Call` / the `ATTR_SUPER` flag, resolved against the class the method was
+written in. Class attributes are `rt_cattr`s (shadowed by an instance attribute of the same name); `__mro__` and `__bases__` include `object`. Special methods are found through the slots by the generic operations in
+`runtime/rt_val.inc` (`==`, `<`, `+`, `len`, `bool`, `in`, `[]`, `iter`/`next`, call, `str`/`repr`, hash) with CPython's reflected-operand rules (`NotImplemented`, subclass-first, the reflected comparison is tried for operands of
+one class too: `rt_obj_cmp`). `type(x)` is the class value (`<class 'int'>` for built-in types, `<class '__main__.C'>` for user classes), builtin type classes can be called through a value with zero or one argument (`key=int`),
+`a is b` is identity for objects, classes, lists, dicts, sets, functions and bools; when an operand may hold an int, float, str or tuple (a static int, float, str, tuple or `Num`, or any `Value`) it is a compile error, because CPython's answer depends on its object caching (`ck_identity_check`), unless both sides are the same variable or one side is a literal that CPython always caches (an int from -5 to 1024 in CPython 3.15.3, `''`, `()`; `ck_identity_fixed_literal`). Keyword arguments on dynamic calls go through `rt_call_kw` with `rt_func.pnames/defaults` (CPython's `TypeError` texts); a keyword-only
+parameter cannot be passed through a value, so a method of a hierarchy class may not have one (compile error). Static classes keep working unchanged, and their names can be read as class values.
+
+<!-- dowel:claim key=m5-runtime-fallbacks-closed kind=derived_fact supports=entity-2e561fd8747e25d6,entity-1fe18a12dda439b7,entity-fa17f5e74ad1f551,entity-60797bbd8772f860,entity-145794377dcb1d92,entity-dc603e52679734b4,entity-b8580e25e0737fa1,entity-6243b1a3fc1165e3,entity-261ea7b9648aa382,entity-d4210e3f0ff8bfcf,entity-e7838e3b8f65fde7,entity-eaeb6f27da06ea65,entity-06cc07a73b1f0678 -->
+**Run-time fallbacks that used to abort (closed after the first M5 report).** Every `NotImplementedError` abort that CPython would not raise was checked: `OSError(errno, strerror[, filename[, winerror[, filename2]]])` now follows `oserror_new` / `oserror_init` / `OSError_str` (subclass from the errno table, `errno`, `strerror`, `filename`, `filename2`, `characters_written`, `args`, `[Errno N] msg: 'file'`; the extras live in the instance table `ntab` because a user subclass's struct starts with `struct rt_exc`; `runtime/rt_exc.inc`). `rt_val_is` has no abort, but the checker only lets `is` / `is not` reach it when CPython's answer does not depend on how an int, float, str or tuple was built. `ck_identity_check` records every link that the static types leave open (static types decide the same variable, `ck_identity_never`, the literals CPython always caches, `ck_identity_fixed_literal`: an int from -5 to 1024 in CPython 3.15.3, `''`, `()`, and a class, builtin type, function, `type(x)`, `x.__class__`, constructor call or lambda, `ck_identity_object_name`), and `ck_identity_resolve` (`src/identity.odin`) decides them at the end of `check()`: it runs a whole-program, flow-insensitive analysis (`id_run`) that gives every expression three-plus bits (`id_av`: the value may be an int, float, str or tuple; its elements may be, up to four levels down) by following variables, parameters (the arguments of every call that can reach them, `id_bind`), returns, attribute names and container elements (one global value for everything stored by mutation), and anything it does not understand is "may hold". The operator is rejected only when both operands may hold such a value; when at most one does, the answer is exact, because an object is never the same object as an int and two objects compare by identity (`rt_val_is` compares allocations); the emitter answers `x is x` (a variable) true and statically different types false. A builtin type called through a class value (`f = int`, `f("10", 2)`, `type_construct_*` in `runtime/rt_obj.inc`) takes CPython's argument rules and `TypeError` texts, `int(str, base)` follows `PyLong_FromString`, and `int()` / `float()` of a str accept Unicode digits and spaces like `_PyUnicode_TransformDecimalAndSpaceToASCII`. Dict views held in a `Value` support `|`, `&`, `-`, `^` and `< <= > >=` with CPython's algorithms and set order (`view_binop`, `view_order` in `runtime/rt_val.inc`; a keys view is copied from its dict, two items views take `^` by their own walk); values views have none, and `set |= view` rebinds to a new set. `globals()[<constant>]` is decided by the checker (`ck_globals_module_attr`): `__doc__` becomes the module docstring as a constant (`ck_clean_doc`: CPython 3.13's indentation rule) or `None`, `__file__`, `__loader__` and `__builtins__` and stores to module attributes are compile errors, and `__cached__` is the `KeyError` of a script's globals. A call of a `Value` with three arguments is a compile error in a program where `type` can reach a value (`ck_meta_flow`, `ck_value_calls3`, `ck_meta_check`), because it could be `type(name, bases, dict)`; the refusal is not narrowed to callees that may hold the metaclass, because that needs a second analysis of class objects. Aborts that stay are listed in `docs/GAPS.md`: `globals()` with a computed key that names a module attribute or a class.
+
+**Measured cost of the milestone for code that does not raise.** `bench/`: the generated C of 7 of the 9 programs is byte-identical to the previous compiler's; the other two differ only in the class descriptor initialiser
+(`NULL, 0, NULL, 0, 0` appended for `bases`/`mro`/`is_exc`) and a renamed local. Timings are in `docs/STATUS.md` "M5".
+
+**Tests.** `tests/run/exc_flow.py`, `try_stmt.py`, `m5_*.py`, `cls_*.py`, `err_exc_*.py`; `tests/dynamic/cls_dyn_*.py`, `exc_chain_attrs.py`, `cls_method_values_untyped.py`; `tests/runtime_errors/exc_uncaught_*.py` (exit code and last stderr
+line); `tests/reject/cls_kwonly_in_hierarchy.py`; the differential fuzzer `tests/fuzz_exceptions.py`.
+
+## Big ints
+
+F13, decided by the person: "Arbitrary-precision ints like CPython, with a fast path for values that fit in 64 bits". The runtime part is
+`runtime/rt_big.inc`, its API is the "big ints" block of `runtime/rt.h`.
+
+<!-- dowel:claim key=big-ints-design kind=derived_fact supports=entity-1f1f32a660aa08f0,entity-e74818c7edd0eeec,entity-1f7cc57f7d97f010,entity-d57d4f7a920ecc75,entity-f79c609bb7e49864,entity-2f7579d75ec3d44e,entity-0269aba64fa17462,entity-ad2dc3268c926569,entity-2b0b88e7ecddd807,entity-59f5ea249f265044,entity-6703a3a5acd1ca95,entity-78e504dc1b46f7bc,entity-d360c82b3ac84c80,entity-4967fa218d52388c,entity-d86a7ae45193d8b7,entity-d024b340a4346b3e,entity-67fa287c08cd6e6e,entity-269d7d44a6622400 -->
+* **Representation.** An int outside int64 is an `rt_big` (tag `RT_T_BIG`): sign and magnitude in 32-bit limbs, least significant first (limbs are 32
+  bits so that a limb product plus carries fits `uint64_t`; plain C11 has no 128-bit type). A value that fits int64 is always a plain `RT_T_INT`, so two
+  equal ints have equal tags and every big is out of the int64 range. All memory comes from `rt_alloc`, which is never freed.
+* **Static type.** An `int` slot, parameter, result or temp is an `rt_pint`, an `rt_val` that holds `RT_T_INT` or `RT_T_BIG` (a `bool` stays `rt_bool`
+  and is converted with `rt_pi((rt_int)b)` where an int is expected). Where C needs a machine integer, the emitter converts: `rt_idx` for an index (a
+  big one is `IndexError: cannot fit 'int' into an index-sized integer`), `rt_icount` for a repeat count, `chr` arguments (`OverflowError`
+  with the same text), `rt_isl` for a slice bound or step (clamped to +-2**62, as CPython clamps to its ssize_t).
+* **Fast path.** `rt_iadd`, `rt_isub`, `rt_imul`, `rt_ifloordiv`, `rt_imod`, the shifts, the bit operations and the comparisons are `static inline`: when
+  `(a.tag | b.tag) == 0` both are small and the checked 64-bit arithmetic of milestone 1 runs; an overflow, or a big operand, calls `rt_big_*`. In a
+  function with more than 400 temps the emitter writes the plain-function twins (`rt_iadd_o` ...) and a never-taken `if (rt_blk) { rt_blk = 0; }` every 64
+  temps: a chain of 8000 inlined `x + x` was one basic block and the C compiler's instruction selection took 7.7 s for it, against 0.7 s with the branches.
+* **Literals.** The parser keeps a literal beyond int64 as `Int_Lit` with `Big_Lit`; hex, octal and binary text is converted to decimal. The emitter
+  builds the value once with `rt_big_lit(RT_STR("..."))` (no digit limit: it is source text, not `int(str)`).
+* **Algorithms.** Schoolbook multiplication, Knuth's algorithm D for division, `**` by squaring, two's complement semantics for `& | ^ ~ >> <<` of
+  negative values; `str()` and `int(str)` are O(n^2) and refuse more than 4300 digits (CPython's default `sys.get_int_max_str_digits()`, fixed here; hex,
+  octal and binary have no limit). int to float rounds half to even and raises `OverflowError: int too large to convert to float`; `int / int` is
+  correctly rounded (`OverflowError: integer division result too large for a float`); comparing an int with a float is exact.
+* **Hash.** `hash(big)` is CPython's (the value modulo 2**61 - 1 with its sign, -1 becomes -2); a float with an integral value beyond int64 hashes like the
+  int, so `{2**100: 1}[2.0**100]` finds the key, and dict and set order match CPython.
+* **math.** `factorial`, `comb`, `perm`, `gcd`, `lcm`, `isqrt`, `floor`, `ceil` and `trunc` return and accept big ints; `log`, `log2` and `log10` of a big
+  int use its binary exponent when it is beyond the double range (`math.log(10**400)` is `921.0340371976182`).
+* **Formatting.** `str`, `repr`, `%d %i %u %o %x %X`, `format()` specs (`d b o x X n`, `,` and `_` grouping, width, sign, `#`, `e f g` through the float
+  conversion) and f-strings accept big ints; `%d` of a float beyond int64 prints the exact integer.
+* **Methods.** `bit_length` and `bit_count` work for every int; `to_bytes` and `from_bytes` belong to F4 (`rt_int_to_bytes` in `rt_bytes.inc` handles
+  `RT_T_BIG`).
+* **`range()`.** The arguments of `range` are `rt_pint`s: an `int`, a `bool` converted with `rt_pi`, or a `Value`/`Num` converted by `rt_range_arg` (`TypeError` for anything but an int). A `for` loop and a comprehension keep the three in locals `ta`, `tb`, `tc` with `rt_rng_len` (the length, `2**64 - 1` when larger) and a flag `big` (a bound or the step is beyond int64). Without `big` item `k` is `rt_pi(rt_range_at(ta, tc, k))` as before; with it `rt_rng_big_at` (`ta + k * tc` in big ints). A loop that tests `big` on every item hides from the C compiler that the loop variable is a plain int, which measured +60% on a loop of one operation, so `em_loop_close` (`em_version_range_loop`) writes a small innermost loop (at most 3000 bytes of C, no label, no other range loop inside) twice, `if (big) { ... } else { ... }`, substituting the item text; any other loop is the one loop with the per-item test. `list`, `tuple`, `set`, `sum`, `min`, `max`, `sorted`, `any`, `all` take a range value from `rt_val_rangep` and `enumerate`, `zip`, `reversed` an iterator from `rt_range_iterp` / `rt_iter_reversed_rangep`: the plain call when all three arguments fit, else `rt_val_range_big` / `RT_IT_RANGE_BIG`. A range whose length is more than 2**63 - 1 (or a bound or step beyond int64) is a lazy `struct rt_range` (`big` non-NULL, the three as `rt_val` ints, `len` saturated at 2**64 - 1; `rt_val_range_lazy`) and every operation on it (`in`, indexing, slicing, `==`, `hash`, `repr`, `count`, `index`, `reversed`, iteration as a `longrange_iterator`) is computed in big ints as CPython's `rangeobject.c` does (`range_item_pint`, `range_slice_pint`, `range_search`). `len()` of one, and `list`, `sorted`, `[*r]`, `f(*r)` and `extend` of one (CPython asks for the length hint, `list_hint_check`), are `OverflowError: Python int too large to convert to C ssize_t`, as `list(range(2 ** 64))` in CPython; `tuple`, `set`, `sum`, `min` and `max` just iterate.
+* **Known gaps.** `docs/GAPS.md`: a range of more than 2**63 - 1 items held as a value, speed and memory of big numbers, and the fixed 4300-digit limit.
+
+## Road to the stdlib (milestone series, decided)
+
+The goal is to compile CPython 3.15's own `Lib/random.py` unmodified, then other stdlib files. The rule from M4 stays: the
+stdlib comes from compiling CPython's `.py` files; only parts that are C inside CPython (built-in exception types, `_random`,
+`itertools`, `math`, ...) are written in C in `runtime/`. Porting stdlib Python to C is a failure.
+
+`docs/STDLIB_SURVEY.md` section 7 measured what each feature group unlocks. The work is a **series of milestones in that
+order, each with its own tests compared against `python3`**:
+
+1. **F1 exceptions + F5 class core** (one piece of work: exceptions are classes, `except ValueError` needs the hierarchy). Done (milestone 5, see "M5").
+2. F7 imports (function-level, conditional, relative, packages, a `Lib` search path). Done, see "F7 imports" after M4.
+3. F11 misc syntax (`for/while else`, `del name`, slice assignment, walrus, `match`, `...`, `@`, `str.format()`, `is` between objects, ...).
+4. F2 star-args and signatures.
+5. F3 other builtins (`map iter next callable hash id ...`; `any` and `all` are done, see "Generator expressions").
+6. F10 metaclass and `__slots__`.
+7. F8 closures (nested `def`, `nonlocal`, `global`). Done, see "Closures, cells, decorators and descriptors".
+8. F4 bytes type.
+9. F6 decorators (`property`, `classmethod`, `staticmethod`, `wraps`, ...). Function decorators, `property`, `classmethod` and `staticmethod` are done, see "Closures, cells, decorators and descriptors"; class decorators and `functools.wraps` are not.
+10. F9 generators and `with`: real generator objects for the generator expressions that cannot be fused (see "Generator expressions"), and generator functions.
+11. F12 async and `lazy import` syntax.
+12. F13 ints beyond int64. Done, see "Big ints".
+
+Native cores (`_random`, `itertools`, `errno`, `sys` beyond `argv`, `builtins`, `posix`, `_weakref`) are added in
+parallel when a milestone needs them; "Native cores" below says how they are built.
+
+### Native cores
+
+<!-- dowel:claim key=native-cores-module-model kind=derived_fact supports=entity-fc1d3f767fb7911a,entity-50b3db322ea6ab1d,entity-9b25d0e20de2ad88 -->
+A native core is a module that is C in CPython, written in plain C11 under `runtime/rt_core*.inc` (the registry and `rt_native_module` /
+`rt_native_attr` are in `runtime/rt_core.inc`). A module that is Python in CPython is never written here (the stdlib rule). A native module is an
+instance of the class `module` whose attributes live in the instance table, so `import m` is `rt_native_module("m")` and `m.x` is
+`rt_native_attr("m", "x")`; `from m import a` is rewritten before the checker runs into `a = m.a` with the form `rt_native_import_name`, which
+raises `ImportError: cannot import name 'a' from 'm' (unknown location)` like CPython, in place, so a `try:` / `except ImportError:` around it
+works (`native_desugar_block` in `src/native.odin`). The compiler lists the native modules, their star-import names, the method names of their
+classes and their underscore attributes (`hidden`) in `NATIVE_MODULES` (`src/native.odin`); it does not check an attribute name, the runtime
+raises AttributeError. The only compile-time use of the lists for a name is os.py's `_exists("name")`, which is false for a name that a
+`from <native module> import name` of the module left unbound (not in the star names or `hidden`).
+
+A native class is an `rt_class` with slots (`__init__`, `__iter__`, `__next__`, ...) whose thunks take `(rt_val *args, int64_t n)`; an iterator
+of `itertools` is one, and `for`, `list()` and `sum()` drive it through `__iter__` / `__next__` raising StopIteration. A program class may derive from
+a native class listed in `NATIVE_BASES` (today `_random.Random`): the instance struct of the subclass reserves the bytes of the native struct right
+after the `rt_obj` header (`unsigned char native_base[...]`), the class lists the C descriptor among its bases, and `super().seed(x)` reaches C.
+
+<!-- dowel:claim key=native-cores-sys-split kind=derived_fact supports=entity-9047903b1f2890d4 -->
+`sys` is both: `sys.argv` keeps the compile-time rules of milestone 2 (`ck_sys_attr`), every other attribute in `SYS_NATIVE_ATTRS` is read from the
+native module (`runtime/rt_core_sys.inc`), whose values are those of the python3 that runs the tests.
+
+Decisions made by the person for this series:
+
+* **Target Lib.** CPython 3.15's `Lib/` (the machine's `python3`, 3.15.3). `lazy import` is parsed (F12, see "Generators, `with` and coroutines (F9, F12)").
+* **Imports inside functions (F7).** canopy compiles only the modules imported inside functions the program can actually reach.
+  A reachable import of a module canopy cannot compile is a compile error (built in F7, see "F7 imports"; `docs/GAPS.md`).
+* **Ints (F13).** Done: ints are arbitrary precision like CPython, with a fast path for values that fit in 64 bits (see "Big ints"), which replaces the 64-bit
+  `OverflowError: integer result does not fit in 64 bits` rule; remaining gaps are in `docs/GAPS.md`.
+
+## Generator expressions
+## Closures, cells, decorators and descriptors (F8, F6)
+
+## Generators, `with` and coroutines (F9, F12)
+
+Built in `src/gen.odin` (emission of a generator `def`), `src/genexpval.odin` (generator expressions as values), `src/withstmt.odin` (`with`), `src/asyncstmt.odin` (`async def`, `async for`, `async with`) and `runtime/rt_gen.inc` (the generator objects, `iter`/`next`, the iterator values of `enumerate`/`zip`/`reversed`, coroutines).
+
+<!-- dowel:claim key=f9-heap-frame-resume-switch kind=derived_fact supports=entity-81ad46898a59ff2a,entity-b9a49eec08c18e81,entity-f71c792e0c746ca3 -->
+**Implementation choice: a heap frame and a resume switch, in plain C11.** The two ways to suspend a function in standard C are a separate C stack (`ucontext`, assembly, or `setjmp`/`longjmp` tricks, none of which is portable C11) and a function that stores its state in a heap frame and re-enters through a `switch` on a saved position. canopy uses the second, because the portable-C rule (see "Portable C") forbids the first and because a generator then costs one allocation (through the memory API) and no stack. A generator `def` `f` is emitted as a struct `gf_<f>` that embeds the runtime's `rt_gen` header, followed by one field per parameter and local; a static resume function that begins with `switch (fr->g.pc)` jumping to the labels `gl<k>` after each `yield`; and a factory function with the signature of `f` that fills the frame and returns the generator object. The locals of the body are `#define`d to `(fr->py_x)` inside the resume function, so the body is the ordinary emitted code. `yield v` stores `*out`, saves the position, leaves the runtime's handler frame (`rt_leave`) and returns 1; the resume function returns 0 when the body ends.
+
+**Yield inside `try`, `except` and `finally`.** The runtime's `try` frames use `setjmp`, which does not survive a return, so before a yield the emitter pops the open `rt_try` frames (`emg_pops`), and the resume switch re-enters through the label of the `try` (`gtr<id>`), pushes the frames again and dispatches to the saved label. A yield in an `except` block or a `finally` block re-enters through `gh<lab>` / `gfb<id>`; the C locals that those blocks hold (the caught exception, the "handled" flag, the pending finally action) are saved in frame fields before the yield and restored after it (`Em_Gen.saves` / `restores`). Placeholder comments (`/*GENSWITCH*/`, `/*GENLABEL id*/`, `/*GENDISPATCH id*/`, ...) are written while the body is emitted and patched by `emg_finish`, when every yield of the function is known.
+
+**Temporaries.** An expression with a `yield` inside it (`f(a) + (yield 1)`, `[f(x), (yield 2)]`) keeps its C temporaries in frame fields (`fr->gx<N>`) because a C local does not survive the return. The parser marks such a `def` (a parenthesised `yield`, or any `await`) in `gen_nested`, keyed by the function's name because the checker copies defs per argument-type combination.
+
+**The objects.** A generator is an instance of the native class `generator` (`coroutine` and `async_generator` for the other two kinds), driven by `gen_run`, which swaps the "exception being handled" state in and out per generator, turns a `StopIteration` that escapes the body into `RuntimeError` (PEP 479) with the text of its kind, and implements `send`, `throw`, `close`, the already-running error (`generator already executing`) and the exhausted cases. `yield from` is a loop in the emitter over `rt_gen_yield_from`, which forwards `send`/`throw`/`close` to a generator and uses `__next__` for any other iterable and returns the `StopIteration` value. Every consumer (`for`, comprehensions, `list`, `sum`, `sorted`, `zip`, `next`, star-unpacking) reaches a generator through `__iter__`/`__next__` like any user iterator.
+
+<!-- dowel:claim key=f9-genexp-value-rewrite kind=derived_fact supports=entity-d1f765d38afb48b0 -->
+**Generator expressions as values.** The parser rewrites a generator expression that is not the sole argument of a fused consumer (see "Generator expressions") into a call of a hoisted generator `def` named `<genexpr>`, whose outermost iterable is evaluated at the call site as in CPython. The fused consumers keep their loop, so the fast path of `sum`, `min`, `max`, `any`, `all`, `list`, `tuple`, `set`, `frozenset` and `sorted` is unchanged. A generator expression that cannot be hoisted (in a class body or a `lambda`) is a compile error (`docs/GAPS.md`).
+
+**Iterator values.** `iter(x)`, `enumerate(...)`, `zip(...)` and `reversed(...)` are real iterator objects (`rt_iterwrap` classes) when they are used as values, and keep their fused loops when they are the iterable of a `for` or of a fused consumer. `next(it)` and `next(it, default)` are the hidden calls `rt_next_builtin`.
+
+<!-- dowel:claim key=f9-with-desugaring kind=derived_fact supports=entity-f03aa29fae2deadb -->
+**`with`.** `with a as x, b as y: body` is desugared in the parser (`p_with_stmts`) into the CPython sequence: look up `__enter__` and `__exit__` on the type first (`TypeError: '<T>' object does not support the context manager protocol (missed __exit__ method)` as in 3.15), call `__enter__`, run the body in a `try` whose `except BaseException` calls `__exit__(type, value, tb)` and re-raises unless it returns a true value, and call `__exit__(None, None, None)` on normal exit, `return`, `break` and `continue`. Several items nest; the parenthesised form is recognised by scanning to the matching `)` followed by `:`. Because it is a desugaring of statements, `with` inside a generator needs nothing more than the handler support above.
+
+<!-- dowel:claim key=f12-async-generator-wrap kind=derived_fact supports=entity-f71c792e0c746ca3,entity-056751f4e0c9472e -->
+**Coroutines (F12).** `async def` is a generator `def` with the flag Coroutine; `await x` is `yield from` over `rt_await_iter(x)` (a coroutine, or the iterator returned by `__await__`), so a value yielded by the innermost `await` reaches the caller of `send()`. `async with` and `async for` are desugared like `with` through the hidden `__canopy_with_aenter/aexit` and `__canopy_aiter/anext` calls. In an async generator `yield v` hands `rt_agen_wrap(v)` to the driver, which is how `__anext__`/`asend`/`athrow`/`aclose` (an `rt_aw` awaitable that steps the frame) tell a yielded value from an awaited one. canopy has no event loop; a program drives a coroutine with `send()`.
+
+**`lazy import` (F12).** The parser accepts `lazy import` and `lazy from ... import` (PEP 810, Python 3.15) and flags the import. The F7 loader (`rw_site`) accepts a lazy import of a module whose body has no import-time effect (`ld_inert`; it is hoisted like every import, so running it early cannot be observed) and rejects any other module at compile time, because canopy runs a module body at its import statement and has no deferred module initialisation (`docs/GAPS.md`).
+
+**Gating.** The hidden calls of this section (`__canopy_yield`, `__canopy_iter`, `__canopy_with_enter`, ...) are registered in `CK_NEW_BUILTINS` only when the parser interned them, so a program that does not use generators, `with` or `async` gets the same generated C as before this milestone.
+
+Built in `src/closures.odin` (closure conversion), `src/decorators.odin` (decorator desugaring) and `runtime/rt_descr.inc` (descriptors), with hooks in the parser, the checker, the emitter and `runtime/rt_obj.inc`. Later work (F9 generators, F10 metaclasses, F12 async) builds on this representation, so it is written down here.
+
+<!-- dowel:claim key=f8-closure-conversion kind=derived_fact supports=entity-36916db6b1c128b3,entity-9bb0c6183e0e7c00 -->
+**Closure conversion.** `closure_convert()` runs at the end of `parse()`, on the tree of each source file, before module flattening and the checker. It rewrites nested `def`, capturing lambdas, `nonlocal` and `global` into constructs the checker and the emitter already know, so no later stage sees a free variable. A variable of a function is captured when a nested function or lambda reads it, or assigns it through `nonlocal`. A captured variable is copied **by value** into the closure when it cannot change after the nested function can see it (a parameter that is never assigned, or a local with one binding, a plain top-level `x = e` of the function before the first statement that creates a capturing function; so `self` stays a plain parameter). Every other captured variable (assigned again, assigned by `nonlocal`, bound by a `def`) lives in a **cell**, a one-item list made by `__canopy_cell()` that holds `RT_T_DUMMY` while the variable is unbound; the owner keeps it in the hidden local `__canopy_cl_<name>`, a read is `__canopy_cell_get(cell, "<f|l>name")` (`NameError` for a free variable and `UnboundLocalError` for a local, with CPython's texts) and a write is `cell[0] = v`.
+
+<!-- dowel:claim key=f8-closure-representation kind=derived_fact supports=entity-36916db6b1c128b3,entity-1bdb8f185c7b746e -->
+**Closure representation.** A nested `def` is **lifted** to a module-level function `__canopy_fn<N>_<name>` whose first parameter is the environment `__canopy_env`, a tuple with one cell or value for each free name; its first statements bind the free names back to locals. The `def` statement becomes `name = __canopy_closure(fn, (env...), (defaults...), "qualname")`, which evaluates the defaults once per execution of the `def`, as CPython does. At run time `rt_closure_new` copies the `rt_func` record of the lifted function, sets `has_env` and `env`, and drops the environment parameter from `nparams`, `pnames` and the signature (`rt_sig.inc`, F2), so arity checks, `TypeError` texts and keyword binding see the function the program wrote; `invoke_func` prepends the environment when it calls the function. `__name__` and `__qualname__` read `outer.<locals>.inner` as in CPython. Hidden names start with `__canopy_`; warnings skip them (`w_hidden`) and `display_name` and `display_qual` map them back to source names in messages.
+
+**`global`.** `global x` is removed and the assignments to `x` in that scope carry `Node_Flag.Global_Target`; the checker (`ck_declare_local`, `ck_target`) then does not declare a local, and `ck_copy_node` keeps the flag when it copies a function for another argument-type combination. Module renaming of imported modules (`rw_target_names`) skips such targets. A `global` that would create a module name that no module-level statement assigns is a compile error (`undefined name`), see `docs/GAPS.md`.
+
+<!-- dowel:claim key=f6-decorator-desugaring kind=derived_fact supports=entity-30019ddb6a97bb9c -->
+**Decorators.** The parser desugars `@d def f` into the hidden def `__canopy_deco…` followed by `f = d(hidden)`; the decorator expressions are evaluated top to bottom and applied bottom to top as CPython does (an expression that is not a name goes through a hidden temporary). In a class body `@property`, `@x.setter`, `@x.getter`, `@x.deleter`, `@classmethod` and `@staticmethod` become class-body assignments of descriptors that `p_class_attrs` moves behind the class as `C.name = ...`; a class-body `x = property(getx)` gets the same treatment, and the class gets `Node_Flag.Decorated`. A **class with a descriptor member is a hierarchy class** (`dyn`, `ck_class_hierarchy`): its instances are `Value`s and attribute access goes through the run-time `attr_lookup`, which applies descriptors. A **class decorator** makes the class a class created at run time (next section): `p_parse_class` hands the decorators to `p_rt_class`, which applies them to the class value, bottom to top, and binds the result to the class name.
+
+### Classes created at run time (F10)
+
+<!-- dowel:claim key=f10-static-or-runtime kind=derived_fact supports=entity-e5bf34733e43ea75,entity-24ef866cfbb29acb -->
+**Which class is which.** A class statement of the **static kind** is the class of milestones 4 and 5 (`classes[]`, direct calls, fixed fields). `p_parse_class` keeps it only for a module-level class (not in a function, a block or a class body) with no keywords, no decorators, bases that are all classes of the static kind seen earlier in the same file, `object` or a built-in exception, no `class` statement in the body, no `__slots__`, `__init_subclass__`, `__class_getitem__`, `__set_name__`, `__instancecheck__` or `__subclasscheck__` in the body, no `if`, `for`, `while`, `try`, `with`, `assert`, `raise`, `del`, `global` or `nonlocal` directly in the body, and in a file that does not mention `__set_name__`. Every other class statement is a **class created at run time**. A class that derives from a builtin type (`list`, `dict`, ...) is a compile error (`unsupported base class`); a `__prepare__` method is a compile error.
+
+<!-- dowel:claim key=f10-desugaring kind=derived_fact supports=entity-4d39c188221d4066,entity-0eb80848bd7f86cc,entity-c3b7acd1aef32456,entity-17465c4a8bce4301 -->
+**Desugaring** (`src/rtclass.odin`, parser time). `class K(B, kw=v): body` becomes a hidden def `__canopy_cbody<N>_K` that runs the body and returns the namespace as a dict, and the assignment `K = __canopy_type("K", (B,), __canopy_cbody<N>_K(), **kw)` (the metaclass of `metaclass=M` replaces `__canopy_type`); decorators wrap the result. The names the body binds become locals `__canopy_cb<N>_<name>` of that def (`rn_bind`, `rn_expr`; an assignment expression `(n := v)` of the body binds like an assignment): a read renames only after the body has bound the name, so any other read finds the enclosing function or the module, as CPython does; names the body declares `global` or `nonlocal` stay what they are; an import and a `del` below the top of the body are compile errors. The returned dict starts with `__module__` and `__firstlineno__` (the line of the class statement, or of its first decorator), then the docstring as `__doc__` and the body names, and ends with `__static_attributes__`, the sorted names that the methods written directly in the body store through their first parameter (`p_check_target` collects them in `p_static_attrs`), which is the order of CPython's class dict. The closure conversion (F8) then treats the body def like any def, so a class in a function captures its locals and each call makes a new class; `rtc_add_qualname` adds the `__qualname__` entry (`f.<locals>.K`, `Outer.Inner`) to the returned dict. A zero-argument `super()` in a method reads the hidden variable `__canopy_cls<N>_K` (CPython's `__class__` cell), which holds the class and exists only when the body used `super()`. A file that mentions `__set_name__` or `__dict__` makes every class statement of the file a run-time class (`p_file_has_set_name`), so that the class has the namespace above.
+
+<!-- dowel:claim key=f10-runtime-classes kind=derived_fact supports=entity-c6ba4c8a3697a73f,entity-d9659d2a45ae03eb -->
+**The run-time classes** (`runtime/rt_cls.inc`). `cls_new` makes a class record with `rt_alloc`. `cls_fill_namespace` completes the namespace with what `type.__new__` adds, in CPython's order (`__module__` when the body did not set it, `__dict__` and `__weakref__` unless the first base provides them, the member descriptors of `__slots__`, then `__doc__`), and the namespace goes to the class's `extra` name table as an `rt_dict` flagged `proxy` (a `mappingproxy`: the program's stores and deletes through it raise `TypeError`, the runtime changes it with `dict_set_raw` and `dict_delete_raw`); `C.__dict__` is that dict, so it is live, in insertion order, and `print` and `repr` write `mappingproxy({...})` (`str` without the wrapper). `__init_subclass__` and `__class_getitem__` become classmethods; the `__qualname__` entry is moved to the record (`qual`, so that it is not inherited) and a metaclass other than `type` to `meta`; then `__set_name__` runs for the attributes in namespace order and the `__init_subclass__` of the next class on the mro. `cls_winner` picks the most derived metaclass, `cls_meta_call` runs a metaclass's `__new__` and `__init__`, `cls_construct_hook` a metaclass `__call__` or a user `__new__`, `cls_meta_attr` finds attributes on the metaclass, and `type.__new__`, `type.__init__` and `type.__call__` are native function values so that `super()` in a metaclass method reaches them. `cls_check_hook` calls `__instancecheck__` and `__subclasscheck__` of the metaclass from `rt_f3_isinstance` and `rt_issubclass`. `cls_slots_deny` refuses an attribute of an instance whose classes on the mro all list `__slots__` without `__dict__` (the text of `no_dict_fail`). `cls_dict_snapshot` still builds the `C.__dict__` copy of a class of the static kind. The assignment of `__name__`, `__qualname__` and `__class__` (to a metaclass) of a class is `rt_val_setattr`; `__bases__` is not implemented. `cls_live` says that a class of this kind exists, so a program without one pays one load in the hooks. `ck_runtime_classes` makes every class of the program a hierarchy class (`dyn`) when the program has a class created at run time, a three-argument `type(...)` call, or may read `__dict__` of an instance (`ck_reads_instance_dict`), so that run-time classes can derive from any class of the program. A class created at run time cannot derive from a builtin type; an instance of a class with `__slots__` keeps its attributes in the same table as any other instance and the table only accepts the slot names.
+
+<!-- dowel:claim key=f10-instance-dict kind=derived_fact supports=entity-5d9b36efc7afe445 -->
+**The `__dict__` of an instance** (`runtime/rt_obj.inc`). The attribute table of an instance (`ntab`, keyed by interned names) has a dict mode: `obj_dict` makes the `rt_dict` the table, from then on `ntab_find`, `ntab_put` and `ntab_del` read and write that dict, so a store through `o.__dict__` is an attribute and an attribute is a key, in CPython's insertion order (`seq` records the order of the first store when the dict is made from a table); `o.__dict__ = d` (`obj_dict_assign`) and `o.__class__ = C2` (`obj_class_swap`, only for the same layout) are assignments of the record. The fields of a class of the static kind (struct members with present flags) are not in the table, so a program that may read an instance `__dict__` makes every class a hierarchy class, whose attributes are all in the table. An instance of `OSError` or `StopIteration` keeps the attributes of its C side (`errno`, `strerror`, `value`, ...) in the same table (`obj_hidden_attrs`, `obj_hidden_name`), which are not part of its `__dict__`, so it answers a copy; so does an instance read with a computed name whose class has fields (`cls_has_fields`).
+
+**The attributes `object` provides** (`obj_native_attr`, `runtime/rt_cls.inc`). When a computed-name `getattr` of an instance finds no attribute and the name is one of `__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, `__ge__`, `__hash__`, `__repr__`, `__str__`, `__init__`, `__format__`, `__setattr__`, `__delattr__`, `__getattribute__`, `__subclasshook__` or `__init_subclass__`, the answer is the native function of `object` bound to the instance (the `ond_*` functions, with CPython's argument-count `TypeError` texts); the names `__reduce__`, `__reduce_ex__`, `__getstate__`, `__sizeof__`, `__dir__`, `__new__` (and `__doc__`, `__firstlineno__`, `__static_attributes__` of a class of the static kind) still abort in `object_attr` with `NotImplementedError`, and `docs/GAPS.md` lists them.
+
+**The `is` analysis.** `src/identity.odin` takes the read of a hidden class variable (`__canopy_cls*`, a name a class statement binds) and the call of such a name as "not an int, float, str or tuple", so that `C1 is C2` and `One() is One()` compile (docs/GAPS.md, group 1).
+
+<!-- dowel:claim key=f6-descriptors kind=derived_fact supports=entity-b6316f62000e545f,entity-418017d6e673d877 -->
+**Descriptors** (`runtime/rt_descr.inc`). `property`, `classmethod` and `staticmethod` are builtin classes whose instances live as class attributes. `descr_get` applies them to a read: `property` calls `fget` (a data descriptor: `descr_set` and `descr_del` call `fset` and `fdel` from `rt_val_setattr` and `rt_val_delattr`, ahead of the instance dictionary), `classmethod` binds the class, `staticmethod` gives back the function (and is itself callable, as in CPython 3.10 and later). `property_fail` writes CPython's `property 'x' of 'C' object has no setter` text with the class-body name. The descriptor hooks are `bind_func`, `attr_lookup`, `rt_val_call`, `rt_super_call`, `rt_val_setattr`, `rt_val_delattr` and `rt_obj_call_method`; a run is gated by `descr_live`, so a program without descriptors pays nothing.
+
+**How the next milestones build on it.**
+
+* **F9 generators and F12 async.** A generator or coroutine function is lowered like a nested `def` in which *every* local is in a cell: the frame is the environment tuple of the lifted resume function, which is `__canopy_closure`d with the frame and keeps its program counter in a cell. `cv_modes` is the place to force cells for all locals of such a scope; the lifting, the qualnames and the `Global_Target` handling need no change. The fused generator-expression loops stay the fast path.
+* **F10 metaclasses and class decorators.** `metaclass=` and `@deco class C` need a class to be a value: the `dyn` class record of a decorated class already is one at run time (`rt_class`), so a class statement becomes `C = __canopy_class(...)` plus the application of the decorators, and the `.Decorated` flag becomes the general rule for such classes. The attribute protocol of `rt_descr.inc` is the one a metaclass `__getattribute__`/`__set_name__` hook should extend; `__set_name__` is only imitated today (property errors use the class-body name).
+* **`functools.wraps`.** Needs a live function `__dict__` (`__wrapped__`, `__doc__`, `__module__`, `__qualname__`, `__annotations__` are copied with `setattr`/`getattr` of dunder names), keyword arguments through a function value, and a native `partial` (`_functools`). None of them exist yet; `docs/GAPS.md` lists them.
+
+<!-- dowel:claim key=f8-second-round-closures kind=derived_fact supports=entity-7f07e24ff2455ae4,entity-8a560cf036fcafdb,entity-2e70f56761786184 -->
+**Keyword-only defaults, imports, `del`, walrus, comprehensions (F8, second round).** A keyword-only parameter whose default is not a constant in a nested def, a lambda or a method of a run-time class is *closure-supplied*: `cv_lift_params` takes it out of the parameter (flag `PF_CLOSURE_KW`), the closure's defaults tuple carries it after the positional ones, `rt_closure_new` splits the two and `bind_sig` reads it from `rt_sig.kwvals` (`kwhasdef[i] == 2`). A module is not a value, so a nested function that uses a name its enclosing function binds by `import` / `from ... import` (also `lazy import`) repeats that one import in its prologue instead of capturing it (`cv_import_scope`, `cv_import_copy`); a lambda in that position becomes a lifted def. `del x` of a cell variable is `__canopy_cell_del(cell, name, is_free)` (empties the cell, `NameError` / `UnboundLocalError` when it is empty), a walrus on a cell is `__canopy_cell_set(cell, v)` (which returns `v`), and an `except ... as e` whose name is a cell clears the cell after the handler. `src/closures_lift.odin` runs before the conversion: a list/set/dict comprehension whose lambdas use its variable becomes a nested def called with the first iterable (the arguments of `range`/`enumerate`/`zip`/`reversed` are passed instead of the iterable), and a module-level lambda that holds a lambda or has a non-constant default becomes a def. A lambda whose body holds `yield` is a generator def hoisted before its statement (`p_parse_lambda`). **Not supported (compile errors).** Class decorators, attributes on functions (`f.calls = 0`), and the forms listed in `docs/GAPS.md` under "Closure forms that still differ from CPython". **Tests.** `tests/dynamic/clo_*.py`, `deco_*.py`, `tests/multi/clo_global_module`, `tests/reject/fv_class_decorator.py`, `fv_global_new_name.py`.
+
+
+<!-- dowel:claim key=genexp-fused-consumers kind=derived_fact supports=entity-b3c6a374b34e4e02,entity-aa88a93bcb2d52f6,entity-e4871ce52ede1c32,entity-12ac3fd9804676e9,entity-8605903c0857c644,entity-4db4172af14d34b4,entity-12e236d98073f70e -->
+canopy has no generator objects yet (milestone F9). A generator expression is accepted only as the sole argument of a consumer that can run the generator's loops itself, and the compiler **fuses** those loops into the consumer (`src/genexp.odin`, `em_comp_loops` in `src/emitter.odin`): the loops of the generator are emitted inside the consumer, each item is produced and then consumed before the next one is produced, so side effects and exceptions interleave exactly as in CPython and a reduction builds no list. This is the fast path of a fast path / slow path split; the slow path, a real generator object, arrives with F9.
+
+| consumer | how it runs |
+|---|---|
+| `sum`, `min`, `max` (also `key=` and `default=`) | one step function per item on an accumulator in the runtime (`rt_sum_acc`, `rt_minmax_acc`); `rt_val_sum` and `rt_minmax_key` use the same accumulators; constant memory |
+| `any`, `all` | the fused loop leaves with a `goto` at the first deciding item; the items after it are never produced; they also take any other iterable |
+| `set`, `frozenset` | each item is hashed and added as it is produced, so an unhashable item raises before the next item is produced |
+| `list`, `tuple`, `sorted` | the whole collection is built anyway, so the comprehension loop (item by item) is already CPython's order |
+
+<!-- dowel:claim key=genexp-key-default-order kind=derived_fact supports=entity-6c516382e8d91823,entity-8605903c0857c644 -->
+Evaluation order is CPython's: the outermost iterable is evaluated first, when the generator is created, and everything else lazily (the first loop opens before any condition or element code; inner iterables are evaluated on each outer item). `key=` and `default=` of `min`/`max` come after the outermost iterable and before the items, so the checker accepts only a name, a lambda or a literal there (`ck_gen_key_default`); anything else is a compile error rather than a different order. The generator's frame counts for the recursion limit (`rt_enter`/`rt_leave` around the loops).
+
+Not fused, still a compile error until F9: a generator expression that is stored in a variable, returned, passed to a user function, given to `str.join`, `enumerate`, `zip` or `next`, or used as the iterable of a `for` or a comprehension. F9 adds generator objects for those and keeps the fused loop as the fast path of the consumers above. `any` and `all` are builtins from this work, so a program can no longer rebind those two names (the rule for every supported builtin); they are registered only for a program that mentions them, which keeps the symbol numbers, and so the generated C, of every other program unchanged.
+
+The earlier design point P5 (generator expressions evaluated eagerly as a list) is superseded by this section. Tests: `tests/run/gen_*.py`, `tests/run/err_gen_*.py`, `tests/dynamic/*gen_*.py`, `tests/reject/gen_*.py`; benchmarks `bench/genexp_reduce.py`, `bench/genexp_any_all.py`.
+
+## Warnings
+
+<!-- dowel:claim key=warnings-pass kind=derived_fact supports=entity-e4549eed8bddfe1d,entity-da32be805979e34b,entity-30a78a25e85421a2,entity-26ba8be2aebd1c52 -->
+canopy has compile-time warnings and the widening plans that keep annotations as hints.
+`warnings_prepare` in `src/warnings.odin` runs at the start of `check()` (before the checker's
+fixpoint rounds) on the source AST as a persistent fixpoint (up to 12 passes, stopping when no
+plan, alias or widened declaration changes) and computes the diagnostics, three widening-plan maps
+(`w_plan_var_width`, `w_plan_arg_width`, `w_plan_ret_width`) and the container-element widening
+maps (`w_var_widened`, `w_field_widened`, `w_var_tainted`, `w_field_tainted`, `w_func_ret_loose`)
+that the checker and the pass itself consult; the driver's `warnings_run` prints the stored
+diagnostics after `check()` accepted the program and before `emit_c()`. Output goes to stderr:
+
+```
+file:line:col: warning: message
+<source line>
+<spaces>^
+```
+
+col is 1-based and the caret points at the thing assigned, passed or returned (for
+`p1.age = "22"` it points at the `age` attribute, column 4), and the caret line preserves tabs.
+Diagnostics are sorted by source position and deduplicated by (position, kind); the pass runs once
+on the source AST (not once per specialised function copy), so a site inside a generic function
+warns once. The message templates are:
+
+```
+<slot> is declared <type> at line N, but <type> is assigned here [-Wannotation]          (A1)
+<Slot> is <type> (from parameter '<name>: <type>' at line N), but <type> is assigned here [-Wannotation]   (A2)
+parameter '<name>' of <func> is <type> (line N), but <type> is passed here [-Wannotation]   (A3)
+<func> is declared to return <type> (line N), but <type> is returned here [-Wannotation]    (A4)
+<slot> is declared <container> at line N, but <type> is <appended|inserted|added|stored> here [-Wannotation]   (A5)
+<slot> is declared <container> at line N, but <type> is used as a key here [-Wannotation]
+<place> holds <type> and <type>, so it is stored as a tagged value and access is slower [-Wmixed]   (M)
+```
+
+A1 uses the declaration's name (`x is declared Optional[int] at line 6`) or the class field's
+qualified name (`Person.age is declared int at line 2`); A2 uses the class field's qualified name
+and the inferred parameter. A5 uses the same labels: `xs is declared list[int] at line 1, but str
+is appended here`, `parameter 'a' of add is declared list[int] at line 3, but str is appended
+here`, or `Box.items is list[int] (from parameter 'items: list[int]' at line 15), but str is
+appended here`.
+
+**Default-on rule (a short list, not a full type checker).** A warning fires when a value known in
+the annotation-level type system does not fit a place whose type comes from a declaration:
+
+1. Annotated variables (`Ann_Assign` and later plain/augmented assignments to the name), matching
+   the annotation's type. `Optional`/`Union` target types accept their members; `int` and `bool`
+   fit `float`, `bool` fits `int`; `float` does not fit `int`, `int` does not fit `bool`.
+   `list[T]`, `dict[K, V]`, `tuple[...]`, `set[T]` check display/container types recursively.
+2. Class-level field annotations (`class C: x: T`). Annotation-only class-body annotations are
+   accepted by the checker and have no run-time effect (annotation assignments with a value stay
+   rejected as class-body assignments).
+3. Fields whose type mypy infers from `self.f = <annotated parameter>` in `__init__`. The field
+   takes the parameter's annotation; subsequent stores to the field (in methods or outside the
+   class) are checked against it. The message names the declaration:
+   `Person.age is int (from parameter 'age: int' at line 2), but str is assigned here [-Wannotation]`.
+4. Annotated parameters receiving an argument at a direct call to a user function, user method or
+   class constructor (positional and keyword arguments, bound to the parameter list).
+5. `return <expr>` against a `-> T` annotation (and bare `return` as `None`).
+6. Container element stores against a container annotation (`list[T]`, `dict[K, V]`, `set[T]`,
+   `tuple[...]`, nested): `append`, `insert`, `extend`, `+=`, subscript stores, `setdefault`,
+   `update`, set `add`/`update`/`|=`, and displays or comprehensions at the annotation. The
+   warning names the declared container at the store site and the caret points at the stored
+   value (or key). A store through an untyped parameter, untyped field or bare container has no
+   annotation to contradict: the container is widened conservatively without a warning.
+
+The warning type system in the pass keeps what the checker's implementation types collapse:
+`Union`/`Optional` members, container type arguments, class instance types and field types. It
+infers expression types for literals, names, fields, subscripts of annotated containers, calls with
+annotated returns, constructors, common builtins/methods, binary/unary/comparison operators,
+displays, comprehensions and conditionals. Unknown types are `Any` and compatible with everything.
+
+<!-- dowel:claim key=warnings-where kind=derived_fact supports=entity-da32be805979e34b,entity-e4549eed8bddfe1d,entity-30a78a25e85421a2,entity-26ba8be2aebd1c52 -->
+**Where it runs and how widening works.** `warnings_prepare` runs the pass repeatedly to a
+fixpoint (bounded at 12 passes) before the checker rounds. Each pass builds class/function
+signatures and field types first (`w_build_classes_and_funcs`, `w_build_fields`), checks
+module-level statements and class method bodies in source order (`w_walk_stmt`,
+`w_check_function`), and finally checks module function bodies. Assignments are checked in
+`w_store_target`/`w_warn_var_conflict`/`w_warn_field_conflict`, calls in
+`w_check_call_args`/`w_check_one_param`, returns in `w_check_return`, and container element
+stores in `w_container_store_value`/`w_check_container_method`. Compatibility is `w_compatible`.
+Annotation shapes (`WType`, parsed from the source annotation and cached per node in
+`w_anno_cache`) keep `Union`/`Optional` members, container arguments, instance types and field
+types; a container shape and its aliases are tied together in a union-find (`w_uf`). A shape
+becomes *loose* (`w_mark_loose`, `w_loose_roots`) when a contradicting element can reach it or
+when it cannot be proven safe; `w_eff_elem`/`w_eff_key`/`w_eff_val` then yield the loose marker
+(`wn_loose`) on reads. Loose/risky values mark variables and fields as widened (`w_var_widened`,
+`w_field_widened`, persisted across passes) and set the position plans. `w_node_arbitrary`
+separates values that can be any Python object (untyped functions, untyped parameters, widened
+variables) from values whose type our model merely lacks for an argument or return, so call
+results are marked loose (`w_func_ret_loose`) only where a contradiction is possible without
+changing the generated C of mypy-clean programs. A place gets a widening plan when its value
+contradicts the declaration **or** its source-level type is unprovable/`Union` (`w_risky`): the
+plan marks the target position, argument position or function definition position. The checker
+applies the plans so mismatched annotations never reject the program and never leave a checked
+unbox on the mismatched slot:
+
+* **Annotated variable** (`ck_store_check`, `Ann_Assign`, `Aug_Assign`): a planned or direct
+  mismatch widens the symbol to `TY_VALUE` (persisted in `ck_value_vars` across rounds; later
+  reads and operations are dynamic). `ck_force_value_sym` also handles an annotated parameter
+  assigned inside a body (`ck_value_params`).
+* **Annotated parameter**: a direct call to a module function with a planned or direct mismatch
+  puts `TY_VALUE` in that parameter's position of the instance key (`ck_get_inst` copies the
+  function body, `ck_activate` gives that copy a `Value` parameter), so matching calls keep the
+  fast typed copy and mismatched calls run on a `Value` copy. Methods and constructors have one C
+  function, so `ck_method_args` widens that annotated parameter to `Value` for all calls
+  (`ck_value_params`, used by `ck_collect_method`). Calls through function values make every
+  annotated parameter `Value` in the dynamic instance (`ck_tmpl_dyn_inst`), and risky dynamic
+  method calls widen the named methods' annotated parameters (`ck_dynamic_args_maybe_force`).
+  A parameter default that contradicts its annotation widens the parameter in `ck_check_params`.
+* **Return**: `w_plan_ret_width` keyed by the function definition position makes `ck_activate` /
+  `ck_collect_method` set a declared return to `TY_VALUE`; an instance with a widened parameter
+  also widens its non-`None` declared return, and a return check that finds a mismatch calls
+  `ck_force_ret_value` (`ck_value_rets` persists it). A function with an inferred return already
+  joins its returns through `ck_ret_note`.
+* **Container element** (warning pass only; the checker already stores every container element as
+  a `Value`): a container store marks the container's closed shape group loose and warns
+  (`w_container_conflict`) when the stored value contradicts the declared element, key or tuple
+  item type. Passing a container to a function or method aliases the argument shape with the
+  parameter shape (`w_alias_union`), returning it aliases it with the return shape, and assigning
+  it through another variable or field aliases the shapes too, so a contradiction anywhere in the
+  alias group reaches every reader. Loose reads into annotated variables/parameters/returns set
+  the same position plans (`ck_store_check`, `ck_get_inst`/`ck_activate`, `ck_collect_method`), so
+  the receiving slot is a tagged `Value` and no checked unbox can fire on a contradicted element.
+
+**Container element widening and checked unboxes.** Container annotations are modelled by the
+warning pass while the checker stores every element as a `Value`. Every way a contradicting
+element can enter is tracked: `append`, `insert`, `extend`, `+=`, subscript store, dict
+key/value stores, `setdefault`, `update`, set `add`/`update`/`|=`, and literals or comprehensions
+assigned at the annotation; nested containers (`list[list[int]]`, `dict[str, list[int]]`) and
+aliases through variables, fields, function parameters/returns and other containers are tied
+together. Reads (`xs[i]`, `for` targets, unpacking, comprehensions, `pop`, `get`, `values`,
+`items`, `sorted`, `sum`, `min`/`max`, copies, method results, arguments and returns) yield the
+loose marker once the shape is loose, so any annotated slot receiving one is widened. A
+contradiction at a visible store site prints the A5 warning once; where canopy cannot see the
+store against an annotation (an untyped function body or untyped parameter), it still widens
+conservatively and matches `python3` without warning. The checked unboxes (`rt_val_as_*`,
+`em_check_num`) stay only for slots the analysis proved free of contradictions; all nine
+`bench/` programs and all 453 `tests/run` programs (mypy --strict clean) produce byte-identical
+C before and after this rule.
+
+**Opt-in mixed-type hints (`-Wmixed`).** Untyped variables, fields and unannotated returns do not
+warn by default. With `-Wmixed`, when one untyped place receives two different concrete static
+types (for example `int` then `str`; numeric mixes too, since canopy stores them as a `Num` tagged
+value), the pass warns once per place at the site that first mixes them:
+
+```
+field Box.v holds int and str, so it is stored as a tagged value and access is slower [-Wmixed]
+```
+
+<!-- dowel:claim key=warnings-flags kind=derived_fact supports=entity-b5d2ed7a45ab2a67,entity-9fc75cb4b376639d -->
+**Flags.** `-w` turns all warnings off (it wins over the other two). `-Werror` prints each
+diagnostic with `error:` in place of `warning:` (the text, including the tag, stays the same) and
+exits 1 before writing the C file or building the binary. `-Wmixed` enables the mixed-type hints.
+The usage text lists all three.
+
+**Deliberate gaps (mypy --strict flags these; canopy does not default-warn).** Flow narrowing is
+not modelled: a value whose source-level type is a `Union`/`Optional` is treated as compatible when
+used as a source (so `n: int = opt` warns only if `n` is assigned a concrete non-int, while a
+narrowed `Optional[int]` never false-warns). Also not warned: retyping of an unannotated variable
+(the opt-in `-Wmixed` instead), fields inferred from literals/other expressions (unannotated fields
+are tracked only by `-Wmixed`), generic type-argument invariance, container stores through a path
+the analysis cannot connect to the annotation (an untyped parameter or untyped function body
+widens without a warning), augmented-assignment operand errors inside dynamic `Value` expressions
+(`field += "a"` when the field is not numeric), bare `return` against `Optional[T]`, and mypy's
+untyped-definition errors (canopy has no such warning). Two forms are rejected by the existing
+checker itself, not because of this rule: `tuple[T, ...]` annotations (`dict.update(**kwargs)` was another; it now works).
+Assignments to an untyped variable do not get default warnings because the type is inferred, not
+declared.
+
+Current list: `docs/GAPS.md`.
+
+**Tests.** `tests/run_tests.py` reads leading headers `# warning: <line>: <text>` (expected warning,
+line exact, text a substring; repeatable), `# warning-col: <line>: <col>` (the warning must be
+reported at that column, so the caret position is tested), `# flag: <arg>` (extra canopy flags for
+that program) and `# expect-error: <substring>` in the new `tests/warnings` group. Every program in `tests/run`
+must produce zero default warnings (the harness fails on any warning line there, and rejects a
+`# warning:` header in that group); `tests/dynamic` and `tests/codon_gap` may warn, and their
+warnings are ignored unless a program declares `# warning:` headers, which are then checked
+exactly. The 12 reject tests that existed only because a value contradicted an annotation were
+moved to `tests/warnings` with warning headers (listed in `docs/STATUS.md`), together with new
+tests for cases 4-7, the matching-plus-mismatching call copies, and the container element entry
+and read routes (`tests/warnings/cont_*.py`).
+
+## Portable C (plain C11)
+
+**Rule.** `runtime/*.c`, `*.h`, `*.inc` and every line of C the emitter writes are ISO C11: no compiler extension and no `#if` speed path, so there is one implementation.
+**Decided by the person:** "Remove every extension, even if overflow checks and int math get slower". Speed is won back later, in a separate milestone, in plain C (plan below). A change must never
+trade portability for speed. No program's output changed: the whole harness and the differential test below compare with `python3`.
+
+**What was removed.** The counts are occurrences of the spelling in the baseline compiler binary (`strings`, which includes comments; baseline = the head when this task started); the new build has none of them.
+
+| Spelling (baseline count) | Used for | Plain C11 replacement |
+|---|---|---|
+| `__builtin_add_overflow` (2), `__builtin_sub_overflow` (1) | `rt_add`, `rt_sub` | unsigned wrap (`rt_wrap`) and a sign-bit XOR test: `((a ^ r) & (b ^ r)) < 0` |
+| `__builtin_mul_overflow` (4) | `rt_mul` | a `double` pre-check (`|a*b|` below 9.2e18 cannot overflow), else `rt_mul_slow`, an exact 64x64 to 128-bit product on 32-bit halves |
+| `__int128` (27), `rt_i128` | wide sums, `comb`, range slices, `int / int` | `rt_wide { uint64_t lo, hi; }` with `rt_wide_mul_u64`, `rt_wide_mul_i64`, `rt_wide_add_i64`, `rt_wide_to_i64`, `rt_wide_to_double` (sticky-bit rounding) and `wide_div_u64` (`rt_math.inc`) |
+| `__builtin_clzll` (2) | bit lengths (`int / int`) | `bit_length_u64`, a binary search |
+| `__builtin_frame_address` (3) | recursion guard (`rt_enter`, `rt_nest_enter`, `stack_setup`) | the address of a local `char probe`, cast to `uintptr_t` |
+| `__builtin_longjmp` (2) | only in comments | comments corrected; the code uses `longjmp` |
+| `__attribute__` (5; four are `noinline`) | the four `obj_*_val` helpers; unused class helpers | `noinline` dropped (measured below); the emitter tracks which `cls_<C>_cast` helpers the code calls and defines only those (`em_cast_used`), and `cls_<C>_desc` is no longer `static` (clang rejects an unused static under `-Wall -Werror`) |
+| `__GNUC__` (2), `__clang__` (1), `__has_warning` (1) | a guarded block of warning pragmas in the emitted C | one unguarded `#pragma GCC diagnostic ignored "-Winfinite-recursion"`; C11 6.10.6 says a pragma the compiler does not know is ignored |
+
+Other rewrites that follow from these: repeat bounds are checked as `n > MAX / len` before multiplying (`rt_cont.inc`, `rt.c`); `lcm`, `isqrt`, `factorial` and `perm` bound-check in `uint64_t`; the emitted local arrays
+have an explicit size (`rt_val t5[2] = { ... }`, `rt_iter t6[2]`), because TinyCC 0.9.27 rejects an unsized local array with non-constant initialisers.
+
+**How it is kept so.**
+
+- `tests/run_tests.py` scans every `runtime/*` file and the generated C of every program for the banned spellings (`BANNED_C`: builtins, 128-bit types, attributes, `typeof`, `asm`, `__has_*`, `__GNUC__`/`__clang__`, statement expressions,
+  case ranges, `?:`, binary literals), after removing string and character literals. The group `portable` holds that scan per file, its self-test (every banned spelling must be caught, ordinary C must not be), and `tests/edge_check.py`.
+- `CFLAGS` of the harness now has `-pedantic-errors`; the runtime and every emitted program build with `-std=c11 -pedantic-errors -Wall -Wextra -Werror`.
+- `tests/edge_check.py` drives `tests/edge_driver.c` (which includes `rt.c`) against Python's big ints for add, sub, mul, floordiv, mod, truediv, shl, shr, pow, neg, abs, range slices and `in range`, `sum`, `comb`, `perm`, `lcm`, `isqrt`,
+  `factorial` and list, tuple and str repeat, at and around 2**31, 2**32, 2**53, 2**62 and 2**63.
+- Programs: `tests/run/portable_int_edges.py`, `tests/run/portable_math_edges.py`, `tests/dynamic/portable_value_edges.py`, `tests/runtime_errors/portable_overflow_edges.py`.
+- `tests/portable_cc.py --compiler gcc|tcc` builds the C of every program of `run`, `dynamic`, `codon_gap`, `warnings` and `multi` in Docker (`--rm --memory=2g --pids-limit=256`) and compares stdout and exit code with `python3`. `gcc` is the `gcc:14` image at
+  `-std=c11 -pedantic-errors -Wall -Wextra -Werror -O2 -lm`; `tcc` is TinyCC 0.9.27 (no GNU extensions at all), so any extension left anywhere is a compile error there.
+- `tests/portable_native.py` does the same with the C compiler of the machine it runs on, without Docker (default `clang`, at `-std=c11 -pedantic-errors -Wall -Wextra -Werror -O2 -lm`), and prints the count of matching programs per group. It is the check of the decision "macOS first, Linux later" (docs/GAPS.md, section 5): run on a Mac with Apple clang. `tests/portable_cc.py` is not part of that verification: its GCC 14 and TinyCC rows below were run in Docker at an earlier commit and were not rerun at the final head (not checked).
+
+**Results at revision 296** (later commits changed comments, benchmark files and docs only; the generated C is the same):
+
+| Check | Expected | Observed |
+|---|---|---|
+| `python3 tests/run_tests.py --require-mypy` (Apple clang 21, `-pedantic-errors`) | 0 failed | 2979 passed, 0 failed (lexer: 10 skipped) |
+| `tests/portable_native.py` (Apple clang 21, arm64, at the final head: `src/` and `runtime/` unchanged since revision 2a4) | 954 compile, 954 match | 956 programs, 954 emitted, 2 skipped (`# expect-error`), 954 compiled and match python3, 0 compile failures, 0 mismatches (run 524, dynamic 356, codon_gap 20, warnings 46, multi 8) |
+| `tests/portable_cc.py --compiler gcc` (GCC 14.4.0, aarch64 container; Docker, earlier commit, not rerun at the final head: not checked) | 954 compile, 954 match | 956 programs, 954 emitted, 2 skipped (`# expect-error`), 954 compiled, 954 match python3, 0 mismatches |
+| `tests/portable_cc.py --compiler tcc` (TinyCC 0.9.27, aarch64 container; Docker, earlier commit, not rerun at the final head: not checked) | 954 compile, 954 match | 954 compiled, 954 match python3, 0 mismatches |
+| differential edge test (`tests/edge_check.py`) | all agree | 530665 of 530665 |
+| banned-spelling check on a runtime seeded with `__builtin_add_overflow` and `unsigned __int128` | fails, names both | `FAIL portable/rt_math.inc`, `line 574: __builtin_add_overflow`, `line 575: __int128`; the real runtime: 18 passed |
+
+What TinyCC could not do, in the order found: (1) unsized local arrays with non-constant initialisers (`error: index too large`; seen in 2 of the first 3 programs tried, the count over all programs was not taken before the fix): fixed by sizing the array in the emitter; (2) one run-time crash, not a missing feature: a variadic call
+whose last argument is a call taking a 16-byte struct by value (`rt_fail_fmt("...", c->name, name->s.p, tag_name(v))` in `rt_val_setattr`) segfaults with TinyCC 0.9.27 on AArch64 (reproduced in a 20-line program with no canopy code);
+fixed by computing `tag_name(v)` into a local first. Other `rt_fail_fmt` calls with two nested calls (`tag_name(a), tag_name(b)`) pass the tests; whether they are safe is not checked beyond that. Everything else compiled and ran.
+
+**Cost, measured.** `python3 -I bench/compare.py --base <baseline canopy> --new <new canopy>` builds each `bench/*.py` with both compilers, requires identical output and exit code 0, then times them interleaved (alternating which goes first), best of 7;
+a program whose best times differ by more than 5 % is run again 31 times (min and median). Apple clang 21, arm64, `cc -std=c11 -O2`. The existing benches run 2 to 230 ms, so a few percent there is noise.
+
+| Program | Before (s) | After (s) | Change | Rerun, 31 runs (min / median) |
+|---|---|---|---|---|
+| `micro_int_checks` (new: add, sub, mul, shifts on values the C compiler cannot bound) | 0.7002 | 0.8061 | +15.1 % | 0.7010 / 0.7044 to 0.8066 / 0.8086: +15.1 % / +14.8 % |
+| `micro_recursion_guard` (new: calls whose body is the call) | 0.2871 | 0.2785 | -3.0 % | not over 5 % |
+| `micro_try_heavy` (new: try / except / finally on every iteration) | 0.1849 | 0.1861 | +0.7 % | |
+| `class_particles` | 0.2338 | 0.2303 | -1.5 % | |
+| `float_mandel` | 0.0213 | 0.0213 | +0.2 % | |
+| `genexp_any_all` | 0.0024 | 0.0024 | +0.1 % | |
+| `genexp_reduce` | 0.0394 | 0.0402 | +2.1 % | |
+| `int_collatz` | 0.1239 | 0.1231 | -0.7 % | |
+| `list_dict_sieve` | 0.0655 | 0.0658 | +0.4 % | |
+| `recursion_fib` | 0.1055 | 0.1053 | -0.2 % | |
+| `string_append` | 0.0038 | 0.0038 | -0.8 % | |
+| `string_index` | 0.0674 | 0.0686 | +1.7 % | |
+| `value_tree` | 0.1207 | 0.1236 | +2.4 % | |
+| `value_untyped` | 0.0507 | 0.0514 | +1.4 % | |
+
+Reading: only the micro that keeps every overflow check slowed down by more than 5 %. The recursion guard did not get slower (the address of a local does what `__builtin_frame_address` did). Dropping `noinline` from the `obj_*_val`
+helpers cost nothing measurable on the Value-heavy benches (`value_tree`, `value_untyped`, `class_particles`). The micro outputs equal python3's at reduced loop counts and equal the baseline's. The three micros and the harness are in `bench/`;
+the micros take their numbers from a generator the C compiler cannot bound, so every operation keeps its check (a loop counter bounded by `range` lets a compiler drop them, as the builtins do).
+
+**`setjmp` against `_setjmp` (macOS).** `python3 -I bench/setjmp_compare.py --canopy <canopy>` builds `bench/micro_try_heavy.py` once with `_setjmp` and once with `setjmp` (the `RT_SETJMP` block of `rt.h` rewritten in a copy of the runtime) and times
+them interleaved, 15 runs: `_setjmp` min 0.1865 s, median 0.1891 s; `setjmp` min 8.0856 s, median 8.2555 s (about 43 times slower: the macOS `setjmp` saves the signal mask with a system call on every `try`). The runtime keeps `_setjmp` on
+`__APPLE__` and `setjmp` elsewhere (glibc and musl save no mask). It names a libc function, not a compiler extension, but `_setjmp` is POSIX/BSD and not ISO C11, and it is the one `#if` left in the runtime. This is an agent's choice, listed open in `docs/GAPS.md`.
+
+**Speed recovery and unboxed `list[int]` fast path (plain C11, built and measured).** Rules: plain ISO C11 only (`-std=c11 -pedantic-errors -Wall -Wextra -Werror`, no extensions or `#if` speed paths), exact CPython 3.15 behaviour (including F13 big ints, `bool`, aliasing, wrong annotations, and `list` subclasses), and each step judged by `bench/compare.py` and the full harness.
+
+<!-- dowel:claim key=speed-recovery-and-list-int-strategy kind=derived_fact supports=entity-5fac2787ea2018c3,entity-9ad310d5b144bea5,entity-445974d580543d2a,entity-17b7f70ee5bc9009,entity-0b77823178d72323,entity-78e504dc1b46f7bc,entity-c9d73e3f69af6721 -->
+1. *Emitter interval/range analysis (`src/intrange.odin`, `src/emitter.odin`).* Tracks closed `int64_t` intervals across constants, `len(...)`, `for i in range(...)` counters, `x % c`, `x & c`, `x >> c`, `x << c`, `if`/`while` comparison guards, and fixed-point loop/function-return bounds. When operands and result provably fit `int64_t` with no signed overflow UB and no chance of big-int promotion, the emitter emits plain `int64_t` `+`, `-`, `*`, `%`, `//`, `<<`, `>>`, `&`, `|`, `^`, comparisons, and direct index/range-bound reads without `rt_idx`/`rt_big_*` checks.
+2. *Cheaper plain-C11 runtime checks (`runtime/rt.h`, `runtime/rt_big.inc`).* `rt_mul` and `rt_imul` first test whether both operands fit in signed 32 bits (`((((uint64_t)a + UINT64_C(0x80000000)) | ((uint64_t)b + UINT64_C(0x80000000))) >> 32) == 0`) before the `double` pre-check and big-int/128-bit slow path; `rt_ishl` is `static inline` in `runtime/rt.h`. Tried and dropped: emitter power-of-2 `%`/`//` strength reduction to `&`/`>>` (`micro_int_checks` 0.4623s -> 0.4645s, no gain over clang's optimization of inlined `rt_imod`/`rt_ifloordiv`).
+3. *PyPy-style unboxed `list[int]` strategy (`runtime/rt.h`, `runtime/rt_cont.inc`, `runtime/rt_meth.inc`, `runtime/rt_val.inc`, `runtime/rt_iterfn.inc`, `runtime/rt_payload.inc`, `src/emitter.odin`).* `struct rt_list` stores `uint8_t kind` (`RT_LIST_EMPTY`, `RT_LIST_INT`, `RT_LIST_VAL`) and `union { rt_val *v; rt_int *i; } u`. Empty lists start `RT_LIST_EMPTY`, enter unboxed `RT_LIST_INT` (`int64_t` array, 8 bytes/element) on the first plain `RT_T_INT` element, and promote in place via `rt_list_box` to `RT_LIST_VAL` whenever any non-int, `bool` (`RT_T_BOOL`, keeping `repr([True, 1]) == "[True, 1]"` and `type(xs[0]) is bool`), or big int (`RT_T_BIG`) is stored—so all aliases and `list` subclasses immediately see the boxed storage even when annotations are wrong. `rt_list_get`, `rt_list_set`, `rt_list_append`, `rt_list_append_i64`, `rt_list_item`, and `RT_T_INT` fast paths `rt_vadd`/`rt_vsub`/`rt_vmul`/`rt_vmod`/`rt_vfloordiv`/`rt_vappend`/`rt_vand`/`rt_vor`/`rt_vxor`/`rt_veq`..`rt_vge`/`rt_vtruthy` are `static inline` in `runtime/rt.h` (using scalar field stores in `rt_list_set`/`rt_list_append` to avoid an ARM64 16-byte SIMD store-forwarding stall on `list_dict_sieve`); `sum`, `min`, `max`, `sort`, `reverse`, `copy`, `concat`, `repeat`, `slice`, `extend`, `contains`, `==`, `<`, `repr`, and `list(range(...))` have native `RT_LIST_INT` paths. **Decided by the person:** scope covers `list[int]` only, not `dict`, `set`, `tuple`, or class fields.
+4. *Measured (`bench/compare.py --runs 7 --rerun 31 --threshold 5`, Apple clang 21 arm64, `-std=c11 -O2`; all 16 benchmarks identical output, 0 regressions > 5 %).* New benchmark `bench/list_int_ops.py` (appends, indexed reads/writes/swaps, `for x in xs` sum; output `29755857327` matching `python3`): `python3` 0.4490 s min / 0.4542 s med vs final canopy 0.0238 s min / 0.0253 s med (18.8x faster min / 18.0x faster med).
+
+| Program | Baseline -> Part 1 (31-run min / med) | Part 1 -> Part 2 (31-run min / med) | Baseline -> Final (31-run min / med) |
+|---|---|---|---|
+| `list_int_ops` (new) | 0.0799 -> 0.0806 (+0.9 %, 7-run) | 0.0861/0.0895 -> 0.0262/0.0283 (**-69.6 % / -68.4 %**) | 0.0834/0.0898 -> 0.0256/0.0286 (**-69.3 % / -68.2 %**) |
+| `micro_int_checks` | 0.7317/0.7342 -> 0.4623/0.4638 (**-36.8 % / -36.8 %**) | 0.4675 -> 0.4695 (+0.4 %, 7-run) | 0.7845/0.7983 -> 0.4655/0.4743 (**-40.7 % / -40.6 %**) |
+| `int_collatz` | 0.0511/0.0538 -> 0.0453/0.0462 (**-11.4 % / -14.0 %**) | 0.0485 -> 0.0487 (+0.4 %, 7-run) | 0.0532/0.0570 -> 0.0483/0.0499 (**-9.1 % / -12.5 %**) |
+| `lib_calls` | 0.0565 -> 0.0586 (+3.7 %, 7-run) | 0.0623/0.0649 -> 0.0528/0.0566 (**-15.2 % / -12.8 %**) | 0.0599/0.0629 -> 0.0535/0.0560 (**-10.7 % / -11.1 %**) |
+| `list_dict_sieve` | 0.0754 -> 0.0748 (-0.8 %, 7-run) | 0.0828/0.0915 -> 0.0766/0.0839 (**-7.5 % / -8.3 %**) | 0.0827/0.0909 -> 0.0772/0.0829 (**-6.7 % / -8.8 %**) |
+| `value_untyped` | 0.0634 -> 0.0654 (+3.2 %, 7-run) | 0.0697/0.0746 -> 0.0666/0.0698 (**-4.5 % / -6.4 %**) | 0.0669/0.0706 -> 0.0648/0.0693 (**-3.1 % / -1.8 %**) |
+
+Final head verification (macOS Apple clang 21 arm64): `tests/run_tests.py --require-mypy -j 2` 3248 passed, 0 failed; `tests/portable_native.py` 1294 of 1294 emitted programs compiled with `-std=c11 -pedantic-errors -Wall -Wextra -Werror -O2 -lm` and match `python3` (5 expected compile errors skipped); `tests/edge_check.py` 530665/530665; `tests/big_check.py` 28649/28649; `CANOPY_TEST_SPLIT=1` passed on `-k list` (136/136), `-k int` (282/282), `-k big` (200/200). GCC 14 and TinyCC in Docker (`tests/portable_cc.py`): not checked (macOS-first decision).
+
+**Platform choices that stay open** (also in `docs/GAPS.md`): `_setjmp` on macOS; the one unguarded `#pragma GCC diagnostic` (a compiler whose `-Wall` warns on a pragma it does not know, or GCC before 12, was not tried); non-`static` class descriptors;
+sized local arrays and the hoisted `tag_name(v)`, which exist because of TinyCC 0.9.27.
+
+## Garbage collector
+
+<!-- dowel:claim key=gc-mark-sweep-architecture kind=derived_fact supports=entity-39b9c6d9d76daaee,entity-ef79ffe6f6e8f3aa,entity-fa17f5e74ad1f551,entity-8e139d040aa4fccd,entity-93b5a4bc2fbb57b5 -->
+Canopy's runtime allocator (`runtime/rt_gc.inc`, wired via `runtime/rt.h`, `runtime/rt.c`, `runtime/rt_obj.inc`, `src/emitter.odin`, `src/checker.odin`) is a plain ISO C11 conservative mark-sweep garbage collector with zero external libraries (`-std=c11 -pedantic-errors -Wall -Wextra -Werror`, no compiler extensions or `#if` speed paths).
+
+**Heap layout and allocation fast path.** Allocations split into scannable (`rt_alloc`, 16-byte aligned, zeroed when fresh via `calloc` or on recycled free-list pop so stale pointers never linger) and pointer-free (`rt_alloc_atomic`, used for string buffers, big-int limbs, `RT_LIST_INT` int arrays, dict index tables, and bytes/bytearray buffers so marking skips non-pointer data and avoids false pointers from numeric/text payloads):
+
+* **Small objects (`<= 12288` bytes):** 33 segregated size classes (class 0 = 8 B atomic-only; classes 1..32 = 16 B through 12288 B, 16-byte aligned, including a 208 B class for 5-entry `rt_dict_entry` tables) stored in exact 64 KiB BiBOP pages (`sizeof(gc_page) == 65536` so OS `malloc` has zero rounding waste). Each `(atomic, class)` bin holds one active page with an intrusive free list and a bump pointer, requiring zero bitmap updates on the allocation fast path. At GC start, `gc_flush_bins` reconciles each active page's `alloc_bits` bitmap so free slots can never be falsely marked. Completely empty pages are `free()`d back to OS `malloc` during sweep.
+* **Large objects (`> 12288` bytes):** `malloc`/`calloc` blocks with a 32-byte 16-byte-aligned header (`gc_large`). Totals `<= 256 KiB` are rounded to exact powers of two so OS `malloc` immediately reuses freed medium blocks (preventing fragmentation on growing big ints). Dead large objects are `free()`d directly on sweep.
+* **Interior pointers:** Every candidate pointer is first filtered by `[gc_min_addr, gc_max_addr)`. Small pages are indexed in O(1) by an open-addressed page directory keyed by `addr >> 16`; because `sizeof(gc_page) == 65536`, any 64 KiB bucket intersects at most two pages, and slot index is computed from byte offset via a single multiply-shift. Large objects are sorted by payload address at GC start and binary-searched so interior pointers (string slices, `rt_str_index`, `bytes`/`memoryview` slices including negative strides) mark their containing block alive.
+* **Adaptive trigger:** Minimum collection threshold is 4 MiB (`GC_MIN_THRESHOLD`), scaling to `max(4 MiB, 3 * live_bytes)` after each cycle; single huge allocations bump the next threshold to avoid immediate back-to-back collections. Mark stack overflow falls back to fixpoint linear page scanning.
+
+**Root registration (including split-module builds).**
+
+* **Stack & registers:** `main` calls `rt_gc_set_stack_base(&argv)` right after `rt_init()`. On collection, `setjmp(regs)` spills callee-saved registers onto the stack and a call through a `volatile` function pointer (`gc_scan_stack_fn`) forces caller-saved spills and prevents `-O2` inlining while scanning the stack with `memcpy` (strict-aliasing-clean C11).
+* **Emitted globals across split modules (`src/emitter.odin`):** `em_gc_emit_roots` groups all non-scalar Python globals (`py_*`), function records (`*__fn`), default arrays (`*__dflt`), class descriptors (`cls_*_desc`), and class field/slot/cattr tables by `split_tag_owner` and emits one `static void canopy_m<T>_gc_roots(void)` per module, called from `main()` before `rt_init_args` and any `canopy_m*_init_*`. Each module's root function stays in that module's own `.c` file under `CANOPY_TEST_SPLIT=1`, preserving per-module object cache reuse.
+* **Runtime static roots:** `gc_mark_runtime_roots` scans `rt_argv`, `rt_cur_exc`, `rt_handled`, `name_tab`, `ntab_dscratch`, `cls_created`, `sg_hint_*`, `fattrs`, `g_tab`, `g_extra`, `native_mods`, `io_std_streams`, `tm_module_obj`, `atexit_cbs`, `rt_empty_tuple`, `by_lit_cache`, `by_cm_revs`/`by_cm_cur`, `pfs_fork_*`, `ose_names`, `sort_keys*`, `pl_samples`, `sg_*`, `rt_aug_*`, active `repr_stack`, pending finalizers, and every static `rt_class` registered by `class_ready` (plus its `fields`, `slots`, and `cattrs` tables).
+
+**Weak caches and `__del__` finalizers.**
+
+* **Weak `sbuf` and `str_ncp`:** `sbuf_tab` is allocated via `calloc` outside the GC heap and is not rooted; `rt_sbuf_sweep` drops unmarked entries before dead blocks are freed/reused. `rt_str_ncp_clear` clears `str_ncp`'s one-entry cache on every sweep to prevent ABA stale hits.
+* **`__del__` finalizers (`src/checker.odin`, `runtime/rt_obj.inc`, `runtime/rt_gc.inc`):** `"__del__"` is accepted in `CK_SPECIAL_METHODS`. `rt_class.ready` bit 1 (`RT_CLS_HAS_DEL`) flags classes that define or inherit `__del__` (checked with one bit-test in `rt_obj_new`, zero cost for classes without `__del__`). On collection, Phase 2 moves unreachable finalizable objects out of `gc_fin_list` into `gc_fin_queue` (so `__del__` can never run twice even if `self` is resurrected), rescues their transitive graphs for that cycle, and Phase 5 drains `gc_fin_queue` outside the collecting lock with a re-entrancy guard (`gc_in_finalizer`), saved/restored runtime exception/scratch state, and an `rt_try` wrapper per call. `rt_finish()` runs `rt_gc_shutdown()` before `out_flush()`, collecting unreachable finalizable objects and then running `__del__` once on remaining unfinalized instances (bounded to pre-shutdown entries).
+
+**Measured memory reclamation (Apple clang 21 arm64, `/usr/bin/time -l`, before GC vs after GC vs `python3`):**
+
+| Workload | Baseline RSS | GC RSS (footprint) | `python3` RSS | Baseline -> GC time |
+|---|---|---|---|---|
+| `fib_100k` (`a, b = b, a + b` × 100k) | 421.1 MB | 17.9 MB (17.3 MB) | 13.0 MB | 0.414 s -> 0.312 s |
+| `fact_20k` (`x *= i` for 1..20000) | 294.5 MB | 26.2 MB (25.5 MB) | 13.1 MB | 0.409 s -> 0.395 s |
+| `pow_mul_200k` (`x = 3**200000; x*x`) | 2.0 MB | 2.3 MB (1.7 MB) | 13.3 MB | 0.344 s -> 0.329 s |
+| `str_churn` 1× / 10× (interior slices) | 21.0 MB / — | 9.8 MB / 9.8 MB | 12.8 MB / 13.0 MB | 0.246 s -> 0.295 s / 0.282 s |
+| `sbuf_churn` 1× / 10× (`+=` + tail slice) | 20.8 MB / — | 6.2 MB / 10.5 MB | 12.8 MB / 12.8 MB | 0.227 s -> 0.269 s / 0.309 s |
+| `list_int` 1× / 10× (`RT_LIST_INT`) | 124.2 MB / — | 9.8 MB / 17.8 MB | 13.1 MB / 13.1 MB | 0.248 s -> 0.234 s / 0.347 s |
+| `container` 1× / 10× (dict/set/tuple) | 275.7 MB / — | 10.8 MB / 10.8 MB | 12.9 MB / 12.9 MB | 0.271 s -> 0.267 s / 0.480 s |
+| `cycle` 1× / 10× (2-node class cycles) | 6.4 MB / — | 6.0 MB / 14.0 MB | 13.1 MB / 13.1 MB | 0.217 s -> 0.282 s / 0.300 s |
+| `gen_clo` 1× / 10× (closures + gens) | 35.0 MB / — | 10.5 MB / 10.5 MB | 12.9 MB / 12.9 MB | 0.236 s -> 0.308 s / 0.384 s |
+
+**Measured speed (`bench/compare.py --runs 7 --rerun 31 --threshold 5`, baseline vs GC, Apple clang 21 arm64, 0 regressions > 5%):** `class_particles` -6.3% min / -6.8% med, `string_append` -13.0% min / -15.0% med, `lib_calls` -4.4%, `genexp_any_all` -3.7%, `list_int_ops` -2.9%, `value_untyped` -2.3%, `float_mandel` -2.0%, `string_index` -1.7%, `value_tree` -0.6%, `int_collatz` -0.1%, `micro_int_checks` +0.1%, `micro_recursion_guard` +0.1%, `recursion_fib` +0.9%, `micro_try_heavy` +1.0%, `genexp_reduce` +3.0%, `list_dict_sieve` +4.2%.
+
+Tests: `tests/run/gc_big_churn.py`, `tests/run/gc_str_sbuf_slices.py`, `tests/run/gc_containers_stress.py`, `tests/dynamic/gc_cycles_closures_gen.py`, `tests/dynamic/gc_del_finalizer.py`, and `tests/multi/gc_split_roots/`.
+
+## File I/O, `time`, and single-threaded `_thread`
+
+<!-- dowel:claim key=io-time-thread-native-cores kind=derived_fact supports=entity-cc5346bdd63cffbc,entity-8caf7b287e3a377b,entity-39b9c6d9d76daaee,entity-ef79ffe6f6e8f3aa -->
+Native C11 + POSIX cores added for modules that are C in CPython, unlocking CPython 3.15's own `Lib/io.py`, `Lib/reprlib.py`, and `Lib/heapq.py` unmodified alongside `open()`, `time`, `_thread`, `_collections`, `atexit`, and `gc`:
+
+* **File I/O (`runtime/rt_core_io.inc`, `Builtin.Open`, `sys.stdin`/`stdout`/`stderr`, `print(..., file=..., flush=...)`):** implements `_IOBase`, `_RawIOBase`, `_BufferedIOBase`, `_TextIOBase` (exposed in `NATIVE_BASES` so `Lib/io.py`'s ABC subclasses inherit from them directly), `FileIO`, `BufferedReader`, `BufferedWriter`, `BufferedRandom`, `BufferedRWPair`, `BytesIO`, `TextIOWrapper`, `StringIO`, `IncrementalNewlineDecoder`, `open()`, `open_code()`, `text_encoding()`, `DEFAULT_BUFFER_SIZE` (`131072`), `UnsupportedOperation` (deriving from `OSError` and `ValueError`), and `BlockingIOError`. `TextIOWrapper` reuses `runtime/rt_bytes.inc`'s `by_codec`/`rt_str_encode`/`by_decode` codecs and error handlers with incremental UTF-8/UTF-16/UTF-32 boundary buffering and universal newline translation. `FileIO` flushes `out_buf` before writing to fd 1 or 2 so `print()` and `sys.stdout.write()` stay ordered. `rt_finish()` runs `rt_atexit_run()`, `rt_io_flush_std()`, `rt_gc_shutdown()`, and `out_flush()` in order.
+* **GC finalization for open file handles:** `FileIO`, `Buffered*`, and `TextIOWrapper` define `__del__`, which `class_ready` marks with `RT_CLS_HAS_DEL`. Inner streams hold a non-traced XOR-masked `wrapper_tag` pointing to their outer wrapper (`Buffered*` / `TextIOWrapper`), cleared on `close()`/`detach()`, so if an outer wrapper and inner `FileIO` die in the same GC cycle, `FileIO.__del__` flushes outer wrappers before closing the OS fd (never closing `stdin`/`stdout`/`stderr` or double-closing). `io_std_streams` is scanned as a static GC root.
+* **`time` (`runtime/rt_core_time.inc`):** POSIX `clock_gettime`, `clock_getres`, `nanosleep`, `gmtime_r`, `localtime_r`, `mktime`, `strftime`, `asctime`, `ctime`, `tzset`, timezone attributes (`timezone`, `altzone`, `daylight`, `tzname`), pure-C11 `strptime`, and `struct_time` deriving from `rt_type_tuple` via `rt_pobj` (giving `isinstance(t, tuple)`, indexing, slicing, equality, and hashing natively).
+* **Single-threaded `_thread` (`runtime/rt_core_thread.inc`), `_collections` (`runtime/rt_core_collections.inc`), `atexit` (`runtime/rt_core_atexit.inc`), and `gc` (`runtime/rt_core_gc.inc`):** `_thread` supplies `allocate_lock`, `LockType`/`lock`, `RLock`, `_local` (in `NATIVE_BASES`), `get_ident`, `error` (`RuntimeError`), and `TIMEOUT_MAX`; `_collections` supplies `deque`, `defaultdict` (dict subclass with `__missing__`), `_count_elements`, and `_tuplegetter`; `atexit` runs LIFO callbacks on `rt_finish()`; `gc` hooks `gc.collect()` directly into `rt_gc_collect()`.
+* **Supporting compiler/runtime fixes:** `ck_sys_used_early` handles imported stdlib modules importing `sys` before the main file's `import sys`; builtin classes report `__module__ == "builtins"` (`runtime/rt_obj.inc`, unlocking `reprlib`); `rt_iter_reversed` checks `__reversed__` on `RT_T_OBJ`; `posix.unlink`/`remove` added; walrus `:=` inside functions of imported modules and Lib-to-Lib `lazy import` supported.
+
+Tests: `tests/dynamic/io_open_text_binary.py`, `tests/dynamic/io_streams_and_errors.py`, `tests/dynamic/native_time.py`, `tests/dynamic/native_thread_and_stdlib.py`.

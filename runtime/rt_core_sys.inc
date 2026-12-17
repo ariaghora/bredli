@@ -1,0 +1,171 @@
+/* Native core `sys` (C in CPython: Python/sysmodule.c). Included by rt.c after rt_core_itertools.inc.
+ * `sys.argv` is NOT here: the compiler only accepts len(sys.argv), sys.argv[k] and sys.argv[k:...] with a literal k >= 1 and emits them
+ * against rt_argv (src/checker.odin, ck_sys_attr). The attributes below are the ones the import closure of Lib/random.py reads (os, posixpath,
+ * ntpath, _collections_abc, types), each with the value of python3 3.15.3 on macOS (arm64) as printed by that interpreter when this file was
+ * written; tests/dynamic/native_sys_attrs.py compares them with the python3 that runs the tests, so a machine that differs fails there.
+ * Not here (compile error with the name in the message): version, version_info, path, executable, flags, stdin/stdout/stderr, exit, ...
+ * (docs/GAPS.md). */
+
+static rt_class sys_frame_class = { .name = "frame", .size = sizeof(rt_obj) };
+static rt_class sys_locals_class = { .name = "FrameLocalsProxy", .size = sizeof(rt_obj) };
+
+static rt_val sys_getfilesystemencoding(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "getfilesystemencoding() takes no arguments (%lld given)", (long long)n);
+    return sys_cstr("utf-8");
+}
+
+static rt_val sys_getfilesystemencodeerrors(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "getfilesystemencodeerrors() takes no arguments (%lld given)", (long long)n);
+    return sys_cstr("surrogateescape");
+}
+
+static rt_val sys_audit(rt_val *a, int64_t n)
+{
+    if (n < 1) rt_fail_fmt("TypeError", "audit() missing 1 required positional argument: 'event'");
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "audit() argument 'event' must be str, not %s", tag_name(a[0]));
+    return rt_val_none();
+}
+
+static rt_val sys_get_cpu_count_config(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "_get_cpu_count_config() takes no arguments (%lld given)", (long long)n);
+    return rt_val_int(-1);
+}
+
+static rt_val sys_getframe(rt_val *a, int64_t n)
+{
+    if (n > 1) rt_fail_fmt("TypeError", "_getframe expected at most 1 argument, got %lld", (long long)n);
+    if (n == 1 && !(a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL)) {
+        rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
+    }
+    rt_class_init(&sys_frame_class);
+    rt_class_init(&sys_locals_class);
+    rt_obj *f = rt_obj_new(&sys_frame_class, sizeof(rt_obj));
+    nm_set(f, "f_locals", rt_val_obj(rt_obj_new(&sys_locals_class, sizeof(rt_obj))));
+    rt_dict *fg = rt_dict_new();
+    rt_dict_set(fg, sys_cstr("__name__"), sys_cstr("__main__"));
+    nm_set(f, "f_globals", rt_val_dict(fg));
+    return rt_val_obj(f);
+}
+
+static rt_val sys_getframemodulename(rt_val *a, int64_t n)
+{
+    if (n > 1) rt_fail_fmt("TypeError", "_getframemodulename expected at most 1 argument, got %lld", (long long)n);
+    if (n == 1 && !(a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL))
+        rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
+    return sys_cstr("__main__");
+}
+
+static rt_val sys_intern(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "sys.intern() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "intern() argument must be str, not %s", tag_name(a[0]));
+    return a[0];
+}
+
+static rt_val sys_getsizeof(rt_val *a, int64_t n)
+{
+    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "getsizeof() takes 1 or 2 arguments (%lld given)", (long long)n);
+    (void)a;
+    return rt_val_int(64);
+}
+
+static rt_val sys_get_int_max_str_digits(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "get_int_max_str_digits() takes no arguments (%lld given)", (long long)n);
+    return rt_val_int(4300);
+}
+
+SYS_FUNC(sysf_getfilesystemencoding, sys_getfilesystemencoding, "getfilesystemencoding");
+SYS_FUNC(sysf_getfilesystemencodeerrors, sys_getfilesystemencodeerrors, "getfilesystemencodeerrors");
+SYS_FUNC(sysf_audit, sys_audit, "audit");
+SYS_FUNC(sysf_cpu_count, sys_get_cpu_count_config, "_get_cpu_count_config");
+SYS_FUNC(sysf_getframe, sys_getframe, "_getframe");
+SYS_FUNC(sysf_getframemodulename, sys_getframemodulename, "_getframemodulename");
+SYS_FUNC(sysf_intern, sys_intern, "intern");
+SYS_FUNC(sysf_getsizeof, sys_getsizeof, "getsizeof");
+SYS_FUNC(sysf_int_max_digits, sys_get_int_max_str_digits, "get_int_max_str_digits");
+static rt_val sys_excepthook(rt_val *a, int64_t n)
+{
+    if (n != 3) rt_fail_fmt("TypeError", "excepthook() takes exactly 3 arguments (%lld given)", (long long)n);
+    rt_str s = rt_val_to_str(a[1]);
+    const char *tn = a[0].tag == RT_T_CLASS ? a[0].v.c->name : tag_name(a[1]);
+    if (s.len > 0) fprintf(stderr, "%s: %.*s\n", tn, (int)s.len, s.p);
+    else fprintf(stderr, "%s\n", tn);
+    return rt_val_none();
+}
+static rt_val sys_exc_info(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "exc_info() takes no arguments (%lld given)", (long long)n);
+    if (rt_handled.tag == RT_T_OBJ) {
+        rt_val items[3] = { rt_val_class(rt_handled.v.o->cls), rt_handled, rt_val_none() };
+        return rt_val_tuple(rt_tuple_from(3, items));
+    }
+    rt_val items[3] = { rt_val_none(), rt_val_none(), rt_val_none() };
+    return rt_val_tuple(rt_tuple_from(3, items));
+}
+static rt_val sys_exception(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "exception() takes no arguments (%lld given)", (long long)n);
+    return rt_handled.tag == RT_T_OBJ ? rt_handled : rt_val_none();
+}
+SYS_FUNC(sysf_excepthook, sys_excepthook, "excepthook");
+SYS_FUNC(sysf_exc_info, sys_exc_info, "exc_info");
+SYS_FUNC(sysf_exception, sys_exception, "exception");
+
+static void nm_build_sys(rt_obj *m)
+{
+    static const char *const builtin_names[] = {
+        "_abc", "_ast", "_asyncio", "_codecs", "_collections", "_contextvars", "_datetime", "_functools", "_imp", "_io", "_locale", "_opcode",
+        "_operator", "_signal", "_sre", "_stat", "_string", "_suggestions", "_symtable", "_sysconfig", "_thread", "_tokenize", "_tracemalloc",
+        "_types", "_typing", "_warnings", "_weakref", "atexit", "builtins", "errno", "faulthandler", "gc", "itertools", "marshal", "posix", "pwd",
+        "sys", "time",
+    };
+    int64_t nb = (int64_t)(sizeof builtin_names / sizeof builtin_names[0]);
+    rt_tuple *names = rt_tuple_new(nb);
+    for (int64_t i = 0; i < nb; i++) names->items[i] = sys_cstr(builtin_names[i]);
+    nm_set(m, "builtin_module_names", rt_val_tuple(names));
+    nm_set(m, "platform", sys_cstr("darwin"));
+    nm_set(m, "byteorder", sys_cstr("little"));
+    nm_set(m, "maxsize", rt_val_int(INT64_MAX));
+    nm_set(m, "maxunicode", rt_val_int(1114111));
+    nm_set(m, "hexversion", rt_val_int(0x30f03f0));
+    nm_set(m, "getfilesystemencoding", sys_func_val(&sysf_getfilesystemencoding));
+    nm_set(m, "getfilesystemencodeerrors", sys_func_val(&sysf_getfilesystemencodeerrors));
+    nm_set(m, "audit", sys_func_val(&sysf_audit));
+    nm_set(m, "_get_cpu_count_config", sys_func_val(&sysf_cpu_count));
+    nm_set(m, "_getframe", sys_func_val(&sysf_getframe));
+    nm_set(m, "_getframemodulename", sys_func_val(&sysf_getframemodulename));
+    nm_set(m, "intern", sys_func_val(&sysf_intern));
+    nm_set(m, "getsizeof", sys_func_val(&sysf_getsizeof));
+    nm_set(m, "get_int_max_str_digits", sys_func_val(&sysf_int_max_digits));
+    nm_set(m, "excepthook", sys_func_val(&sysf_excepthook));
+    nm_set(m, "exc_info", sys_func_val(&sysf_exc_info));
+    nm_set(m, "exception", sys_func_val(&sysf_exception));
+    rt_val vi[5] = { rt_val_int(3), rt_val_int(15), rt_val_int(3), sys_cstr("final"), rt_val_int(0) };
+    nm_set(m, "version_info", rt_val_tuple(rt_tuple_from(5, vi)));
+    nm_set(m, "warnoptions", rt_val_list(rt_list_new()));
+    rt_class_init(&itl_ns_class);
+    rt_obj *impl = rt_obj_new(&itl_ns_class, sizeof(rt_obj));
+    nm_set(impl, "name", sys_cstr("cpython"));
+    nm_set(impl, "cache_tag", sys_cstr("cpython-315"));
+    nm_set(impl, "hexversion", rt_val_int(0x30f03f0));
+    nm_set(impl, "_multiarch", sys_cstr("darwin"));
+    nm_set(m, "implementation", rt_val_obj(impl));
+    nm_set(m, "modules", rt_val_dict(rt_sys_modules()));
+    if (rt_io_std_stream_hook) {
+        nm_set(m, "stdin", rt_io_std_stream_hook(0));
+        nm_set(m, "stdout", rt_io_std_stream_hook(1));
+        nm_set(m, "stderr", rt_io_std_stream_hook(2));
+    }
+}
+
+void rt_reg_mod_sys(void) { rt_native_register("sys", nm_build_sys); }

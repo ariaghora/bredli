@@ -1,0 +1,579 @@
+/* Native core `itertools` (C in CPython: Modules/itertoolsmodule.c). Included by rt.c after rt_core_random.inc.
+ * Every iterator is a class value of the native-class kind: an instance of rt_it_obj with the slots __init__, __iter__ (returns self) and __next__
+ * (raises StopIteration when done), so `for`, list(), sum() and the other consumers drive them through rt_obj_iter.
+ * Here: count, repeat, accumulate, chain (+ chain.from_iterable), compress, filterfalse, islice, starmap, takewhile, dropwhile, cycle.
+ * Not written yet (docs/GAPS.md): groupby, tee, zip_longest, product, permutations, combinations, combinations_with_replacement, pairwise, batched. */
+
+typedef struct rt_it_obj {
+    rt_obj base;
+    rt_iter it, it2;            /* the source iterators */
+    rt_val a, b, c;             /* per class: see each _init */
+    int64_t n, m, k, cnt;
+    rt_val *buf;                /* cycle: the saved items */
+    rt_iter *its;               /* map: the iterators of the iterables */
+    int ready, flag, flag2;
+} rt_it_obj;
+
+static rt_class itc_count, itc_repeat, itc_accumulate, itc_chain, itc_compress, itc_filterfalse, itc_islice, itc_starmap, itc_takewhile,
+    itc_dropwhile, itc_cycle;
+
+static rt_it_obj *itl_self(rt_val *a, int64_t n, rt_class *cls, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, cls)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a '%s' object", meth, cls->name);
+    }
+    return (rt_it_obj *)a[0].v.o;
+}
+
+static rt_val itl_iter(rt_val *a, int64_t n)
+{
+    if (n != 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "__iter__() takes no arguments");
+    return a[0];
+}
+
+static _Noreturn void itl_stop(void) { rt_fail("StopIteration", ""); }
+
+static bool itl_is_int(rt_val v) { return v.tag == RT_T_INT || v.tag == RT_T_BOOL; }
+static bool itl_is_number(rt_val v) { return v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_FLOAT || v.tag == RT_T_BIG; }
+
+static rt_val itl_repr(const char *name, rt_val x, const rt_val *y)
+{
+    rt_str rx = rt_val_repr(x);
+    rt_str ry = { 0 };
+    if (y) ry = rt_val_repr(*y);
+    size_t mark = g_sb.len;
+    sb_puts(name);
+    sb_putc('(');
+    sb_put(rx.p, (size_t)rx.len);
+    if (y) {
+        sb_puts(", ");
+        sb_put(ry.p, (size_t)ry.len);
+    }
+    sb_putc(')');
+    return rt_val_str(sb_take(mark));
+}
+
+/* ---------- count(start=0, step=1) ---------- */
+
+static rt_val count_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_count, "__init__");
+    if (!itl_is_number(a[1]) || !itl_is_number(a[2])) rt_fail("TypeError", "a number is required");
+    s->a = a[1];
+    s->b = a[2];
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val count_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_count, "__next__");
+    if (!s->ready) itl_stop();
+    rt_val r = s->a;
+    s->a = rt_val_add(s->a, s->b);
+    return r;
+}
+
+static rt_val count_repr(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_count, "__repr__");
+    bool unit = s->b.tag == RT_T_INT && s->b.v.i == 1;
+    return itl_repr("count", s->a, unit ? NULL : &s->b);
+}
+
+/* ---------- repeat(object, times=<absent>) ---------- */
+
+static rt_val repeat_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_repeat, "__init__");
+    s->a = a[1];
+    s->flag = 0;
+    if (a[2].tag != RT_T_DUMMY) {
+        if (!itl_is_int(a[2])) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[2]));
+        s->flag = 1;
+        s->n = a[2].v.i > 0 ? a[2].v.i : 0;
+    }
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val repeat_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_repeat, "__next__");
+    if (!s->ready) itl_stop();
+    if (s->flag) {
+        if (s->n <= 0) itl_stop();
+        s->n--;
+    }
+    return s->a;
+}
+
+static rt_val repeat_repr(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_repeat, "__repr__");
+    rt_val times = rt_val_int(s->n);
+    return itl_repr("repeat", s->a, s->flag ? &times : NULL);
+}
+
+/* ---------- accumulate(iterable, func=None, *, initial=None) ---------- */
+/* a = func (None: addition), b = the running total, c = initial; flag: a total exists, flag2: initial is still to be returned */
+
+static rt_val accumulate_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_accumulate, "__init__");
+    s->it = rt_val_iter(a[1]);
+    s->a = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
+    s->c = a[3];
+    s->flag = 0;
+    s->flag2 = a[3].tag != RT_T_DUMMY && a[3].tag != RT_T_NONE;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val accumulate_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_accumulate, "__next__");
+    if (!s->ready) itl_stop();
+    if (s->flag2) {
+        s->flag2 = 0;
+        s->b = s->c;
+        s->flag = 1;
+        return s->b;
+    }
+    rt_val v;
+    if (!rt_iter_next(&s->it, &v)) {
+        s->ready = 0;
+        itl_stop();
+    }
+    if (!s->flag) {
+        s->b = v;
+        s->flag = 1;
+        return v;
+    }
+    if (s->a.tag == RT_T_NONE) {
+        s->b = rt_val_add(s->b, v);
+    } else {
+        rt_val args[2] = { s->b, v };
+        s->b = rt_val_call(s->a, args, 2);
+    }
+    return s->b;
+}
+
+/* ---------- chain(*iterables), chain.from_iterable(iterable) ---------- */
+/* it = the iterator over the iterables, it2 = the active one (flag: there is one) */
+
+static rt_val chain_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_chain, "__init__");
+    rt_tuple *t = rt_tuple_new(n - 1);
+    for (int64_t i = 1; i < n; i++) t->items[i - 1] = a[i];
+    s->it = rt_tuple_iter(t);
+    s->flag = 0;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val chain_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_chain, "__next__");
+    if (!s->ready) itl_stop();
+    for (;;) {
+        if (!s->flag) {
+            rt_val src;
+            if (!rt_iter_next(&s->it, &src)) {
+                s->ready = 0;
+                itl_stop();
+            }
+            s->it2 = rt_val_iter(src);
+            s->flag = 1;
+        }
+        rt_val v;
+        if (rt_iter_next(&s->it2, &v)) return v;
+        s->flag = 0;
+    }
+}
+
+static rt_val chain_from_iterable(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "chain.from_iterable() takes exactly one argument (%lld given)", (long long)n);
+    rt_class_init(&itc_chain);
+    rt_it_obj *s = (rt_it_obj *)rt_obj_new(&itc_chain, sizeof(rt_it_obj));
+    s->it = rt_val_iter(a[0]);
+    s->ready = 1;
+    return rt_val_obj(&s->base);
+}
+
+/* ---------- compress(data, selectors) ---------- */
+
+static rt_val compress_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_compress, "__init__");
+    if (n == 1) rt_fail("TypeError", "compress() missing required argument 'data' (pos 1)");
+    if (n == 2) rt_fail("TypeError", "compress() missing required argument 'selectors' (pos 2)");
+    if (n > 3) rt_fail_fmt("TypeError", "compress() takes at most 2 arguments (%lld given)", (long long)(n - 1));
+    s->it = rt_val_iter(a[1]);
+    s->it2 = rt_val_iter(a[2]);
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val compress_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_compress, "__next__");
+    if (!s->ready) itl_stop();
+    for (;;) {
+        rt_val d, sel;
+        if (!rt_iter_next(&s->it, &d) || !rt_iter_next(&s->it2, &sel)) {
+            s->ready = 0;
+            itl_stop();
+        }
+        if (rt_val_truthy(sel)) return d;
+    }
+}
+
+/* ---------- filterfalse(predicate, iterable) ---------- */
+
+static rt_val filterfalse_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_filterfalse, "__init__");
+    if (n != 3) rt_fail_fmt("TypeError", "filterfalse expected 2 arguments, got %lld", (long long)(n - 1));
+    s->a = a[1];
+    s->it = rt_val_iter(a[2]);
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val filterfalse_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_filterfalse, "__next__");
+    if (!s->ready) itl_stop();
+    for (;;) {
+        rt_val v;
+        if (!rt_iter_next(&s->it, &v)) {
+            s->ready = 0;
+            itl_stop();
+        }
+        bool ok;
+        if (s->a.tag == RT_T_NONE) {
+            ok = rt_val_truthy(v);
+        } else {
+            rt_val args[1] = { v };
+            ok = rt_val_truthy(rt_val_call(s->a, args, 1));
+        }
+        if (!ok) return v;
+    }
+}
+
+/* ---------- takewhile / dropwhile (predicate, iterable) ---------- */
+
+static rt_val whilepair_init(rt_val *a, int64_t n, rt_class *cls, const char *name)
+{
+    rt_it_obj *s = itl_self(a, n, cls, "__init__");
+    if (n != 3) rt_fail_fmt("TypeError", "%s expected 2 arguments, got %lld", name, (long long)(n - 1));
+    s->a = a[1];
+    s->it = rt_val_iter(a[2]);
+    s->flag = 0;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val takewhile_init(rt_val *a, int64_t n) { return whilepair_init(a, n, &itc_takewhile, "takewhile"); }
+static rt_val dropwhile_init(rt_val *a, int64_t n) { return whilepair_init(a, n, &itc_dropwhile, "dropwhile"); }
+
+static rt_val takewhile_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_takewhile, "__next__");
+    if (!s->ready || s->flag) itl_stop();
+    rt_val v;
+    if (!rt_iter_next(&s->it, &v)) {
+        s->flag = 1;
+        itl_stop();
+    }
+    rt_val args[1] = { v };
+    if (!rt_val_truthy(rt_val_call(s->a, args, 1))) {
+        s->flag = 1;
+        itl_stop();
+    }
+    return v;
+}
+
+static rt_val dropwhile_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_dropwhile, "__next__");
+    if (!s->ready) itl_stop();
+    for (;;) {
+        rt_val v;
+        if (!rt_iter_next(&s->it, &v)) {
+            s->ready = 0;
+            itl_stop();
+        }
+        if (s->flag) return v;
+        rt_val args[1] = { v };
+        if (!rt_val_truthy(rt_val_call(s->a, args, 1))) {
+            s->flag = 1;
+            return v;
+        }
+    }
+}
+
+/* ---------- starmap(function, iterable) ---------- */
+
+static rt_val starmap_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_starmap, "__init__");
+    if (n != 3) rt_fail_fmt("TypeError", "starmap expected 2 arguments, got %lld", (long long)(n - 1));
+    s->a = a[1];
+    s->it = rt_val_iter(a[2]);
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val starmap_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_starmap, "__next__");
+    if (!s->ready) itl_stop();
+    rt_val v;
+    if (!rt_iter_next(&s->it, &v)) {
+        s->ready = 0;
+        itl_stop();
+    }
+    rt_list *args = rt_list_new();
+    (void)rt_val_iter(v);                                   /* TypeError: 'int' object is not iterable */
+    rt_star_extend(args, v);
+    return rt_call_ex(s->a, args, NULL);
+}
+
+/* ---------- islice(iterable, stop) / islice(iterable, start, stop[, step]) ---------- */
+/* n = the index of the next item to return, m = stop (-1: none), k = step, cnt = items taken from the source */
+
+static int64_t itl_islice_arg(rt_val v, const char *msg)
+{
+    if (v.tag == RT_T_NONE) return -1;
+    if (itl_is_int(v) && v.v.i >= 0) return v.v.i;
+    rt_fail("ValueError", msg);
+}
+
+static rt_val islice_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_islice, "__init__");
+    if (n < 3) rt_fail_fmt("TypeError", "islice expected at least 2 arguments, got %lld", (long long)(n - 1));
+    if (n > 5) rt_fail_fmt("TypeError", "islice expected at most 4 arguments, got %lld", (long long)(n - 1));
+    static const char stop_msg[] = "Stop argument for islice() must be None or an integer: 0 <= x <= sys.maxsize.";
+    static const char idx_msg[] = "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.";
+    int64_t start = 0, stop = -1, step = 1;
+    if (n == 3) {
+        stop = itl_islice_arg(a[2], stop_msg);
+    } else {
+        if (a[2].tag != RT_T_NONE) start = itl_islice_arg(a[2], idx_msg);
+        stop = itl_islice_arg(a[3], idx_msg);
+        if (n == 5 && a[4].tag != RT_T_NONE) {
+            if (!itl_is_int(a[4]) || a[4].v.i < 1) rt_fail("ValueError", "Step for islice() must be a positive integer or None.");
+            step = a[4].v.i;
+        }
+    }
+    s->it = rt_val_iter(a[1]);
+    s->n = start;
+    s->m = stop;
+    s->k = step;
+    s->cnt = 0;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val islice_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_islice, "__next__");
+    rt_val v;
+    if (!s->ready) itl_stop();
+    while (s->cnt < s->n) {
+        if (!rt_iter_next(&s->it, &v)) goto done;
+        s->cnt++;
+    }
+    if (s->m != -1 && s->cnt >= s->m) goto done;
+    if (!rt_iter_next(&s->it, &v)) goto done;
+    s->cnt++;
+    {
+        uint64_t old = (uint64_t)s->n;
+        uint64_t nx = old + (uint64_t)s->k;
+        s->n = (int64_t)nx;
+        if (nx < old || (s->m != -1 && s->n > s->m)) s->n = s->m;
+    }
+    return v;
+done:
+    s->ready = 0;
+    itl_stop();
+}
+
+/* ---------- cycle(iterable) ---------- */
+/* flag: still reading the source (first pass), buf[0..n-1]: the items seen, m: capacity, k: the replay position */
+
+static rt_val cycle_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_cycle, "__init__");
+    if (n != 2) rt_fail_fmt("TypeError", "cycle expected 1 argument, got %lld", (long long)(n - 1));
+    s->it = rt_val_iter(a[1]);
+    s->flag = 1;
+    s->n = 0;
+    s->m = 0;
+    s->k = 0;
+    s->buf = NULL;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val cycle_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &itc_cycle, "__next__");
+    if (!s->ready) itl_stop();
+    if (s->flag) {
+        rt_val v;
+        if (rt_iter_next(&s->it, &v)) {
+            if (s->n == s->m) {
+                int64_t cap = s->m ? s->m * 2 : 8;
+                rt_val *nb = rt_alloc((size_t)cap * sizeof *nb);
+                if (s->n) memcpy(nb, s->buf, (size_t)s->n * sizeof *nb);
+                s->buf = nb;
+                s->m = cap;
+            }
+            s->buf[s->n++] = v;
+            return v;
+        }
+        s->flag = 0;
+        s->k = 0;
+    }
+    if (s->n == 0) {
+        s->ready = 0;
+        itl_stop();
+    }
+    rt_val r = s->buf[s->k];
+    s->k = s->k + 1 == s->n ? 0 : s->k + 1;
+    return r;
+}
+
+/* ---------- map(function, iterable, ...) (a built-in type in CPython: Python/bltinmodule.c) ---------- */
+
+static rt_val map_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &rt_type_map, "__init__");
+    if (n < 3) rt_fail("TypeError", "map() must have at least two arguments.");
+    s->a = a[1];
+    s->n = n - 2;
+    s->its = rt_alloc((size_t)(n - 2) * sizeof *s->its);
+    for (int64_t i = 0; i < n - 2; i++) s->its[i] = rt_val_iter(a[2 + i]);
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val map_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &rt_type_map, "__next__");
+    if (!s->ready) itl_stop();
+    rt_val *args = rt_alloc((size_t)s->n * sizeof *args);
+    for (int64_t i = 0; i < s->n; i++) {
+        if (!rt_iter_next(&s->its[i], &args[i])) {
+            s->ready = 0;
+            itl_stop();
+        }
+    }
+    return rt_val_call(s->a, args, s->n);
+}
+
+/* ---------- the class descriptors ---------- */
+
+#define ITL_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
+#define ITL_FUNC_KW(var, cfn, qual, np, nd, dflt, pn) \
+    static rt_func var = { .fn = cfn, .name = qual, .nparams = np, .ndefaults = nd, .defaults = dflt, .pnames = pn }
+#define ITL_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+
+static rt_val itl_count_defaults[2] = { { RT_T_INT, { .i = 0 } }, { RT_T_INT, { .i = 1 } } };
+static const char *const itl_count_names[] = { "self", "start", "step" };
+ITL_FUNC_KW(itf_count_init, count_init, "count.__init__", 3, 2, itl_count_defaults, itl_count_names);
+ITL_FUNC(itf_count_next, count_next, "count.__next__");
+ITL_FUNC(itf_count_repr, count_repr, "count.__repr__");
+
+static rt_val itl_repeat_defaults[1] = { { RT_T_DUMMY, { .i = 0 } } };
+static const char *const itl_repeat_names[] = { "self", "object", "times" };
+ITL_FUNC_KW(itf_repeat_init, repeat_init, "repeat.__init__", 3, 1, itl_repeat_defaults, itl_repeat_names);
+ITL_FUNC(itf_repeat_next, repeat_next, "repeat.__next__");
+ITL_FUNC(itf_repeat_repr, repeat_repr, "repeat.__repr__");
+
+static rt_val itl_acc_defaults[1] = { { RT_T_NONE, { .i = 0 } } };
+static const char *const itl_acc_names[] = { "self", "iterable", "func", "initial" };
+static const uint8_t itl_acc_kwdef[1] = { 1 };
+static const rt_sig itl_acc_sig = { .nposonly = 0, .nkwonly = 1, .varargs = 0, .varkw = 0, .kwhasdef = itl_acc_kwdef };
+static rt_func itf_acc_init = { .fn = accumulate_init, .name = "accumulate.__init__", .nparams = 3, .ndefaults = 1, .defaults = itl_acc_defaults,
+                                .pnames = itl_acc_names, .sig = &itl_acc_sig };
+ITL_FUNC(itf_acc_next, accumulate_next, "accumulate.__next__");
+
+ITL_FUNC(itf_chain_init, chain_init, "chain.__init__");
+ITL_FUNC(itf_chain_next, chain_next, "chain.__next__");
+ITL_FUNC(itf_chain_from, chain_from_iterable, "chain.from_iterable");
+ITL_FUNC(itf_compress_init, compress_init, "compress.__init__");
+ITL_FUNC(itf_compress_next, compress_next, "compress.__next__");
+ITL_FUNC(itf_filterfalse_init, filterfalse_init, "filterfalse.__init__");
+ITL_FUNC(itf_filterfalse_next, filterfalse_next, "filterfalse.__next__");
+ITL_FUNC(itf_takewhile_init, takewhile_init, "takewhile.__init__");
+ITL_FUNC(itf_takewhile_next, takewhile_next, "takewhile.__next__");
+ITL_FUNC(itf_dropwhile_init, dropwhile_init, "dropwhile.__init__");
+ITL_FUNC(itf_dropwhile_next, dropwhile_next, "dropwhile.__next__");
+ITL_FUNC(itf_starmap_init, starmap_init, "starmap.__init__");
+ITL_FUNC(itf_starmap_next, starmap_next, "starmap.__next__");
+ITL_FUNC(itf_islice_init, islice_init, "islice.__init__");
+ITL_FUNC(itf_islice_next, islice_next, "islice.__next__");
+ITL_FUNC(itf_cycle_init, cycle_init, "cycle.__init__");
+ITL_FUNC(itf_cycle_next, cycle_next, "cycle.__next__");
+ITL_FUNC(itf_iter, itl_iter, "__iter__");
+
+static rt_slot itl_count_slots[] = { ITL_SLOT("__init__", itf_count_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_count_next),
+                                     ITL_SLOT("__repr__", itf_count_repr) };
+static rt_slot itl_repeat_slots[] = { ITL_SLOT("__init__", itf_repeat_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_repeat_next),
+                                      ITL_SLOT("__repr__", itf_repeat_repr) };
+static rt_slot itl_acc_slots[] = { ITL_SLOT("__init__", itf_acc_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_acc_next) };
+static rt_slot itl_chain_slots[] = { ITL_SLOT("__init__", itf_chain_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_chain_next) };
+static rt_cattr itl_chain_cattrs[] = { { .name = "from_iterable", .value = { RT_T_FUNC, { .fn = &itf_chain_from } }, .present = 1 } };
+static rt_slot itl_compress_slots[] = { ITL_SLOT("__init__", itf_compress_init), ITL_SLOT("__iter__", itf_iter),
+                                        ITL_SLOT("__next__", itf_compress_next) };
+static rt_slot itl_filterfalse_slots[] = { ITL_SLOT("__init__", itf_filterfalse_init), ITL_SLOT("__iter__", itf_iter),
+                                           ITL_SLOT("__next__", itf_filterfalse_next) };
+static rt_slot itl_takewhile_slots[] = { ITL_SLOT("__init__", itf_takewhile_init), ITL_SLOT("__iter__", itf_iter),
+                                         ITL_SLOT("__next__", itf_takewhile_next) };
+static rt_slot itl_dropwhile_slots[] = { ITL_SLOT("__init__", itf_dropwhile_init), ITL_SLOT("__iter__", itf_iter),
+                                         ITL_SLOT("__next__", itf_dropwhile_next) };
+static rt_slot itl_starmap_slots[] = { ITL_SLOT("__init__", itf_starmap_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_starmap_next) };
+static rt_slot itl_islice_slots[] = { ITL_SLOT("__init__", itf_islice_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_islice_next) };
+static rt_slot itl_cycle_slots[] = { ITL_SLOT("__init__", itf_cycle_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_cycle_next) };
+
+ITL_FUNC(itf_map_init, map_init, "map.__init__");
+ITL_FUNC(itf_map_next, map_next, "map.__next__");
+static rt_slot itl_map_slots[] = { ITL_SLOT("__init__", itf_map_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_map_next) };
+rt_class rt_type_map = { .name = "map", .slots = itl_map_slots, .nslots = 3, .size = sizeof(rt_it_obj), .ready = RT_CLS_BUILTIN };
+
+static rt_class itc_count = { .name = "count", .slots = itl_count_slots, .nslots = 4, .size = sizeof(rt_it_obj) };
+static rt_class itc_repeat = { .name = "repeat", .slots = itl_repeat_slots, .nslots = 4, .size = sizeof(rt_it_obj) };
+static rt_class itc_accumulate = { .name = "accumulate", .slots = itl_acc_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_chain = { .name = "chain", .slots = itl_chain_slots, .nslots = 3, .cattrs = itl_chain_cattrs, .ncattrs = 1,
+                              .size = sizeof(rt_it_obj) };
+static rt_class itc_compress = { .name = "compress", .slots = itl_compress_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_filterfalse = { .name = "filterfalse", .slots = itl_filterfalse_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_takewhile = { .name = "takewhile", .slots = itl_takewhile_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_dropwhile = { .name = "dropwhile", .slots = itl_dropwhile_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_starmap = { .name = "starmap", .slots = itl_starmap_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_islice = { .name = "islice", .slots = itl_islice_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+static rt_class itc_cycle = { .name = "cycle", .slots = itl_cycle_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
+
+static void nm_build_itertools(rt_obj *m)
+{
+    nm_set(m, "count", rt_val_class(&itc_count));
+    nm_set(m, "repeat", rt_val_class(&itc_repeat));
+    nm_set(m, "accumulate", rt_val_class(&itc_accumulate));
+    nm_set(m, "chain", rt_val_class(&itc_chain));
+    nm_set(m, "compress", rt_val_class(&itc_compress));
+    nm_set(m, "filterfalse", rt_val_class(&itc_filterfalse));
+    nm_set(m, "takewhile", rt_val_class(&itc_takewhile));
+    nm_set(m, "dropwhile", rt_val_class(&itc_dropwhile));
+    nm_set(m, "starmap", rt_val_class(&itc_starmap));
+    nm_set(m, "islice", rt_val_class(&itc_islice));
+    nm_set(m, "cycle", rt_val_class(&itc_cycle));
+}
+
+void rt_reg_mod_itertools(void) { rt_native_register("itertools", nm_build_itertools); }

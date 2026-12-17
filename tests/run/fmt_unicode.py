@@ -1,0 +1,13 @@
+# printf-style formatting of non-ASCII text: widths and precisions count code points, not bytes
+print("[%5s] [%-5s] [%.2s]" % ("hé", "hé", "héllo"))
+print("[%3c] [%c] [%-3c|]" % (0x1F600, 0x4e2d, "é"))
+print("[%5.1s]" % "éé")
+print("héllo %s \U0001f600 %d 中文" % ("wörld", 7))
+print("%r %r" % ("hé", "\U0001f600"))
+print("%a %a" % ("hé", "\U0001f600中"))
+print("%a" % ["é", 1, None])
+print("%s" % ["é", 1, None])
+print("%c" % 0x1F600, "%c" % 0x7f, "%c" % 0)
+print("%r" % "a'b\"c", "%r" % 'a"b', "%r" % "a\nb\t\\")
+print("%s|%s" % ("é" * 3, "中" * 2))
+print("[%10.4s]" % "\U0001f600\U0001f600\U0001f600\U0001f600\U0001f600")

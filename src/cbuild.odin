@@ -1,0 +1,513 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:strconv"
+import "core:time"
+import "core:unicode/utf8"
+
+// The C step of a build when the program is split into one C file per Python module (src/split.odin):
+//   * the runtime object and the object of every module come from the cache (src/cache.odin) when it holds an entry
+//     for exactly that C text, else they are compiled, all missing ones in parallel (one C compiler process per core);
+//   * the C compiler's output of each job goes to a log file and is written to stderr afterwards, so the jobs never
+//     interleave on the terminal and a failed attempt shows nothing;
+//   * every module is counted, "compiled" or "reused from the cache", in the progress output.
+// A failure of any job makes the caller compile the program as one file, as it did before this step existed.
+// $CANOPY_SPLIT_STRICT (set to anything) turns that fallback into the error, for the tests of the splitter.
+
+Cc_Job :: struct {
+	module:  int, // index into the units, or -1 for the runtime
+	label:   string,
+	args:    []string, // the arguments after the C compiler's name
+	object:  string, // the file the job writes
+	key:     string, // cache key of the object, "" when it is not stored
+	log:     string, // the file that gets stdout and stderr of the job
+	process: os.Process,
+	ok:      bool,
+}
+
+split_strict :: proc() -> bool {
+	_, set := os.lookup_env("CANOPY_SPLIT_STRICT", context.allocator)
+	return set
+}
+
+// The module as the person knows it: its Python file (a Lib file as Lib/<name>.py).
+split_label :: proc(owner: int) -> string {
+	if owner >= 0 && owner < len(ld_modules) && ld_modules[owner].path != "" {
+		return progress_short(ld_modules[owner].path)
+	}
+	return fmt.aprintf("module %d", owner)
+}
+
+// What the bar of the C step shows (Live mode): modules finished, how many of them came from the cache, the module
+// being worked on, and the time since the C step began.
+Bar_State :: struct {
+	total, done, reused: int,
+	runtime, rt_done:    int, // the runtime object: 1 when it has to be compiled (one more unit of the bar), and 1 once it is done
+	label:               string,
+	start, drawn:        time.Tick,
+}
+
+progress_bar: Bar_State
+
+// The C step begins with `total` modules. `runtime` is 1 when the runtime object has to be compiled too: it counts as one
+// more unit of the bar, so that the bar is not full while the runtime still compiles.
+progress_c_begin :: proc(total: int, runtime: int) {
+	now := time.tick_now()
+	progress_bar = Bar_State {
+		total = total,
+		runtime = runtime,
+		start = now,
+		drawn = now,
+	}
+}
+
+// Columns of stderr: the terminal's, else $COLUMNS, else 80.
+progress_width :: proc() -> int {
+	if cols := terminal_columns(); cols > 0 {
+		return cols
+	}
+	if text, set := os.lookup_env("COLUMNS", context.allocator); set {
+		if n, parsed := strconv.parse_int(text); parsed && n > 0 {
+			return n
+		}
+	}
+	return 80
+}
+
+// The last `n` characters of `text`, with "..." in front when it is longer (a path keeps its file name).
+progress_tail_chars :: proc(text: string, n: int) -> string {
+	count := utf8.rune_count(text)
+	if count <= n {
+		return text
+	}
+	dots := "..."
+	if n <= 3 {
+		return dots[:max(n, 0)]
+	}
+	skip := count - (n - 3)
+	seen := 0
+	start := 0
+	for _, i in text {
+		if seen == skip {
+			start = i
+			break
+		}
+		seen += 1
+	}
+	return strings.concatenate({dots, text[start:]})
+}
+
+progress_bar_compose :: proc(b: Bar_State, bar_w: int, counts, tail, label: string) -> string {
+	sb := strings.builder_make()
+	if bar_w > 0 {
+		filled := 0
+		if b.total + b.runtime > 0 {
+			filled = min(bar_w, bar_w * (b.done + b.rt_done) / (b.total + b.runtime))
+		}
+		strings.write_string(&sb, "[")
+		strings.write_string(&sb, strings.repeat("#", filled))
+		strings.write_string(&sb, strings.repeat(".", bar_w - filled))
+		strings.write_string(&sb, "] ")
+	}
+	strings.write_string(&sb, counts)
+	strings.write_string(&sb, " ")
+	strings.write_string(&sb, label)
+	strings.write_string(&sb, tail)
+	return strings.to_string(sb)
+}
+
+// The bar line for `avail` columns, never longer: the bar shrinks first, then the cache count and the time go, and the
+// module name is cut from its left.
+progress_bar_text :: proc(avail: int) -> string {
+	b := progress_bar
+	counts := fmt.tprintf("%d/%d", b.done + b.rt_done, b.total + b.runtime)
+	tail := fmt.tprintf("  (%d from cache)  %.1f s", b.reused, time.duration_seconds(time.tick_since(b.start)))
+	label_w := utf8.rune_count(b.label)
+	sizes := [4]int{20, 10, 5, 0}
+	for with_tail in ([2]bool{true, false}) {
+		for bar_w in sizes {
+			fixed := len(counts) + 1
+			if bar_w > 0 {
+				fixed += bar_w + 3
+			}
+			if with_tail {
+				fixed += len(tail)
+			}
+			room := avail - fixed
+			if room >= min(label_w, 12) {
+				return progress_bar_compose(b, bar_w, counts, tail if with_tail else "", progress_tail_chars(b.label, room))
+			}
+		}
+	}
+	return counts[:min(len(counts), max(avail, 0))]
+}
+
+progress_c_draw :: proc() {
+	progress_bar.drawn = time.tick_now()
+	progress_status("%s", progress_bar_text(progress_width() - len("canopy: ") - 1))
+}
+
+// A job is starting (live bar only: the plain list has one line per finished module).
+progress_c_start :: proc(done, total: int, label: string) {
+	if progress_mode == .Live {
+		progress_bar.done = done
+		progress_bar.total = total
+		progress_bar.label = label
+		progress_c_draw()
+	}
+}
+
+// The jobs are running: redraw the bar about every 0.1 s so that its time moves. When every module is done, only the
+// runtime can be running.
+progress_c_tick :: proc(running_label: string) {
+	if progress_mode != .Live || time.duration_seconds(time.tick_since(progress_bar.drawn)) < 0.1 {
+		return
+	}
+	if progress_bar.done >= progress_bar.total {
+		progress_bar.label = running_label
+	}
+	progress_c_draw()
+}
+
+// A module is done: `how` says whether it was compiled or reused from the cache; `reused` counts the reused ones so far.
+progress_c_module :: proc(done, total: int, label, how: string, reused: int) {
+	switch progress_mode {
+	case .Off:
+	case .Live:
+		progress_bar.done = done
+		progress_bar.total = total
+		progress_bar.reused = reused
+		progress_bar.label = label
+		progress_c_draw()
+	case .Plain:
+		progress_status("C module %d of %d: %s (%s)", done, total, label, how)
+	}
+}
+
+// One runtime translation unit has been compiled (live bar only).
+progress_c_runtime_done :: proc() {
+	if progress_mode == .Live {
+		progress_bar.rt_done += 1
+		if progress_bar.rt_done > progress_bar.runtime {
+			progress_bar.rt_done = progress_bar.runtime
+		}
+		progress_c_draw()
+	}
+}
+
+progress_c_summary :: proc(total, reused, rt_cached, rt_total: int) {
+	plural := "" if total == 1 else "s"
+	rt_text := ""
+	if rt_cached >= rt_total {
+		rt_text = "from cache"
+	} else if rt_cached == 0 {
+		rt_text = "compiled"
+	} else {
+		rt_text = fmt.tprintf("%d/%d from cache, %d compiled", rt_cached, rt_total, rt_total - rt_cached)
+	}
+	if progress_mode == .Live {
+		progress_keep(
+			"C: %d module%s (%d compiled, %d from cache), runtime %s, %.1f s",
+			total,
+			plural,
+			total - reused,
+			reused,
+			rt_text,
+			time.duration_seconds(time.tick_since(progress_bar.start)),
+		)
+	} else {
+		progress_keep("C: %d module%s, %d reused from the cache, %d compiled", total, plural, reused, total - reused)
+	}
+}
+
+// Start the C compiler on `job`. Returns an error text, or "".
+cc_job_start :: proc(opts: Options, job: ^Cc_Job) -> string {
+	command := make([]string, len(job.args) + 1)
+	command[0] = opts.cc
+	copy(command[1:], job.args)
+	log, log_err := os.create(job.log)
+	if log_err != nil {
+		return fmt.aprintf("cannot write %s: %v", job.log, log_err)
+	}
+	process, start_err := os.process_start(os.Process_Desc{command = command, stdout = log, stderr = log})
+	_ = os.close(log)
+	if start_err != nil {
+		return fmt.aprintf("cannot run C compiler '%s': %v", opts.cc, start_err)
+	}
+	job.process = process
+	return ""
+}
+
+// Is the job finished? Waits at most a few milliseconds. Sets job.ok.
+cc_job_poll :: proc(job: ^Cc_Job) -> bool {
+	state, wait_err := os.process_wait(job.process, 3 * time.Millisecond)
+	if general, is_general := wait_err.(os.General_Error); is_general && general == .Timeout {
+		return false
+	}
+	job.ok = wait_err == nil && state.exit_code == 0
+	return true
+}
+
+// What the C compiler wrote for the jobs, on stderr, as it would have been on the terminal.
+cc_show_logs :: proc(jobs: []Cc_Job) {
+	for job in jobs {
+		data, err := os.read_entire_file(job.log, context.allocator)
+		if err == nil && len(data) > 0 {
+			progress_clear()
+			_, _ = os.write(os.stderr, data)
+		}
+	}
+}
+
+// Pack `objects` into a static archive `archive_path` with `ar rcs`, so the linker only pulls in referenced runtime
+// translation units. Returns true on success; callers fall back to linking the `.o` list directly if `ar` is absent.
+archive_runtime_objects :: proc(archive_path: string, objects: []string) -> bool {
+	if len(objects) == 0 {
+		return false
+	}
+	_ = os.remove(archive_path)
+	command := make([dynamic]string)
+	append(&command, "ar", "rcs", archive_path)
+	append(&command, ..objects)
+	state, _, _, err := os.process_exec(os.Process_Desc{command = command[:]}, context.allocator)
+	return err == nil && state.exit_code == 0 && os.is_file(archive_path)
+}
+
+// Append runtime link inputs (static archive when built, else direct object list) to `link_args`.
+// On ELF linkers (Linux/BSD), wrap the archive in --start-group/--end-group so inter-subsystem cycles resolve cleanly.
+append_runtime_link_inputs :: proc(link_args: ^[dynamic]string, archive_path: string, objects: []string) {
+	if archive_runtime_objects(archive_path, objects) {
+		when ODIN_OS == .Darwin || ODIN_OS == .Windows {
+			append(link_args, archive_path)
+		} else {
+			append(link_args, "-Wl,--start-group", archive_path, "-Wl,--end-group")
+		}
+		return
+	}
+	append(link_args, ..objects)
+}
+
+// Whether `rt_dir` has the split per-subsystem runtime translation units (embedded always does).
+rt_dir_is_split :: proc(rt_dir: string, embedded: bool) -> bool {
+	if embedded {
+		return true
+	}
+	return os.is_file(strings.concatenate({rt_dir, "/rt_base.c"}))
+}
+
+// Queue cache-miss compile jobs for all split runtime TUs (or fallback single rt.c for an unsplit CANOPY_RUNTIME).
+// Returns the ordered list of runtime `.o` paths, how many hit the cache, and total runtime unit count.
+queue_runtime_jobs :: proc(
+	rt_dir: string,
+	tmp: string,
+	embedded: bool,
+	use_cache: bool,
+	cache_dir, fp: string,
+	names: []string,
+	jobs: ^[dynamic]Cc_Job,
+) -> (rt_objects: [dynamic]string, rt_cached: int, rt_total: int) {
+	if !rt_dir_is_split(rt_dir, embedded) {
+		obj := strings.concatenate({tmp, "/rt.o"})
+		append(&rt_objects, obj)
+		args := make([dynamic]string)
+		append(&args, ..RT_CC_FLAGS[:])
+		append(&args, strings.concatenate({rt_dir, "/rt.c"}), "-I", rt_dir, "-o", obj)
+		append(jobs, Cc_Job {
+			module = -1,
+			label  = "the runtime",
+			args   = args[:],
+			object = obj,
+			key    = "",
+			log    = strings.concatenate({tmp, "/rt.log"}),
+		})
+		return rt_objects, 0, 1
+	}
+	rt_total = len(RT_UNITS)
+	for u in RT_UNITS {
+		obj := fmt.aprintf("%s/%s.o", tmp, u.name)
+		append(&rt_objects, obj)
+		key := ""
+		if use_cache {
+			if k, k_ok := rt_unit_cache_key(fp, rt_dir, embedded, RT_CC_FLAGS[:], u); k_ok {
+				key = k
+				if bytes, hit := cache_lookup(cache_dir, names, "rt", key); hit && os.write_entire_file(obj, bytes) == nil {
+					rt_cached += 1
+					continue
+				}
+			}
+		}
+		args := make([dynamic]string)
+		append(&args, ..RT_CC_FLAGS[:])
+		append(&args, strings.concatenate({rt_dir, "/", u.src}), "-I", rt_dir, "-o", obj)
+		append(jobs, Cc_Job {
+			module = -1,
+			label  = u.src,
+			args   = args[:],
+			object = obj,
+			key    = key,
+			log    = fmt.aprintf("%s/%s.log", tmp, u.name),
+		})
+	}
+	return rt_objects, rt_cached, rt_total
+}
+
+// Run all queued compile jobs across up to `os.get_processor_core_count()` concurrent C compiler processes.
+run_cc_jobs :: proc(opts: Options, jobs: []Cc_Job, done_ptr: ^int, total, reused: int) -> (failed: bool, start_error: string) {
+	limit := max(1, min(os.get_processor_core_count(), len(jobs)))
+	next := 0
+	running := make([dynamic]int)
+	for next < len(jobs) || len(running) > 0 {
+		for !failed && next < len(jobs) && len(running) < limit {
+			if start_msg := cc_job_start(opts, &jobs[next]); start_msg != "" {
+				failed = true
+				start_error = start_msg
+				break
+			}
+			progress_c_start(done_ptr^, total, jobs[next].label)
+			append(&running, next)
+			next += 1
+		}
+		if len(running) == 0 {
+			break
+		}
+		progress_c_tick(jobs[running[0]].label)
+		k := 0
+		for k < len(running) {
+			job := &jobs[running[k]]
+			if !cc_job_poll(job) {
+				k += 1
+				continue
+			}
+			ordered_remove(&running, k)
+			if !job.ok {
+				failed = true
+			} else if job.module >= 0 {
+				done_ptr^ += 1
+				progress_c_module(done_ptr^, total, job.label, "compiled", reused)
+			} else if job.module == -1 {
+				progress_c_runtime_done()
+			}
+		}
+	}
+	return failed, start_error
+}
+
+// Build opts.output from the units: per-subsystem runtime objects (archived as libcanopy_rt.a), one object per
+// Python module unit, and the link. `retry` is true when the build failed in a way compiling as one file may avoid.
+build_split :: proc(opts: Options, units: []Split_Unit, tmp: string) -> (msg: string, retry: bool) {
+	rt_dir, overridden := runtime_override()
+	embedded := !overridden
+	if embedded {
+		rt_dir = tmp
+	}
+	cache_dir, fp := "", ""
+	use_cache := false
+	names: []string
+	if dir, dir_ok := rt_cache_dir(); dir_ok {
+		if f, f_ok := cc_fingerprint(opts.cc); f_ok {
+			cache_dir, fp, use_cache = dir, f, true
+			names = cache_names(dir)
+		}
+	}
+	strict := split_strict()
+	jobs := make([dynamic]Cc_Job)
+	objects := make([dynamic]string)
+
+	rt_objects, rt_cached, rt_total := queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, names, &jobs)
+	rt_missing := rt_total - rt_cached
+
+	total := len(units)
+	progress_c_begin(total, rt_missing)
+	done := 0
+	reused := 0
+	for u, i in units {
+		object := fmt.aprintf("%s/tu%d.o", tmp, i)
+		append(&objects, object)
+		label := split_label(u.owner)
+		key := ""
+		if use_cache {
+			if k, k_ok := tu_cache_key(fp, rt_dir, embedded, RT_CC_FLAGS[:], unit_text(u)); k_ok {
+				key = k
+				if bytes, hit := cache_lookup(cache_dir, names, "tu", key); hit && os.write_entire_file(object, bytes) == nil {
+					done += 1
+					reused += 1
+					progress_c_module(done, total, label, "reused from the cache", reused)
+					continue
+				}
+			}
+		}
+		c_path := fmt.aprintf("%s/tu%d.c", tmp, i)
+		if err := os.write_entire_file(c_path, unit_text(u)); err != nil {
+			return fmt.aprintf("cannot write %s: %v", c_path, err), false
+		}
+		args := make([dynamic]string)
+		append(&args, ..RT_CC_FLAGS[:])
+		append(&args, c_path, "-I", rt_dir, "-o", object)
+		append(&jobs, Cc_Job {
+			module = i,
+			label  = label,
+			args   = args[:],
+			object = object,
+			key    = key,
+			log    = fmt.aprintf("%s/tu%d.log", tmp, i),
+		})
+	}
+	if len(jobs) > 0 && embedded {
+		if write_msg := write_embedded_runtime(tmp); write_msg != "" {
+			return write_msg, false
+		}
+	}
+
+	failed, start_error := run_cc_jobs(opts, jobs[:], &done, total, reused)
+	if failed {
+		split_job_failed = start_error == ""
+		if strict {
+			if !split_quiet || start_error != "" {
+				cc_show_logs(jobs[:])
+			}
+			return start_error if start_error != "" else "the C compiler failed", false
+		}
+		return "the C compiler failed", true
+	}
+	cc_show_logs(jobs[:])
+	if use_cache {
+		stored := false
+		for job in jobs {
+			if job.key != "" {
+				cache_store(cache_dir, "rt" if job.module < 0 else "tu", job.key, job.object)
+				stored = true
+			}
+		}
+		if stored {
+			cache_prune(cache_dir)
+		}
+	}
+	progress_c_summary(total, reused, rt_cached, rt_total)
+
+	progress_keep("linking %s", opts.output)
+	link_args := make([dynamic]string)
+	append(&link_args, "-O2")
+	append_link_flags(&link_args, opts)
+	append(&link_args, "-o", opts.output)
+	append(&link_args, ..objects[:])
+	append_runtime_link_inputs(&link_args, strings.concatenate({tmp, "/libcanopy_rt.a"}), rt_objects[:])
+	append(&link_args, "-lm")
+	link := Cc_Job{module = -2, label = "the link", args = link_args[:], log = strings.concatenate({tmp, "/link.log"})}
+	if start_msg := cc_job_start(opts, &link); start_msg != "" {
+		return start_msg, !strict
+	}
+	for !cc_job_poll(&link) {
+	}
+	if !link.ok {
+		if strict {
+			cc_show_logs({link})
+			return "the link failed", false
+		}
+		return "the link failed", true
+	}
+	cc_show_logs({link})
+	strip_executable(opts)
+	return "", false
+}

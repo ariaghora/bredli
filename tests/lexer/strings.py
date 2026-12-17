@@ -1,0 +1,22 @@
+# string literal forms and escapes (single-line strings only)
+a = 'single'
+b = "double"
+c = 'it\'s'
+d = "say \"hi\""
+e = '\n\t\\\r\0\x41\101é\U0001F600\N{BULLET}\a\b\f\v'
+f = r'raw \n \'  '
+g = b'bytes\x00'
+h = ''
+i = ""
+j = 'a' "b" 'c'
+k = 'has # hash'
+l = "has 'quote'"
+m = 'it''s'
+n = u'unicode prefix'
+o = Rb'x'
+p = '\\'
+q = "\\\""
+r = 'tab\there'
+s = "semi;colon"
+t = 'trailing backslash-quote \''
+u = BR"\d+"

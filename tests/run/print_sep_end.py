@@ -1,0 +1,20 @@
+# print with sep= and end= keyword arguments, literal and from variables
+print('a', 'b', sep='')
+print(1, 2, 3, sep=', ')
+print('x', end='')
+print('y', end='!\n')
+print(1, 2, sep='-', end='.\n')
+print('a', 'b', sep='\n')
+print(sep='')
+print(end='')
+print('z', end='')
+print()
+sep_s: str = ' | '
+end_s: str = ' <<\n'
+print(1, 2, 3, sep=sep_s, end=end_s)
+print('only', sep=sep_s, end=end_s)
+print(sep=sep_s, end=end_s)
+print('a', 'b', sep='\t')
+print(True, None, 2.5, sep='')
+print('x', 'y', end='')
+print('z')

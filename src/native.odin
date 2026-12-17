@@ -1,0 +1,441 @@
+package main
+
+import "core:fmt"
+
+// Native cores: the modules that are C in CPython (`_random`, `itertools`, ...), written in C under runtime/rt_core*.inc (docs/DESIGN.md,
+// "Native cores"). Rule: a module that is Python in CPython is never written here; only the C parts are.
+//
+// What the compiler does with one:
+//   import m [as x]        the name is a module alias of kind .Native (src/modules.odin). `x.name` is an attribute load of type Value, emitted as
+//                          rt_native_attr("m", "name"); `x.f(args)` is a call through that value; `x` alone is the module value rt_native_module("m").
+//   from m import a as b   rewritten before the checker runs into `b = <hidden alias of m>.a` (native_desugar_imports): a plain module variable.
+//   class C(x.K):          K a native class listed in NATIVE_BASES: the base is the C class descriptor, and the instance struct of C (and of every
+//                          class below it) reserves the bytes of the native struct right after the rt_obj header.
+// The attribute names are not checked here: rt_native_attr raises AttributeError at run time when the module has no such name.
+// A module can have a missing name in CPython too (`from m import a` is an ImportError there, an AttributeError here: docs/GAPS.md).
+
+ATTR_NATIVE :: u32(40) // `Attribute.d` of `m.name` (c = interned module name) and `Name.d` of the bare alias `m` (c = module name): a native core
+
+Native_Module :: struct {
+	name:    string,
+	exports: []string, // the names `from m import *` binds
+	methods: []string, // the method names of its classes: known attribute names, so that `o.method(...)` on a value of unknown type compiles
+	hidden:  []string, // the other attributes the module has (underscore names, which `import *` leaves out): what `from m import name` can still bind
+}
+
+NATIVE_MODULES := [?]Native_Module {
+	{name = "_random", exports = []string{"Random"}, methods = []string{"random", "seed", "getstate", "setstate", "getrandbits"}},
+	{
+		name = "itertools",
+		exports = []string{"count", "repeat", "accumulate", "chain", "compress", "filterfalse", "takewhile", "dropwhile", "starmap", "islice", "cycle"},
+		methods = []string{"from_iterable"},
+	},
+	{
+		name = "posix",
+		exports = []string{
+			"environ", "putenv", "unsetenv", "cpu_count", "urandom", "strerror", "register_at_fork", "stat", "lstat", "fstat", "getcwd", "getcwdb",
+			"getuid", "readlink", "mkdir", "rmdir", "rename", "fspath", "scandir", "fork", "execv", "execve", "waitpid", "waitstatus_to_exitcode",
+			"WIFSTOPPED", "error", "stat_result", "DirEntry", "O_RDONLY", "O_NONBLOCK",
+			"open", "close", "read", "write", "O_WRONLY", "O_RDWR", "O_APPEND", "O_CREAT", "O_EXCL", "O_TRUNC", "O_CLOEXEC",
+			"unlink", "remove",
+			"access", "chmod", "symlink", "lseek", "listdir", "F_OK", "R_OK", "W_OK", "X_OK", "SEEK_SET", "SEEK_CUR", "SEEK_END",
+		},
+		methods = []string{"is_dir", "is_file", "is_symlink", "inode", "close"},
+		hidden = []string{"_exit", "_have_functions", "_create_environ"},
+	},
+	{name = "_weakref", exports = []string{"ref", "ReferenceType", "proxy", "ProxyType", "CallableProxyType", "getweakrefcount", "getweakrefs", "_remove_dead_weakref"}},
+	{
+		name = "_abc",
+		exports = []string{"get_cache_token", "_abc_init", "_abc_register", "_abc_instancecheck", "_abc_subclasscheck", "_get_dump", "_reset_registry", "_reset_caches"},
+	},
+	{name = "_bisect", exports = []string{"bisect_left", "bisect_right", "insort_left", "insort_right"}},
+	{name = "_operator", exports = []string{"index"}, hidden = []string{"__doc__"}},
+	{
+		name = "_sha2",
+		exports = []string{"sha224", "sha256", "sha384", "sha512"},
+		methods = []string{"update", "digest", "hexdigest", "copy", "name", "digest_size", "block_size"},
+	},
+	{
+		name = "builtins",
+		exports = []string{
+			"abs", "len", "repr", "ord", "chr", "open", "int", "float", "bool", "str", "list", "dict", "tuple", "set", "frozenset", "range", "type", "bytes",
+			"object", "property", "classmethod", "staticmethod", "frozendict", "complex", "super", "slice", "sentinel",
+			"bytearray", "memoryview", "BaseException", "Ellipsis", "NotImplemented",
+		},
+	},
+	{
+		name = "_io",
+		exports = []string{
+			"DEFAULT_BUFFER_SIZE", "BlockingIOError", "UnsupportedOperation",
+			"open", "open_code", "text_encoding",
+			"FileIO", "BytesIO", "StringIO",
+			"BufferedReader", "BufferedWriter", "BufferedRandom", "BufferedRWPair",
+			"TextIOWrapper", "IncrementalNewlineDecoder",
+		},
+		methods = []string{
+			"read", "read1", "readall", "readinto", "readinto1", "peek", "readline", "readlines",
+			"write", "writelines", "flush", "seek", "tell", "truncate", "close", "detach",
+			"fileno", "isatty", "readable", "writable", "seekable", "getvalue", "getbuffer",
+			"reconfigure", "decode", "getstate", "setstate", "reset",
+			"closed", "closefd", "mode", "name", "raw", "buffer", "encoding", "errors",
+			"newlines", "line_buffering", "write_through",
+			"_checkClosed", "_checkReadable", "_checkWritable", "_checkSeekable",
+		},
+		hidden = []string{"_IOBase", "_RawIOBase", "_BufferedIOBase", "_TextIOBase"},
+	},
+	{
+		name = "time",
+		exports = []string{
+			"time", "time_ns", "monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns",
+			"process_time", "process_time_ns", "thread_time", "thread_time_ns",
+			"clock_gettime", "clock_gettime_ns", "clock_getres", "get_clock_info",
+			"sleep", "gmtime", "localtime", "mktime", "strftime", "strptime",
+			"asctime", "ctime", "tzset", "struct_time",
+			"timezone", "altzone", "daylight", "tzname",
+			"CLOCK_REALTIME", "CLOCK_MONOTONIC", "CLOCK_PROCESS_CPUTIME_ID", "CLOCK_THREAD_CPUTIME_ID", "CLOCK_MONOTONIC_RAW",
+		},
+		methods = []string{
+			"tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst",
+			"tm_zone", "tm_gmtoff", "n_fields", "n_sequence_fields", "n_unnamed_fields",
+			"implementation", "monotonic", "adjustable", "resolution",
+		},
+		hidden = []string{"_STRUCT_TM_ITEMS"},
+	},
+	{
+		name = "_thread",
+		exports = []string{
+			"error", "LockType", "lock", "RLock", "TIMEOUT_MAX", "daemon_threads_allowed",
+			"allocate_lock", "allocate", "get_ident", "get_native_id", "stack_size",
+			"exit", "exit_thread", "start_new_thread", "start_new", "start_joinable_thread", "interrupt_main",
+		},
+		methods = []string{
+			"acquire", "acquire_lock", "release", "release_lock", "locked", "locked_lock",
+			"_is_owned", "_release_save", "_acquire_restore",
+		},
+		hidden = []string{"_local", "_count", "_get_main_thread_ident"},
+	},
+	{
+		name = "atexit",
+		exports = []string{"register", "unregister"},
+		hidden = []string{"_clear", "_ncallbacks", "_run_exitfuncs"},
+	},
+	{
+		name = "gc",
+		exports = []string{"collect", "enable", "disable", "isenabled", "get_threshold", "set_threshold", "get_count", "is_tracked", "is_finalized", "callbacks", "garbage"},
+	},
+	{
+		name = "_collections",
+		exports = []string{"deque", "defaultdict"},
+		methods = []string{"appendleft", "popleft", "extendleft", "rotate", "maxlen", "default_factory"},
+		hidden = []string{"_count_elements", "_tuplegetter"},
+	},
+	{
+		name = "_sre",
+		exports = []string{
+			"CODESIZE", "MAGIC", "MAXREPEAT", "MAXGROUPS", "copyright",
+			"getcodesize", "compile", "template",
+			"ascii_tolower", "ascii_iscased", "unicode_tolower", "unicode_iscased",
+		},
+		methods = []string{
+			"match", "prefixmatch", "search", "fullmatch", "split", "findall", "finditer",
+			"sub", "subn", "scanner",
+			"pattern", "flags", "groups", "groupindex",
+			"group", "groupdict", "start", "end", "span", "expand",
+			"pos", "endpos", "lastindex", "lastgroup", "re", "string", "regs",
+		},
+	},
+	{
+		name = "_types",
+		exports = []string{
+			"AsyncGeneratorType", "BuiltinFunctionType", "BuiltinMethodType", "CapsuleType", "CellType",
+			"ClassMethodDescriptorType", "CodeType", "CoroutineType", "EllipsisType", "FrameLocalsProxyType",
+			"FrameType", "FunctionType", "GeneratorType", "GenericAlias", "GetSetDescriptorType",
+			"LambdaType", "LazyImportType", "MappingProxyType", "MemberDescriptorType", "MethodDescriptorType",
+			"MethodType", "MethodWrapperType", "ModuleType", "NoneType", "NotImplementedType",
+			"SimpleNamespace", "TracebackType", "UnionType", "WrapperDescriptorType",
+		},
+	},
+	{
+		name = "errno",
+		exports = []string{
+			"errorcode", "EPERM", "ENOENT", "ESRCH", "EINTR", "EIO", "ENXIO", "E2BIG", "ENOEXEC", "EBADF", "ECHILD", "EDEADLK", "ENOMEM", "EACCES",
+			"EFAULT", "ENOTBLK", "EBUSY", "EEXIST", "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "ENFILE", "EMFILE", "ENOTTY", "ETXTBSY", "EFBIG",
+			"ENOSPC", "ESPIPE", "EROFS", "EMLINK", "EPIPE", "EDOM", "ERANGE", "EAGAIN", "EWOULDBLOCK", "EINPROGRESS", "EALREADY", "ENOTSOCK",
+			"EDESTADDRREQ", "EMSGSIZE", "EPROTOTYPE", "ENOPROTOOPT", "EPROTONOSUPPORT", "ESOCKTNOSUPPORT", "ENOTSUP", "EPFNOSUPPORT",
+			"EAFNOSUPPORT", "EADDRINUSE", "EADDRNOTAVAIL", "ENETDOWN", "ENETUNREACH", "ENETRESET", "ECONNABORTED", "ECONNRESET", "ENOBUFS",
+			"EISCONN", "ENOTCONN", "ESHUTDOWN", "ETOOMANYREFS", "ETIMEDOUT", "ECONNREFUSED", "ELOOP", "ENAMETOOLONG", "EHOSTDOWN", "EHOSTUNREACH",
+			"ENOTEMPTY", "EPROCLIM", "EUSERS", "EDQUOT", "ESTALE", "EREMOTE", "EBADRPC", "ERPCMISMATCH", "EPROGUNAVAIL", "EPROGMISMATCH",
+			"EPROCUNAVAIL", "ENOLCK", "ENOSYS", "EFTYPE", "EAUTH", "ENEEDAUTH", "EPWROFF", "EDEVERR", "EOVERFLOW", "EBADEXEC", "EBADARCH",
+			"ESHLIBVERS", "EBADMACHO", "ECANCELED", "EIDRM", "ENOMSG", "EILSEQ", "ENOATTR", "EBADMSG", "EMULTIHOP", "ENODATA", "ENOLINK", "ENOSR",
+			"ENOSTR", "EPROTO", "ETIME", "EOPNOTSUPP", "ENOPOLICY", "ENOTRECOVERABLE", "EOWNERDEAD", "EQFULL", "ENOTCAPABLE",
+		},
+	},
+}
+
+// A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
+Native_Base :: struct {
+	module:   string,
+	name:     string,
+	c_class:  string,
+	c_struct: string,
+}
+
+NATIVE_BASES := [?]Native_Base {
+	{module = "_random", name = "Random", c_class = "rt_nc__random_Random", c_struct = "rt_random_obj"},
+	{module = "_io", name = "_IOBase", c_class = "rt_nc__io__IOBase", c_struct = ""},
+	{module = "_io", name = "_RawIOBase", c_class = "rt_nc__io__RawIOBase", c_struct = ""},
+	{module = "_io", name = "_BufferedIOBase", c_class = "rt_nc__io__BufferedIOBase", c_struct = ""},
+	{module = "_io", name = "_TextIOBase", c_class = "rt_nc__io__TextIOBase", c_struct = ""},
+	{module = "_thread", name = "_local", c_class = "rt_nc_thread_local", c_struct = ""},
+	{module = "_collections", name = "deque", c_class = "rt_nc__collections_deque", c_struct = ""},
+	{module = "_collections", name = "defaultdict", c_class = "rt_nc__collections_defaultdict", c_struct = ""},
+}
+
+native_hidden:  map[u32]u32 // hidden alias name -> interned module name (made by native_desugar_imports, installed again every checker round)
+native_aliases: map[u32]u32 // the name bound by a top-level `import m [as x]` of a native core -> interned module name; known before the checker runs
+native_used:    bool        // the program imports a native core
+native_sys_used: bool       // the program has `import sys` (sys is native for everything but argv: see ck_sys_attr)
+
+// The attributes of `sys` that runtime/rt_core_sys.inc provides (the ones the import closure of Lib/random.py reads); sys.argv is the compiler's own.
+SYS_NATIVE_ATTRS := [?]string {
+	"builtin_module_names", "platform", "byteorder", "maxsize", "maxunicode", "hexversion", "getfilesystemencoding", "getfilesystemencodeerrors",
+	"audit", "_get_cpu_count_config", "_getframe", "_getframemodulename", "intern", "getsizeof", "warnoptions",
+	"get_int_max_str_digits", "implementation", "modules", "stdin", "stdout", "stderr",
+	"excepthook", "exc_info", "exception", "version_info",
+}
+
+// The attribute names of the objects sys hands out (sys.implementation.name, sys._getframe().f_locals): known attribute names for a Value receiver.
+SYS_VALUE_ATTRS := [?]string{
+	"name", "cache_tag", "hexversion", "_multiarch", "f_locals", "f_globals",
+	"read", "read1", "readall", "readinto", "readinto1", "peek", "readline", "readlines",
+	"write", "writelines", "flush", "seek", "tell", "truncate", "close", "detach",
+	"fileno", "isatty", "readable", "writable", "seekable", "getvalue", "getbuffer",
+	"reconfigure", "closed", "closefd", "mode", "raw", "buffer", "encoding", "errors",
+	"newlines", "line_buffering", "write_through",
+}
+
+native_sys_has :: proc(name: string) -> bool {
+	for a in SYS_NATIVE_ATTRS {
+		if a == name {
+			return true
+		}
+	}
+	return false
+}
+
+native_find :: proc(name: string) -> int {
+
+	for m, i in NATIVE_MODULES {
+		if m.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+native_sys_list :: proc() -> string {
+	text := ""
+	for a, i in SYS_NATIVE_ATTRS {
+		text = fmt.tprintf("%s%s%s", text, ", " if i > 0 else "", a)
+	}
+	return text
+}
+
+native_module_known :: proc(name: string) -> bool {
+	return native_find(name) >= 0
+}
+
+native_hidden_alias :: proc(module_id: u32) -> u32 {
+	hid := intern(fmt.tprintf("__canopy_native_%s", intern_get(module_id)))
+	if native_hidden == nil {
+		native_hidden = make(map[u32]u32)
+	}
+	native_hidden[hid] = module_id
+	native_used = true
+	return hid
+}
+
+// `import m [as x]` of a native core, in the checker's import pass.
+native_import :: proc(pos: u32, module_id: u32, alias: u32) {
+	bound := alias if alias != 0 else module_id
+	native_used = true
+	if old, exists := ck_mod_aliases[bound]; exists {
+		if old.kind != .Native || old.native != module_id {
+			fatal(pos, "cannot import '%s' as '%s': that name is already an imported module", intern_get(module_id), intern_get(bound))
+		}
+		return
+	}
+	ck_check_reserved(bound, pos, "import")
+	ck_mod_aliases[bound] = Ck_Mod_Alias{kind = .Native, pos = pos, native = module_id}
+}
+
+// The aliases that native_desugar_imports made are module aliases like the others; ck_imports_reset clears them every round.
+native_install_hidden :: proc() {
+	for hid, module_id in native_hidden {
+		ck_mod_aliases[hid] = Ck_Mod_Alias{kind = .Native, pos = 0, native = module_id}
+	}
+}
+
+native_make_assign :: proc(pos: u32, bound: u32, hid: u32, attr: u32) -> u32 {
+	target := node_add(Node{kind = .Name, pos = pos, a = bound})
+	obj := node_add(Node{kind = .Name, pos = pos, a = hid})
+	value := node_add(Node{kind = .Attribute, pos = pos, a = obj, b = attr})
+	return node_add(Node{kind = .Assign, pos = pos, a = target, b = value})
+}
+
+native_desugar_imports :: proc() {
+	if native_aliases == nil {
+		native_aliases = make(map[u32]u32)
+	}
+	for stmt in list_get(nodes[module_root].a) {
+		nd := nodes[stmt]
+		if nd.kind == .Import {
+			words := list_get(nd.a)
+			for i := 0; i + 1 < len(words); i += 2 {
+				if intern_get(words[i]) == "sys" {
+					native_sys_used = true
+				}
+				if native_module_known(intern_get(words[i])) {
+					native_aliases[words[i + 1] if words[i + 1] != 0 else words[i]] = words[i]
+					native_used = true
+				}
+			}
+		}
+	}
+	if block, changed := native_desugar_block(nodes[module_root].a); changed {
+		nodes[module_root].a = block
+	}
+}
+
+// The statements of one block: a `from m import ...` of a native core becomes assignments (in place, so that a `try: from posix import _exit /
+// except ImportError:` around it still catches the ImportError of rt_native_import_name); the blocks of if / while / for / try are done too.
+native_desugar_block :: proc(block: u32) -> (u32, bool) {
+	stmts := list_get(block)
+	changed := false
+	out := make([dynamic]u32, 0, len(stmts) + 8, context.temp_allocator)
+	for stmt in stmts {
+		nd := nodes[stmt]
+		#partial switch nd.kind {
+		case .Import_From:
+			idx := native_find(intern_get(nd.a)) if nd.b == 0 && nd.a != 0 else -1
+			if idx >= 0 {
+				changed = true
+				hid := native_hidden_alias(nd.a)
+				if nd.d == 1 {
+					for text in NATIVE_MODULES[idx].exports {
+						id := intern(text)
+						append(&out, native_make_assign(nd.pos, id, hid, id))
+					}
+					continue
+				}
+				names := list_get(nd.c)
+				for i := 0; i + 1 < len(names); i += 2 {
+					bound := names[i + 1] if names[i + 1] != 0 else names[i]
+					append(&out, native_make_assign(nd.pos, bound, hid, names[i]))
+				}
+				continue
+			}
+		case .If:
+			if inner, inner_changed := native_desugar_block(nd.b); inner_changed {
+				nodes[stmt].b = inner
+			}
+			if inner, inner_changed := native_desugar_block(nd.c); inner_changed {
+				nodes[stmt].c = inner
+			}
+		case .While:
+			if inner, inner_changed := native_desugar_block(nd.b); inner_changed {
+				nodes[stmt].b = inner
+			}
+		case .For:
+			if inner, inner_changed := native_desugar_block(nd.c); inner_changed {
+				nodes[stmt].c = inner
+			}
+		case .Try:
+			if inner, inner_changed := native_desugar_block(nd.a); inner_changed {
+				nodes[stmt].a = inner
+			}
+			for h in list_get(nd.b) {
+				if inner, inner_changed := native_desugar_block(nodes[h].c); inner_changed {
+					nodes[h].c = inner
+				}
+			}
+			if inner, inner_changed := native_desugar_block(nd.c); inner_changed {
+				nodes[stmt].c = inner
+			}
+			if inner, inner_changed := native_desugar_block(nd.d); inner_changed {
+				nodes[stmt].d = inner
+			}
+		}
+		append(&out, stmt)
+	}
+	if changed {
+		return list_add(out[:]), true
+	}
+	return block, false
+}
+
+// The method names of the native classes become known attribute names (see ck_is_user_name): `rng.random()` on a value compiles.
+native_register_attr_names :: proc() {
+	if native_sys_used || "open" in intern_map {
+		for text in SYS_VALUE_ATTRS {
+			ck_attr_names[intern(text)] = true
+		}
+	}
+	if !native_used {
+		return
+	}
+	for m in NATIVE_MODULES {
+		for text in m.methods {
+			ck_attr_names[intern(text)] = true
+		}
+	}
+}
+
+// A base class written as `m.K` with m a native alias: its class base, or false when the base is not of that form.
+native_class_base :: proc(bn: u32) -> (Class_Base, bool) {
+	nd := nodes[bn]
+	if nd.kind != .Attribute {
+		return {}, false
+	}
+	if nodes[nd.a].kind != .Name {
+		return {}, false
+	}
+	module_id, found := native_aliases[nodes[nd.a].a]
+	if !found {
+		return {}, false
+	}
+	module_text := intern_get(module_id)
+	attr_text := intern_get(nd.b)
+	for nb in NATIVE_BASES {
+		if nb.module == module_text && nb.name == attr_text {
+			return Class_Base{cid = -1, name = intern(nb.c_class), native = true}, true
+		}
+	}
+	fatal(nd.pos, "unsupported base class '%s.%s': the native classes that can be base classes are %s", module_text, attr_text, native_base_list())
+}
+
+native_base_list :: proc() -> string {
+	text := ""
+	for nb, i in NATIVE_BASES {
+		text = fmt.tprintf("%s%s%s.%s", text, ", " if i > 0 else "", nb.module, nb.name)
+	}
+	return text
+}
+
+// The C struct of the native class that a class derives from (directly or through its base classes), "" when there is none.
+native_struct_of :: proc(cid: int) -> string {
+	for b in classes[cid].bases {
+		if b.native {
+			for nb in NATIVE_BASES {
+				if intern(nb.c_class) == b.name {
+					return nb.c_struct
+				}
+			}
+		} else if b.cid >= 0 {
+			if found := native_struct_of(b.cid); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}

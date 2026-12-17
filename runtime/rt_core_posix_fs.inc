@@ -1,0 +1,669 @@
+/* canopy runtime: the file system, process and path functions of the native core `posix` (C in CPython: Modules/posixmodule.c).
+ * Included by rt.c before rt_core_posix.inc, which calls posix_fs_build. Written after posixmodule.c for what Lib/os.py, genericpath.py,
+ * posixpath.py and random.py use of them: stat, lstat, fstat (a `stat_result` with the attributes of os.stat_result), getcwd, getcwdb, getuid,
+ * readlink, mkdir, rename, rmdir, scandir (an eager listing: DirEntry objects behind a ScandirIterator), fork (with the functions of
+ * register_at_fork), execv, execve, waitpid, waitstatus_to_exitcode, WIFSTOPPED, fspath, `error` (= OSError) and the constants O_RDONLY / O_NONBLOCK.
+ * Error texts and exception types are CPython's (OSError(errno, strerror, filename[, None, filename2]) through oserror_new). Not done (docs/GAPS.md):
+ * the keyword arguments (dir_fd=, follow_symlinks=), a file descriptor for anything but stat, and a tuple interface of stat_result. */
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static rt_list *pfs_fork_before, *pfs_fork_child, *pfs_fork_parent;      /* the callbacks of register_at_fork */
+
+/* os.fspath: str and bytes as they are, else the result of __fspath__ */
+static rt_val pfs_fspath_val(rt_val v)
+{
+    if (v.tag == RT_T_STR || v.tag == RT_T_BYTES) return v;
+    if (v.tag == RT_T_OBJ) {
+        rt_val f = rt_val_getattr_default(v, rt_name_c("__fspath__"), rt_val_none());
+        if (f.tag != RT_T_NONE) {
+            rt_val r = rt_val_call(f, NULL, 0);
+            if (r.tag != RT_T_STR && r.tag != RT_T_BYTES) {
+                rt_fail_fmt("TypeError", "expected %s.__fspath__() to return str or bytes, not %s", v.v.o->cls->name, tag_name(r));
+            }
+            return r;
+        }
+    }
+    rt_fail_fmt("TypeError", "expected str, bytes or os.PathLike object, not %s", tag_name(v));
+}
+
+void pfs_get_path(rt_val v, const char *fname, const char *argname, int allow_fd, pfs_path *out)
+{
+    memset(out, 0, sizeof *out);
+    out->orig = v;
+    if (allow_fd && (v.tag == RT_T_INT || v.tag == RT_T_BOOL)) {
+        out->is_fd = 1;
+        out->fd = (int)v.v.i;
+        return;
+    }
+    rt_val s = v;
+    if (s.tag == RT_T_OBJ) {
+        rt_val f = rt_val_getattr_default(s, rt_name_c("__fspath__"), rt_val_none());
+        if (f.tag != RT_T_NONE) s = pfs_fspath_val(s);
+    }
+    if (s.tag != RT_T_STR && s.tag != RT_T_BYTES) {
+        if (allow_fd) rt_fail_fmt("TypeError", "%s: %s should be string, bytes, os.PathLike or integer, not %s", fname, argname, tag_name(v));
+        rt_fail_fmt("TypeError", "%s: %s should be string, bytes or os.PathLike, not %s", fname, argname, tag_name(v));
+    }
+    const char *src = s.tag == RT_T_STR ? s.v.s->p : (const char *)s.v.by->p;
+    int64_t len = s.tag == RT_T_STR ? s.v.s->len : s.v.by->len;
+    if (memchr(src, 0, (size_t)len)) rt_fail("ValueError", "embedded null byte");
+    out->p = rt_alloc((size_t)len + 1);
+    memcpy(out->p, src, (size_t)len);
+    out->p[len] = 0;
+    out->len = len;
+    out->is_bytes = s.tag == RT_T_BYTES;
+}
+
+static rt_val pfs_text(const char *p, int64_t n, int is_bytes)
+{
+    if (is_bytes) return rt_bytes_from(p, n);
+    return rt_val_str(make_str(p, (size_t)n));
+}
+
+static void pfs_argc(const char *fname, int64_t n, int64_t lo, int64_t hi)
+{
+    if (n >= lo && n <= hi) return;
+    if (lo == hi) rt_fail_fmt("TypeError", "%s() takes exactly %lld argument%s (%lld given)", fname, (long long)lo, lo == 1 ? "" : "s", (long long)n);
+    if (n < lo) rt_fail_fmt("TypeError", "%s expected at least %lld argument%s, got %lld", fname, (long long)lo, lo == 1 ? "" : "s", (long long)n);
+    rt_fail_fmt("TypeError", "%s expected at most %lld argument%s, got %lld", fname, (long long)hi, hi == 1 ? "" : "s", (long long)n);
+}
+
+static int pfs_int_arg(rt_val v)
+{
+    if (v.tag != RT_T_INT && v.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
+    return (int)v.v.i;
+}
+
+/* ---------- stat_result ---------- */
+
+static rt_class pfs_stat_result_class = { .name = "stat_result" };
+
+static void pfs_put(rt_obj *o, const char *k, rt_val v) { ntab_put((ntab **)&o->extra, rt_name_c(k), v); }
+
+#if defined(__APPLE__)
+#define PFS_ATIM(st) ((st)->st_atimespec)
+#define PFS_MTIM(st) ((st)->st_mtimespec)
+#define PFS_CTIM(st) ((st)->st_ctimespec)
+#else
+#define PFS_ATIM(st) ((st)->st_atim)
+#define PFS_MTIM(st) ((st)->st_mtim)
+#define PFS_CTIM(st) ((st)->st_ctim)
+#endif
+
+static void pfs_put_time(rt_obj *o, const char *fname, const char *nsname, struct timespec ts)
+{
+    pfs_put(o, fname, rt_val_float((double)ts.tv_sec + (double)ts.tv_nsec * 1e-9));
+    if (nsname) pfs_put(o, nsname, rt_val_int((rt_int)ts.tv_sec * 1000000000 + (rt_int)ts.tv_nsec));
+}
+
+static rt_val pfs_stat_val(const struct stat *st)
+{
+    rt_obj *o = rt_obj_new(&pfs_stat_result_class, sizeof(rt_obj));
+    pfs_put(o, "st_mode", rt_val_int((rt_int)st->st_mode));
+    pfs_put(o, "st_ino", rt_val_int((rt_int)st->st_ino));
+    pfs_put(o, "st_dev", rt_val_int((rt_int)st->st_dev));
+    pfs_put(o, "st_nlink", rt_val_int((rt_int)st->st_nlink));
+    pfs_put(o, "st_uid", rt_val_int((rt_int)st->st_uid));
+    pfs_put(o, "st_gid", rt_val_int((rt_int)st->st_gid));
+    pfs_put(o, "st_size", rt_val_int((rt_int)st->st_size));
+    pfs_put_time(o, "st_atime", "st_atime_ns", PFS_ATIM(st));
+    pfs_put_time(o, "st_mtime", "st_mtime_ns", PFS_MTIM(st));
+    pfs_put_time(o, "st_ctime", "st_ctime_ns", PFS_CTIM(st));
+    pfs_put(o, "st_blksize", rt_val_int((rt_int)st->st_blksize));
+    pfs_put(o, "st_blocks", rt_val_int((rt_int)st->st_blocks));
+    pfs_put(o, "st_rdev", rt_val_int((rt_int)st->st_rdev));
+#if defined(__APPLE__)
+    pfs_put(o, "st_flags", rt_val_int((rt_int)st->st_flags));
+    pfs_put(o, "st_gen", rt_val_int((rt_int)st->st_gen));
+    pfs_put_time(o, "st_birthtime", NULL, st->st_birthtimespec);
+#endif
+    return rt_val_obj(o);
+}
+
+static rt_val pfs_stat_path(rt_val *a, int64_t n, const char *fname, int follow, int allow_fd)
+{
+    pfs_argc(fname, n, 1, 1);
+    pfs_path path;
+    pfs_get_path(a[0], fname, "path", allow_fd, &path);
+    struct stat st;
+    int r;
+    if (path.is_fd) r = fstat(path.fd, &st);
+    else r = follow ? stat(path.p, &st) : lstat(path.p, &st);
+    if (r != 0) pfs_error(errno, path.is_fd ? rt_val_none() : path.orig, rt_val_none());
+    return pfs_stat_val(&st);
+}
+
+static rt_val posix_stat(rt_val *a, int64_t n) { return pfs_stat_path(a, n, "stat", 1, 1); }
+static rt_val posix_lstat(rt_val *a, int64_t n) { return pfs_stat_path(a, n, "lstat", 0, 0); }
+
+static rt_val posix_fstat(rt_val *a, int64_t n)
+{
+    pfs_argc("fstat", n, 1, 1);
+    struct stat st;
+    if (fstat(pfs_int_arg(a[0]), &st) != 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return pfs_stat_val(&st);
+}
+
+/* ---------- the working directory, the user, links, directories ---------- */
+
+static rt_val pfs_getcwd(int is_bytes)
+{
+    char buf[PATH_MAX + 1];
+    if (!getcwd(buf, sizeof buf)) pfs_error(errno, rt_val_none(), rt_val_none());
+    return pfs_text(buf, (int64_t)strlen(buf), is_bytes);
+}
+
+static rt_val posix_getcwd(rt_val *a, int64_t n) { (void)a; pfs_argc("getcwd", n, 0, 0); return pfs_getcwd(0); }
+static rt_val posix_getcwdb(rt_val *a, int64_t n) { (void)a; pfs_argc("getcwdb", n, 0, 0); return pfs_getcwd(1); }
+static rt_val posix_getuid(rt_val *a, int64_t n) { (void)a; pfs_argc("getuid", n, 0, 0); return rt_val_int((rt_int)getuid()); }
+
+static rt_val posix_readlink(rt_val *a, int64_t n)
+{
+    pfs_argc("readlink", n, 1, 1);
+    pfs_path path;
+    pfs_get_path(a[0], "readlink", "path", 0, &path);
+    char buf[PATH_MAX + 1];
+    ssize_t len = readlink(path.p, buf, PATH_MAX);
+    if (len < 0) pfs_error(errno, path.orig, rt_val_none());
+    return pfs_text(buf, (int64_t)len, path.is_bytes);
+}
+
+static rt_val posix_mkdir(rt_val *a, int64_t n)
+{
+    pfs_argc("mkdir", n, 1, 2);
+    pfs_path path;
+    pfs_get_path(a[0], "mkdir", "path", 0, &path);
+    int mode = n > 1 ? pfs_int_arg(a[1]) : 0777;
+    if (mkdir(path.p, (mode_t)mode) != 0) pfs_error(errno, path.orig, rt_val_none());
+    return rt_val_none();
+}
+
+static rt_val posix_rmdir(rt_val *a, int64_t n)
+{
+    pfs_argc("rmdir", n, 1, 1);
+    pfs_path path;
+    pfs_get_path(a[0], "rmdir", "path", 0, &path);
+    if (rmdir(path.p) != 0) pfs_error(errno, path.orig, rt_val_none());
+    return rt_val_none();
+}
+
+static rt_val posix_unlink(rt_val *a, int64_t n)
+{
+    pfs_argc("unlink", n, 1, 1);
+    pfs_path path;
+    pfs_get_path(a[0], "unlink", "path", 0, &path);
+    if (unlink(path.p) != 0) pfs_error(errno, path.orig, rt_val_none());
+    return rt_val_none();
+}
+
+static rt_val posix_rename(rt_val *a, int64_t n)
+{
+    pfs_argc("rename", n, 2, 2);
+    pfs_path src, dst;
+    pfs_get_path(a[0], "rename", "src", 0, &src);
+    pfs_get_path(a[1], "rename", "dst", 0, &dst);
+    if (rename(src.p, dst.p) != 0) pfs_error(errno, src.orig, dst.orig);
+    return rt_val_none();
+}
+
+static rt_val posix_fspath(rt_val *a, int64_t n)
+{
+    pfs_argc("fspath", n, 1, 1);
+    return pfs_fspath_val(a[0]);
+}
+
+/* ---------- scandir ---------- */
+
+typedef struct { rt_obj hdr; char *path; int d_type; uint64_t ino; } pfs_entry;
+typedef struct { rt_obj hdr; rt_list *entries; int64_t pos; } pfs_scan;
+
+static rt_val pfs_entry_fn(rt_val *a, int64_t n, const char *meth, rt_class *cls, pfs_entry **out)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != cls) rt_fail_fmt("TypeError", "descriptor '%s' requires a 'posix.DirEntry' object", meth);
+    *out = (pfs_entry *)a[0].v.o;
+    return a[0];
+}
+
+static rt_class pfs_entry_class;
+
+static rt_val pfs_entry_stat_val(pfs_entry *e, rt_val self, int follow)
+{
+    struct stat st;
+    int r = follow ? stat(e->path, &st) : lstat(e->path, &st);
+    if (r != 0) pfs_error(errno, rt_val_getattr(self, rt_name_c("path")), rt_val_none());
+    return pfs_stat_val(&st);
+}
+
+/* is_dir / is_file / is_symlink: d_type when it settles the question, else a stat (ENOENT is False, as DirEntry_test_mode does) */
+static rt_val pfs_entry_test(rt_val *a, int64_t n, const char *meth, int dt_want, mode_t fmt_want, int symlink_test)
+{
+    pfs_entry *e;
+    rt_val self = pfs_entry_fn(a, n, meth, &pfs_entry_class, &e);
+    pfs_argc(meth, n - 1, 0, 1);
+    int follow = n > 1 ? rt_val_truthy(a[1]) : 1;
+    if (symlink_test) follow = 0;
+    if (e->d_type != DT_UNKNOWN && !(e->d_type == DT_LNK && follow)) return rt_val_bool(e->d_type == dt_want);
+    struct stat st;
+    int r = follow ? stat(e->path, &st) : lstat(e->path, &st);
+    if (r != 0) {
+        if (errno == ENOENT) return rt_val_bool(0);
+        pfs_error(errno, rt_val_getattr(self, rt_name_c("path")), rt_val_none());
+    }
+    return rt_val_bool((st.st_mode & S_IFMT) == fmt_want);
+}
+
+static rt_val pfs_entry_is_dir(rt_val *a, int64_t n) { return pfs_entry_test(a, n, "is_dir", DT_DIR, S_IFDIR, 0); }
+static rt_val pfs_entry_is_file(rt_val *a, int64_t n) { return pfs_entry_test(a, n, "is_file", DT_REG, S_IFREG, 0); }
+static rt_val pfs_entry_is_symlink(rt_val *a, int64_t n) { return pfs_entry_test(a, n, "is_symlink", DT_LNK, S_IFLNK, 1); }
+
+static rt_val pfs_entry_stat(rt_val *a, int64_t n)
+{
+    pfs_entry *e;
+    rt_val self = pfs_entry_fn(a, n, "stat", &pfs_entry_class, &e);
+    pfs_argc("stat", n - 1, 0, 1);
+    return pfs_entry_stat_val(e, self, n > 1 ? rt_val_truthy(a[1]) : 1);
+}
+
+static rt_val pfs_entry_inode(rt_val *a, int64_t n)
+{
+    pfs_entry *e;
+    pfs_entry_fn(a, n, "inode", &pfs_entry_class, &e);
+    return rt_val_int((rt_int)e->ino);
+}
+
+static rt_val pfs_entry_fspath(rt_val *a, int64_t n)
+{
+    pfs_entry *e;
+    pfs_entry_fn(a, n, "__fspath__", &pfs_entry_class, &e);
+    return rt_val_getattr(a[0], rt_name_c("path"));
+}
+
+static rt_val pfs_entry_repr(rt_val *a, int64_t n)
+{
+    pfs_entry *e;
+    pfs_entry_fn(a, n, "__repr__", &pfs_entry_class, &e);
+    rt_str r = rt_val_repr(rt_val_getattr(a[0], rt_name_c("name")));
+    size_t mark = g_sb.len;
+    sb_puts("<DirEntry ");
+    sb_put(r.p, (size_t)r.len);
+    sb_putc('>');
+    return rt_val_str(sb_take(mark));
+}
+
+#define PFS_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
+#define PFS_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+PFS_FUNC(pfsf_is_dir, pfs_entry_is_dir, "DirEntry.is_dir");
+PFS_FUNC(pfsf_is_file, pfs_entry_is_file, "DirEntry.is_file");
+PFS_FUNC(pfsf_is_symlink, pfs_entry_is_symlink, "DirEntry.is_symlink");
+PFS_FUNC(pfsf_entry_stat, pfs_entry_stat, "DirEntry.stat");
+PFS_FUNC(pfsf_inode, pfs_entry_inode, "DirEntry.inode");
+PFS_FUNC(pfsf_entry_fspath, pfs_entry_fspath, "DirEntry.__fspath__");
+PFS_FUNC(pfsf_entry_repr, pfs_entry_repr, "DirEntry.__repr__");
+static rt_slot pfs_entry_slots[] = {
+    PFS_SLOT("is_dir", pfsf_is_dir), PFS_SLOT("is_file", pfsf_is_file), PFS_SLOT("is_symlink", pfsf_is_symlink), PFS_SLOT("stat", pfsf_entry_stat),
+    PFS_SLOT("inode", pfsf_inode), PFS_SLOT("__fspath__", pfsf_entry_fspath), PFS_SLOT("__repr__", pfsf_entry_repr),
+};
+static rt_class pfs_entry_class = { .name = "DirEntry", .slots = pfs_entry_slots, .nslots = 7, .size = sizeof(pfs_entry) };
+
+static rt_class pfs_scan_class;
+
+static pfs_scan *pfs_scan_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &pfs_scan_class) rt_fail_fmt("TypeError", "descriptor '%s' requires a 'posix.ScandirIterator' object", meth);
+    return (pfs_scan *)a[0].v.o;
+}
+
+static rt_val pfs_scan_iter(rt_val *a, int64_t n) { pfs_scan_self(a, n, "__iter__"); return a[0]; }
+
+static rt_val pfs_scan_next(rt_val *a, int64_t n)
+{
+    pfs_scan *s = pfs_scan_self(a, n, "__next__");
+    if (!s->entries || s->pos >= s->entries->len) {
+        s->entries = NULL;
+        rt_fail("StopIteration", "");
+    }
+    return rt_list_item(s->entries, s->pos++);
+}
+
+static rt_val pfs_scan_close(rt_val *a, int64_t n) { pfs_scan *s = pfs_scan_self(a, n, "close"); s->entries = NULL; return rt_val_none(); }
+static rt_val pfs_scan_enter(rt_val *a, int64_t n) { pfs_scan_self(a, n, "__enter__"); return a[0]; }
+static rt_val pfs_scan_exit(rt_val *a, int64_t n) { pfs_scan *s = pfs_scan_self(a, n, "__exit__"); s->entries = NULL; return rt_val_none(); }
+
+PFS_FUNC(pfsf_scan_iter, pfs_scan_iter, "ScandirIterator.__iter__");
+PFS_FUNC(pfsf_scan_next, pfs_scan_next, "ScandirIterator.__next__");
+PFS_FUNC(pfsf_scan_close, pfs_scan_close, "ScandirIterator.close");
+PFS_FUNC(pfsf_scan_enter, pfs_scan_enter, "ScandirIterator.__enter__");
+PFS_FUNC(pfsf_scan_exit, pfs_scan_exit, "ScandirIterator.__exit__");
+static rt_slot pfs_scan_slots[] = {
+    PFS_SLOT("__iter__", pfsf_scan_iter), PFS_SLOT("__next__", pfsf_scan_next), PFS_SLOT("close", pfsf_scan_close),
+    PFS_SLOT("__enter__", pfsf_scan_enter), PFS_SLOT("__exit__", pfsf_scan_exit),
+};
+static rt_class pfs_scan_class = { .name = "ScandirIterator", .slots = pfs_scan_slots, .nslots = 5, .size = sizeof(pfs_scan) };
+
+static rt_val posix_scandir(rt_val *a, int64_t n)
+{
+    pfs_argc("scandir", n, 0, 1);
+    pfs_path path;
+    if (n == 0 || a[0].tag == RT_T_NONE) pfs_get_path(rt_val_str(make_str(".", 1)), "scandir", "path", 0, &path);
+    else pfs_get_path(a[0], "scandir", "path", 0, &path);
+    DIR *d = opendir(path.p);
+    if (!d) pfs_error(errno, path.orig, rt_val_none());
+    rt_list *entries = rt_list_new();
+    size_t plen = (size_t)path.len;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *nm = de->d_name;
+        if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) continue;
+        size_t nlen = strlen(nm);
+        pfs_entry *e = (pfs_entry *)rt_obj_new(&pfs_entry_class, sizeof(pfs_entry));
+        int slash = plen > 0 && path.p[plen - 1] != '/';
+        e->path = rt_alloc(plen + (size_t)slash + nlen + 1);
+        memcpy(e->path, path.p, plen);
+        if (slash) e->path[plen] = '/';
+        memcpy(e->path + plen + (size_t)slash, nm, nlen + 1);
+        e->d_type = de->d_type;
+        e->ino = (uint64_t)de->d_ino;
+        pfs_put(&e->hdr, "name", pfs_text(nm, (int64_t)nlen, path.is_bytes));
+        pfs_put(&e->hdr, "path", pfs_text(e->path, (int64_t)(plen + (size_t)slash + nlen), path.is_bytes));
+        rt_list_append(entries, rt_val_obj(&e->hdr));
+    }
+    closedir(d);
+    pfs_scan *s = (pfs_scan *)rt_obj_new(&pfs_scan_class, sizeof(pfs_scan));
+    s->entries = entries;
+    return rt_val_obj(&s->hdr);
+}
+
+/* ---------- processes ---------- */
+
+static void pfs_run_callbacks(rt_list *l, int reverse)
+{
+    if (!l) return;
+    for (int64_t i = 0; i < l->len; i++) rt_val_call(rt_list_item(l, reverse ? l->len - 1 - i : i), NULL, 0);
+}
+
+static rt_val posix_fork(rt_val *a, int64_t n)
+{
+    (void)a;
+    pfs_argc("fork", n, 0, 0);
+    pfs_run_callbacks(pfs_fork_before, 1);
+    pid_t pid = fork();
+    if (pid < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    pfs_run_callbacks(pid == 0 ? pfs_fork_child : pfs_fork_parent, 0);
+    return rt_val_int((rt_int)pid);
+}
+
+static char **pfs_argv(rt_val v, const char *fname)
+{
+    if (v.tag != RT_T_LIST && v.tag != RT_T_TUPLE) rt_fail_fmt("TypeError", "%s() arg 2 must be tuple or list", fname);
+    int64_t len = v.tag == RT_T_LIST ? v.v.l->len : v.v.t->len;
+    if (v.tag == RT_T_LIST && v.v.l->kind != RT_LIST_VAL) rt_list_box(v.v.l);
+    const rt_val *items = v.tag == RT_T_LIST ? v.v.l->u.v : v.v.t->items;
+    if (len < 1) rt_fail_fmt("ValueError", "%s() arg 2 must not be empty", fname);
+    char **argv = rt_alloc((size_t)(len + 1) * sizeof *argv);
+    for (int64_t i = 0; i < len; i++) {
+        pfs_path p;
+        pfs_get_path(items[i], fname, "args", 0, &p);
+        argv[i] = p.p;
+    }
+    argv[len] = NULL;
+    if (argv[0][0] == 0) rt_fail_fmt("ValueError", "%s() arg 2 first element cannot be empty", fname);
+    return argv;
+}
+
+static rt_val posix_execv(rt_val *a, int64_t n)
+{
+    pfs_argc("execv", n, 2, 2);
+    pfs_path path;
+    pfs_get_path(a[0], "execv", "path", 0, &path);
+    char **argv = pfs_argv(a[1], "execv");
+    execv(path.p, argv);
+    pfs_error(errno, rt_val_none(), rt_val_none());
+}
+
+static rt_val posix_execve(rt_val *a, int64_t n)
+{
+    pfs_argc("execve", n, 3, 3);
+    pfs_path path;
+    pfs_get_path(a[0], "execve", "path", 0, &path);
+    char **argv = pfs_argv(a[1], "execve");
+    if (a[2].tag != RT_T_DICT) rt_fail("TypeError", "execve: environment must be a mapping object");
+    rt_dict *d = a[2].v.d;
+    char **envp = rt_alloc((size_t)(d->len + 1) * sizeof *envp);
+    int64_t k = 0;
+    for (int64_t i = 0; i < d->nent; i++) {
+        const rt_dict_entry *e = &d->ent[i];
+        if (e->key.tag == RT_T_DUMMY) continue;
+        pfs_path key, val;
+        pfs_get_path(e->key, "execve", "environment key", 0, &key);
+        pfs_get_path(e->value, "execve", "environment value", 0, &val);
+        if (memchr(key.p, '=', (size_t)key.len)) rt_fail("ValueError", "illegal environment variable name");
+        char *kv = rt_alloc((size_t)(key.len + val.len) + 2);
+        memcpy(kv, key.p, (size_t)key.len);
+        kv[key.len] = '=';
+        memcpy(kv + key.len + 1, val.p, (size_t)val.len + 1);
+        envp[k++] = kv;
+    }
+    envp[k] = NULL;
+    execve(path.p, argv, envp);
+    pfs_error(errno, rt_val_none(), rt_val_none());
+}
+
+static rt_val posix_waitpid(rt_val *a, int64_t n)
+{
+    pfs_argc("waitpid", n, 2, 2);
+    pid_t pid = (pid_t)pfs_int_arg(a[0]);
+    int options = pfs_int_arg(a[1]), status = 0;
+    pid_t res;
+    do {
+        res = waitpid(pid, &status, options);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    rt_tuple *t = rt_tuple_new(2);
+    t->items[0] = rt_val_int((rt_int)res);
+    t->items[1] = rt_val_int((rt_int)status);
+    return rt_val_tuple(t);
+}
+
+static rt_val posix_waitstatus_to_exitcode(rt_val *a, int64_t n)
+{
+    pfs_argc("waitstatus_to_exitcode", n, 1, 1);
+    int status = pfs_int_arg(a[0]);
+    if (WIFEXITED(status)) return rt_val_int((rt_int)WEXITSTATUS(status));
+    if (WIFSIGNALED(status)) return rt_val_int(-(rt_int)WTERMSIG(status));
+    rt_fail_fmt("ValueError", "invalid wait status: %d", status);
+}
+
+static rt_val posix_wifstopped(rt_val *a, int64_t n)
+{
+    pfs_argc("WIFSTOPPED", n, 1, 1);
+    int status = pfs_int_arg(a[0]);                       /* the macro takes the address of its argument */
+    return rt_val_bool(WIFSTOPPED(status));
+}
+
+SYS_FUNC(posixf_stat, posix_stat, "stat");
+SYS_FUNC(posixf_lstat, posix_lstat, "lstat");
+SYS_FUNC(posixf_fstat, posix_fstat, "fstat");
+SYS_FUNC(posixf_getcwd, posix_getcwd, "getcwd");
+SYS_FUNC(posixf_getcwdb, posix_getcwdb, "getcwdb");
+SYS_FUNC(posixf_getuid, posix_getuid, "getuid");
+SYS_FUNC(posixf_readlink, posix_readlink, "readlink");
+SYS_FUNC(posixf_mkdir, posix_mkdir, "mkdir");
+SYS_FUNC(posixf_rmdir, posix_rmdir, "rmdir");
+SYS_FUNC(posixf_unlink, posix_unlink, "unlink");
+SYS_FUNC(posixf_rename, posix_rename, "rename");
+SYS_FUNC(posixf_fspath, posix_fspath, "fspath");
+SYS_FUNC(posixf_scandir, posix_scandir, "scandir");
+SYS_FUNC(posixf_fork, posix_fork, "fork");
+SYS_FUNC(posixf_execv, posix_execv, "execv");
+SYS_FUNC(posixf_execve, posix_execve, "execve");
+SYS_FUNC(posixf_waitpid, posix_waitpid, "waitpid");
+SYS_FUNC(posixf_waitstatus_to_exitcode, posix_waitstatus_to_exitcode, "waitstatus_to_exitcode");
+SYS_FUNC(posixf_wifstopped, posix_wifstopped, "WIFSTOPPED");
+static rt_val posix_open(rt_val *a, int64_t n)
+{
+    pfs_argc("open", n, 2, 3);
+    pfs_path p;
+    pfs_get_path(a[0], "open", "path", 0, &p);
+    int flags = pfs_int_arg(a[1]);
+    int mode = n > 2 ? pfs_int_arg(a[2]) : 0777;
+    int fd;
+    do {
+        fd = open(p.p, flags | O_CLOEXEC, mode);                  /* as CPython, the descriptor is not inherited */
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) pfs_error(errno, p.orig, rt_val_none());
+    return rt_val_int((rt_int)fd);
+}
+static rt_val posix_close(rt_val *a, int64_t n)
+{
+    pfs_argc("close", n, 1, 1);
+    if (close(pfs_int_arg(a[0])) < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_none();
+}
+static rt_val posix_read(rt_val *a, int64_t n)
+{
+    pfs_argc("read", n, 2, 2);
+    int fd = pfs_int_arg(a[0]);
+    if (a[1].tag != RT_T_INT && a[1].tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
+    if (a[1].v.i < 0) pfs_error(EINVAL, rt_val_none(), rt_val_none());
+    size_t len = (size_t)a[1].v.i;
+    char *buf = rt_alloc(len ? len : 1);
+    ssize_t got;
+    do {
+        got = read(fd, buf, len);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_bytes_from(buf, (int64_t)got);
+}
+static rt_val posix_write(rt_val *a, int64_t n)
+{
+    pfs_argc("write", n, 2, 2);
+    int fd = pfs_int_arg(a[0]);
+    if (a[1].tag != RT_T_BYTES && a[1].tag != RT_T_BYTEARRAY) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[1]));
+    ssize_t put;
+    do {
+        put = write(fd, a[1].v.by->p, (size_t)a[1].v.by->len);
+    } while (put < 0 && errno == EINTR);
+    if (put < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_int((rt_int)put);
+}
+static rt_val posix_access(rt_val *a, int64_t n)
+{
+    pfs_argc("access", n, 2, 2);
+    pfs_path p;
+    pfs_get_path(a[0], "access", "path", 0, &p);
+    int mode = pfs_int_arg(a[1]);
+    return rt_val_bool(access(p.p, mode) == 0);
+}
+static rt_val posix_chmod(rt_val *a, int64_t n)
+{
+    pfs_argc("chmod", n, 2, 2);
+    pfs_path p;
+    pfs_get_path(a[0], "chmod", "path", 0, &p);
+    int mode = pfs_int_arg(a[1]);
+    if (chmod(p.p, (mode_t)mode) < 0) pfs_error(errno, p.orig, rt_val_none());
+    return rt_val_none();
+}
+static rt_val posix_symlink(rt_val *a, int64_t n)
+{
+    pfs_argc("symlink", n, 2, 3);
+    pfs_path src, dst;
+    pfs_get_path(a[0], "symlink", "src", 0, &src);
+    pfs_get_path(a[1], "symlink", "dst", 0, &dst);
+    if (symlink(src.p, dst.p) < 0) pfs_error(errno, src.orig, dst.orig);
+    return rt_val_none();
+}
+static rt_val posix_lseek(rt_val *a, int64_t n)
+{
+    pfs_argc("lseek", n, 3, 3);
+    int fd = pfs_int_arg(a[0]);
+    off_t pos = (off_t)rt_val_as_int(a[1]);
+    int whence = pfs_int_arg(a[2]);
+    off_t res = lseek(fd, pos, whence);
+    if (res == (off_t)-1) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_int((rt_int)res);
+}
+static rt_val posix_listdir(rt_val *a, int64_t n)
+{
+    pfs_argc("listdir", n, 0, 1);
+    pfs_path p;
+    if (n == 0 || a[0].tag == RT_T_NONE) { p.p = "."; p.is_bytes = false; p.orig = cstr_val("."); }
+    else pfs_get_path(a[0], "listdir", "path", 0, &p);
+    DIR *d = opendir(p.p);
+    if (!d) pfs_error(errno, p.orig, rt_val_none());
+    rt_list *out = rt_list_new();
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        size_t nl = strlen(ent->d_name);
+        rt_list_append(out, p.is_bytes ? rt_bytes_from(ent->d_name, (int64_t)nl) : rt_val_str(make_str(ent->d_name, nl)));
+    }
+    closedir(d);
+    return rt_val_list(out);
+}
+SYS_FUNC(posixf_open, posix_open, "open");
+SYS_FUNC(posixf_close, posix_close, "close");
+SYS_FUNC(posixf_read, posix_read, "read");
+SYS_FUNC(posixf_write, posix_write, "write");
+SYS_FUNC(posixf_access, posix_access, "access");
+SYS_FUNC(posixf_chmod, posix_chmod, "chmod");
+SYS_FUNC(posixf_symlink, posix_symlink, "symlink");
+SYS_FUNC(posixf_lseek, posix_lseek, "lseek");
+SYS_FUNC(posixf_listdir, posix_listdir, "listdir");
+
+static void posix_fs_build(rt_obj *m)
+{
+    nm_set(m, "stat", sys_func_val(&posixf_stat));
+    nm_set(m, "lstat", sys_func_val(&posixf_lstat));
+    nm_set(m, "fstat", sys_func_val(&posixf_fstat));
+    nm_set(m, "getcwd", sys_func_val(&posixf_getcwd));
+    nm_set(m, "getcwdb", sys_func_val(&posixf_getcwdb));
+    nm_set(m, "getuid", sys_func_val(&posixf_getuid));
+    nm_set(m, "readlink", sys_func_val(&posixf_readlink));
+    nm_set(m, "mkdir", sys_func_val(&posixf_mkdir));
+    nm_set(m, "rmdir", sys_func_val(&posixf_rmdir));
+    nm_set(m, "unlink", sys_func_val(&posixf_unlink));
+    nm_set(m, "remove", sys_func_val(&posixf_unlink));
+    nm_set(m, "rename", sys_func_val(&posixf_rename));
+    nm_set(m, "fspath", sys_func_val(&posixf_fspath));
+    nm_set(m, "scandir", sys_func_val(&posixf_scandir));
+    nm_set(m, "fork", sys_func_val(&posixf_fork));
+    nm_set(m, "execv", sys_func_val(&posixf_execv));
+    nm_set(m, "execve", sys_func_val(&posixf_execve));
+    nm_set(m, "waitpid", sys_func_val(&posixf_waitpid));
+    nm_set(m, "waitstatus_to_exitcode", sys_func_val(&posixf_waitstatus_to_exitcode));
+    nm_set(m, "WIFSTOPPED", sys_func_val(&posixf_wifstopped));
+    nm_set(m, "open", sys_func_val(&posixf_open));
+    nm_set(m, "close", sys_func_val(&posixf_close));
+    nm_set(m, "read", sys_func_val(&posixf_read));
+    nm_set(m, "write", sys_func_val(&posixf_write));
+    nm_set(m, "access", sys_func_val(&posixf_access));
+    nm_set(m, "chmod", sys_func_val(&posixf_chmod));
+    nm_set(m, "symlink", sys_func_val(&posixf_symlink));
+    nm_set(m, "lseek", sys_func_val(&posixf_lseek));
+    nm_set(m, "listdir", sys_func_val(&posixf_listdir));
+    nm_set(m, "error", rt_val_class(&rt_exc_OSError));
+    nm_set(m, "stat_result", rt_val_class(&pfs_stat_result_class));
+    nm_set(m, "DirEntry", rt_val_class(&pfs_entry_class));
+    nm_set(m, "O_RDONLY", rt_val_int(O_RDONLY));
+    nm_set(m, "O_WRONLY", rt_val_int(O_WRONLY));
+    nm_set(m, "O_RDWR", rt_val_int(O_RDWR));
+    nm_set(m, "O_NONBLOCK", rt_val_int(O_NONBLOCK));
+    nm_set(m, "O_APPEND", rt_val_int(O_APPEND));
+    nm_set(m, "O_CREAT", rt_val_int(O_CREAT));
+    nm_set(m, "O_EXCL", rt_val_int(O_EXCL));
+    nm_set(m, "O_TRUNC", rt_val_int(O_TRUNC));
+    nm_set(m, "O_CLOEXEC", rt_val_int(O_CLOEXEC));
+    nm_set(m, "F_OK", rt_val_int(F_OK));
+    nm_set(m, "R_OK", rt_val_int(R_OK));
+    nm_set(m, "W_OK", rt_val_int(W_OK));
+    nm_set(m, "X_OK", rt_val_int(X_OK));
+    nm_set(m, "SEEK_SET", rt_val_int(SEEK_SET));
+    nm_set(m, "SEEK_CUR", rt_val_int(SEEK_CUR));
+    nm_set(m, "SEEK_END", rt_val_int(SEEK_END));
+}

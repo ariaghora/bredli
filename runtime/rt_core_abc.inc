@@ -1,0 +1,277 @@
+/* canopy runtime: the native core `_abc` (docs/DESIGN.md, "Native cores"). Included by rt.c after rt_core_sha2.inc.
+ *
+ * The C accelerator of Lib/abc.py (Modules/_abc.c): get_cache_token, _abc_init, _abc_register, _abc_instancecheck, _abc_subclasscheck, _get_dump,
+ * _reset_registry and _reset_caches, with the algorithm and the error texts of _abc.c. `class ABCMeta(type)` of abc.py is CPython's own source.
+ * Differences (docs/GAPS.md): the registry and the caches hold the classes themselves (CPython holds weak references, and canopy never frees a class,
+ * so a reference never goes dead); `_get_dump` returns sets of classes, not of weakref objects; `Py_TPFLAGS_SEQUENCE` / `MAPPING` (`__abc_tpflags__`,
+ * only read by `match`) are dropped; `cls.__subclasses__()` is answered from the list of classes made at run time (cls_created), which holds every
+ * class that can derive from an ABC. Instantiating a class whose own `__abstractmethods__` is not empty is refused in cls_alloc (abc_check_abstract),
+ * as object_new does. */
+
+typedef struct {
+    rt_obj hdr;
+    rt_val registry, cache, negative;       /* sets of classes */
+    int64_t negative_version;
+} abc_data;
+
+static rt_class abc_data_class = { .name = "_abc_data", .size = sizeof(abc_data) };
+static int64_t abc_counter;                  /* abc_invalidation_counter */
+
+static const rt_name *abc_nm(const char *s) { return rt_name_c(s); }
+
+static void abc_argc(const char *fname, int64_t n, int64_t want)
+{
+    if (n == want) return;
+    if (want == 1) rt_fail_fmt("TypeError", "%s() takes exactly one argument (%lld given)", fname, (long long)n);
+    rt_fail_fmt("TypeError", "%s() takes exactly %lld arguments (%lld given)", fname, (long long)want, (long long)n);
+}
+
+static abc_data *abc_get_impl(rt_val cls)
+{
+    rt_val impl = rt_val_getattr(cls, abc_nm("_abc_impl"));
+    if (impl.tag != RT_T_OBJ || impl.v.o->cls != &abc_data_class) rt_fail("TypeError", "_abc_impl is set to a wrong type");
+    return (abc_data *)impl.v.o;
+}
+
+static bool abc_in(rt_val set, rt_val c) { return rt_set_has(set.v.st, c); }
+
+static rt_val abc_call1(rt_val recv, const char *meth, rt_val arg)
+{
+    rt_val f = rt_val_getattr(recv, abc_nm(meth));
+    return rt_val_call(f, &arg, 1);
+}
+
+static bool abc_isabstract(rt_val v)
+{
+    rt_val flag = rt_val_getattr_default(v, abc_nm("__isabstractmethod__"), rt_val_bool(0));
+    return rt_val_truthy(flag);
+}
+
+/* compute_abstract_methods of _abc.c */
+static void abc_compute_abstracts(rt_val self)
+{
+    rt_val abstracts = rt_set_empty(0);
+    rt_val ns = rt_val_getattr(self, abc_nm("__dict__"));
+    if (ns.tag == RT_T_DICT) {
+        rt_dict *d = ns.v.d;
+        for (int64_t i = 0; i < d->nent; i++) {
+            const rt_dict_entry *e = &d->ent[i];
+            if (e->key.tag == RT_T_DUMMY) continue;
+            if (abc_isabstract(e->value)) rt_set_add(abstracts.v.st, e->key);
+        }
+    }
+    rt_val bases = rt_val_getattr(self, abc_nm("__bases__"));
+    if (bases.tag == RT_T_TUPLE) {
+        for (int64_t i = 0; i < bases.v.t->len; i++) {
+            rt_val base_abs = rt_val_getattr_default(bases.v.t->items[i], abc_nm("__abstractmethods__"), rt_val_none());
+            if (base_abs.tag == RT_T_NONE) continue;
+            rt_iter it = rt_val_iter(base_abs);
+            rt_val key;
+            while (rt_iter_next(&it, &key)) {
+                if (key.tag != RT_T_STR) continue;
+                rt_val value = rt_val_getattr_default(self, rt_name_intern(*key.v.s), rt_val_none());
+                if (abc_isabstract(value)) rt_set_add(abstracts.v.st, key);
+            }
+        }
+    }
+    rt_val_setattr(self, abc_nm("__abstractmethods__"), rt_set_from(abstracts, 1));
+}
+
+static rt_val abc_get_cache_token(rt_val *a, int64_t n)
+{
+    (void)a;
+    abc_argc("get_cache_token", n, 0);
+    return rt_val_int(abc_counter);
+}
+
+static rt_val abc_f_init(rt_val *a, int64_t n)
+{
+    abc_argc("_abc_init", n, 1);
+    abc_live = 1;
+    abc_compute_abstracts(a[0]);
+    rt_obj *o = rt_obj_new(&abc_data_class, sizeof(abc_data));
+    abc_data *d = (abc_data *)o;
+    d->registry = rt_set_empty(0);
+    d->cache = rt_set_empty(0);
+    d->negative = rt_set_empty(0);
+    d->negative_version = abc_counter;
+    rt_val_setattr(a[0], abc_nm("_abc_impl"), rt_val_obj(o));
+    if (a[0].tag == RT_T_CLASS && ntab_find((const ntab *)a[0].v.c->extra, abc_nm("__abc_tpflags__"))) rt_val_delattr(a[0], abc_nm("__abc_tpflags__"));
+    return rt_val_none();
+}
+
+static rt_val abc_f_register(rt_val *a, int64_t n)
+{
+    abc_argc("_abc_register", n, 2);
+    rt_val self = a[0], subclass = a[1];
+    if (subclass.tag != RT_T_CLASS) rt_fail("TypeError", "Can only register classes");
+    if (rt_issubclass(subclass, self)) return subclass;                 /* already a subclass */
+    if (rt_issubclass(self, subclass)) rt_fail("RuntimeError", "Refusing to create an inheritance cycle");
+    abc_data *d = abc_get_impl(self);
+    rt_set_add(d->registry.v.st, subclass);
+    abc_counter++;                                                      /* invalidate negative caches */
+    return subclass;
+}
+
+static rt_val abc_f_instancecheck(rt_val *a, int64_t n)
+{
+    abc_argc("_abc_instancecheck", n, 2);
+    rt_val self = a[0], instance = a[1];
+    abc_data *d = abc_get_impl(self);
+    rt_val subclass = rt_val_getattr(instance, abc_nm("__class__"));
+    if (abc_in(d->cache, subclass)) return rt_val_bool(1);
+    rt_val subtype = instance.tag == RT_T_BIG ? rt_val_class(&rt_type_int) : rt_val_type(instance);
+    if (rt_val_is(subtype, subclass)) {
+        if (d->negative_version == abc_counter && abc_in(d->negative, subclass)) return rt_val_bool(0);
+        return abc_call1(self, "__subclasscheck__", subclass);
+    }
+    rt_val result = abc_call1(self, "__subclasscheck__", subclass);
+    if (rt_val_truthy(result)) return result;
+    return abc_call1(self, "__subclasscheck__", subtype);
+}
+
+static rt_val abc_f_subclasscheck(rt_val *a, int64_t n)
+{
+    abc_argc("_abc_subclasscheck", n, 2);
+    rt_val self = a[0], subclass = a[1];
+    if (subclass.tag != RT_T_CLASS) rt_fail("TypeError", "issubclass() arg 1 must be a class");
+    abc_data *d = abc_get_impl(self);
+    if (abc_in(d->cache, subclass)) return rt_val_bool(1);
+    if (d->negative_version < abc_counter) {
+        d->negative = rt_set_empty(0);
+        d->negative_version = abc_counter;
+    } else if (abc_in(d->negative, subclass)) {
+        return rt_val_bool(0);
+    }
+    /* the subclass hook */
+    rt_val hook;
+    if (self.tag == RT_T_CLASS && class_find(self.v.c, abc_nm("__subclasshook__"), &hook)) {
+        rt_val ok = abc_call1(self, "__subclasshook__", subclass);
+        if (ok.tag == RT_T_BOOL) {
+            if (ok.v.i) {
+                rt_set_add(d->cache.v.st, subclass);
+                return rt_val_bool(1);
+            }
+            rt_set_add(d->negative.v.st, subclass);
+            return rt_val_bool(0);
+        }
+        if (!rt_val_is(ok, rt_not_implemented())) rt_fail("AssertionError", "__subclasshook__ must return either False, True, or NotImplemented");
+    }
+    /* a direct subclass */
+    if (rt_class_is_subclass(subclass.v.c, self.v.c)) {
+        rt_set_add(d->cache.v.st, subclass);
+        return rt_val_bool(1);
+    }
+    /* the registry */
+    rt_val reg = rt_set_from(d->registry, 0);
+    rt_iter it = rt_val_iter(reg);
+    rt_val rkey;
+    while (rt_iter_next(&it, &rkey)) {
+        if (rt_issubclass(subclass, rkey)) {
+            rt_set_add(d->cache.v.st, subclass);
+            return rt_val_bool(1);
+        }
+    }
+    /* the subclasses of the class */
+    if (cls_created) {
+        for (int64_t i = 0; i < cls_created->len; i++) {
+            rt_val scls = rt_list_item(cls_created, i);
+            bool direct = false;
+            for (int32_t k = 0; k < scls.v.c->nbases; k++) if (scls.v.c->bases[k] == self.v.c) direct = true;
+            if (direct && rt_issubclass(subclass, scls)) {
+                rt_set_add(d->cache.v.st, subclass);
+                return rt_val_bool(1);
+            }
+        }
+    }
+    rt_set_add(d->negative.v.st, subclass);
+    return rt_val_bool(0);
+}
+
+static rt_val abc_f_get_dump(rt_val *a, int64_t n)
+{
+    abc_argc("_get_dump", n, 1);
+    abc_data *d = abc_get_impl(a[0]);
+    rt_tuple *t = rt_tuple_new(4);
+    t->items[0] = rt_set_from(d->registry, 0);
+    t->items[1] = rt_set_from(d->cache, 0);
+    t->items[2] = rt_set_from(d->negative, 0);
+    t->items[3] = rt_val_int(d->negative_version);
+    return rt_val_tuple(t);
+}
+
+static rt_val abc_f_reset_registry(rt_val *a, int64_t n)
+{
+    abc_argc("_reset_registry", n, 1);
+    abc_data *d = abc_get_impl(a[0]);
+    d->registry = rt_set_empty(0);
+    return rt_val_none();
+}
+
+static rt_val abc_f_reset_caches(rt_val *a, int64_t n)
+{
+    abc_argc("_reset_caches", n, 1);
+    abc_data *d = abc_get_impl(a[0]);
+    d->cache = rt_set_empty(0);
+    d->negative = rt_set_empty(0);
+    return rt_val_none();
+}
+
+/* object_new's check: a class whose own `__abstractmethods__` is not empty cannot be instantiated */
+static void abc_check_abstract(rt_class *c)
+{
+    const ntab_ent *e = ntab_find((const ntab *)c->extra, abc_nm("__abstractmethods__"));
+    if (!e || e->v.tag != RT_T_SET || e->v.v.st->used == 0) return;
+    rt_list *names = rt_list_new();
+    rt_iter it = rt_val_iter(e->v);
+    rt_val k;
+    while (rt_iter_next(&it, &k)) rt_list_append(names, k);
+    rt_list_sort_kw(names, rt_val_none(), rt_val_bool(0));
+    size_t len = 128 + strlen(c->name);
+    for (int64_t i = 0; i < names->len; i++) {
+        rt_val nm = rt_list_item(names, i);
+        len += (nm.tag == RT_T_STR ? (size_t)nm.v.s->len : 0) + 4;
+    }
+    char *buf = rt_alloc(len);
+    size_t pos = (size_t)snprintf(buf, len, "Can't instantiate abstract class %s without an implementation for abstract method%s ", c->name, names->len > 1 ? "s" : "");
+    for (int64_t i = 0; i < names->len; i++) {
+        if (i) { buf[pos++] = ','; buf[pos++] = ' '; }
+        buf[pos++] = '\'';
+        rt_val nm = rt_list_item(names, i);
+        if (nm.tag == RT_T_STR) {
+            memcpy(buf + pos, nm.v.s->p, (size_t)nm.v.s->len);
+            pos += (size_t)nm.v.s->len;
+        }
+        buf[pos++] = '\'';
+    }
+    buf[pos] = 0;
+    rt_fail("TypeError", buf);
+}
+
+#define ABC_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
+ABC_FUNC(abcf_get_cache_token, abc_get_cache_token, "get_cache_token");
+ABC_FUNC(abcf_init, abc_f_init, "_abc_init");
+ABC_FUNC(abcf_register, abc_f_register, "_abc_register");
+ABC_FUNC(abcf_instancecheck, abc_f_instancecheck, "_abc_instancecheck");
+ABC_FUNC(abcf_subclasscheck, abc_f_subclasscheck, "_abc_subclasscheck");
+ABC_FUNC(abcf_get_dump, abc_f_get_dump, "_get_dump");
+ABC_FUNC(abcf_reset_registry, abc_f_reset_registry, "_reset_registry");
+ABC_FUNC(abcf_reset_caches, abc_f_reset_caches, "_reset_caches");
+
+static void nm_build__abc(rt_obj *m)
+{
+    nm_set(m, "get_cache_token", sys_func_val(&abcf_get_cache_token));
+    nm_set(m, "_abc_init", sys_func_val(&abcf_init));
+    nm_set(m, "_abc_register", sys_func_val(&abcf_register));
+    nm_set(m, "_abc_instancecheck", sys_func_val(&abcf_instancecheck));
+    nm_set(m, "_abc_subclasscheck", sys_func_val(&abcf_subclasscheck));
+    nm_set(m, "_get_dump", sys_func_val(&abcf_get_dump));
+    nm_set(m, "_reset_registry", sys_func_val(&abcf_reset_registry));
+    nm_set(m, "_reset_caches", sys_func_val(&abcf_reset_caches));
+}
+
+void rt_reg_mod__abc(void)
+{
+    rt_native_register("_abc", nm_build__abc);
+    rt_abc_check_abstract_hook = abc_check_abstract;
+}

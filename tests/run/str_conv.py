@@ -1,0 +1,17 @@
+# str() of ints, negatives, bools, None, floats and strings, and results used in concat
+print(str(42), str(-7), str(0), str(-0))
+print(str(True), str(False), str(None))
+print(str(1.5), str(-2.0), str(0.1), str(100.0))
+print(str('x'), str(''), len(str('')))
+print(str(9223372036854775807))
+print(str(-9223372036854775807 - 1))
+print('n=' + str(5) + ', f=' + str(2.5) + ', b=' + str(True))
+x: int = 123
+print(str(x) + str(x), len(str(x) + str(x)))
+print(str(x) == '123', str(x) != '123')
+print(str(x * -1) < str(x))
+print(str(1 / 4), str(10 // 3), str(10 % 3), str(2 ** 10))
+print(str(1 < 2) + str(2 < 1))
+print(str(str(5)))
+print(str(3) + str(4) == '34')
+print(len(str(77)) + 1)

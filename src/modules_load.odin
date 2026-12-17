@@ -1,0 +1,3704 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+// Milestone 4 and F7 (docs/DESIGN.md M4 "Modules", "Road to the stdlib"): modules, packages and the Lib search path.
+//
+// Every module the program can reach is parsed (the main file's folder first, then CPython 3.15's Lib/), and its
+// top-level statements are expanded in place at the import that runs it first, with module-level names mangled with a
+// per-module prefix and `__name__` turned into a string literal. The result is one flat module for the checker and the
+// emitter, so function and class types and specialisation work across modules exactly as locally.
+//
+// What decides where a module body goes (CPython runs it once, at the first import that executes; src/modules_dyn.odin):
+//   * a module whose body is only definitions and constants (`ld_inert`) is hoisted to the start of the program;
+//   * otherwise the body is expanded right there when the first import the loader meets is at a fixed place (an
+//     unconditional top-level statement of the main module or of a module that itself runs in place), with its `def`s
+//     and classes lifted in front of the enclosing top-level statement when the import is inside a block;
+//   * otherwise (the first import is inside a reachable function, an `if`, a loop or an `except` block, or another
+//     dynamic module) the body becomes `__canopy_init_m<N>()` with a started flag, and every import of it calls that
+//     function (`ld_expand_dynamic`, `ld_visit_module`, `ld_visit_module_func`);
+//   * an import of a module that CPython cannot find raises ModuleNotFoundError at run time (the statement becomes a
+//     `raise`), and a C module without a native core raises it too when the import is inside a `try` that catches
+//     ImportError in a CPython Lib module (the pure Python fallback runs), and is a compile error otherwise.
+
+Ld_Export_Kind :: enum u8 {
+	Func,
+	Class,
+	Global,
+	Imported,
+}
+
+Ld_Export :: struct {
+	kind:    Ld_Export_Kind,
+	mangled: u32,
+	order:   int, // index of the top-level statement of the module that binds the name (the circular import of a parent package)
+}
+
+Ld_Bind_Kind :: enum u8 {
+	Alias, // the name is a module: `import a.b`, `import a.b as c`, `from p import sub`
+	Attr, // `from m import n [as k]`: the name n of module `target`
+	Star, // `from m import *`
+	Native, // math, sys or typing: the checker knows these
+}
+
+Ld_Bind :: struct {
+	kind:   Ld_Bind_Kind,
+	name:   u32, // the name the statement binds
+	target: int, // module index (Alias, Attr, Star)
+	attr:   u32, // Attr: the imported name; Native: the name taken from the native module (0 for `import math`)
+	native: u32, // Native: interned name of the module
+	alias:  u32, // Native: the `as` name as written (0 when absent)
+	star:   bool, // Native: `from sys import *`
+}
+
+Ld_Site :: struct {
+	mi:        int,
+	func:      u32, // the Func_Def node that holds the statement (0 at module level)
+	top:       int, // index of the top-level statement of the module that holds the statement
+	direct:    bool, // a top-level statement of its module (not inside a block, not in a function)
+	chain:     [dynamic]int, // the modules whose bodies the statement runs, outermost package first
+	binds:     [dynamic]Ld_Bind,
+	err_class: string, // when set the statement raises this exception (after binding what came before)
+	err_text:  string,
+	unbound:   [dynamic]u32, // the names a statement that failed to resolve would have bound
+	lazy_deferred: bool, // PEP 810 lazy import of an uncompilable Lib module: defer ImportError until name is read
+}
+
+Ld_Func :: struct {
+	node:    u32,
+	name:    u32,
+	cls:     u32,
+	mi:      int,
+	top:     int,
+	scanned: bool,
+}
+
+Ld_Ctx :: struct {
+	mi:      int,
+	func:    u32,
+	cls:     u32,
+	top:     int,
+	depth:   int,
+	guarded: bool, // inside a try body whose handlers catch ImportError
+}
+
+ld_helper_cache: map[u64]Ld_Globals_Helper // (module, function) -> the helper found there: `_globals = globals()` is replaced by `pass` once it is seen
+
+Loaded_Module :: struct {
+	name:         u32,
+	name_text:    string,
+	shown_name:   string, // the module's `__name__` when the module assigns it (_collections_abc.py: `__name__ = "collections.abc"`); "" = name_text
+	path:         string,
+	dir:          string, // the folder of the file; for a package its own folder, where submodules are searched
+	pkg:          string, // __package__: the package a relative import starts from ("" for a top-level module)
+	data:         []byte,
+	root:         u32,
+	node_start:   u32,
+	node_end:     u32,
+	base:         u32,
+	prefix:       string,
+	is_main:      bool,
+	is_package:   bool,
+	loading:      bool,
+	computed:     bool,
+	computing:    bool,
+	expanded:     bool,
+	expanding:    bool,
+	cond_first:   bool, // the body was expanded at an import inside an if, loop or except block
+	hoist:        bool,
+	dyn:          bool, // the body is the function dyn_name, called by every import of the module (modules_dyn.odin)
+	dyn_name:     u32,
+	dyn_flag:     u32,
+	has_all:      bool,
+	all_bad:      bool,
+	parent:       int,
+	progress:     int,
+	inert:        int, // 0 not decided, 1 yes, 2 no, 3 being decided
+	from_mod:     int, // the module whose import loaded this one (-1 for the main file)
+	from_path:    string,
+	from_line:    int,
+	from_col:     int,
+	rename:       map[u32]u32,
+	exports:      map[u32]Ld_Export,
+	export_order: [dynamic]u32,
+	user_aliases: map[u32]int,
+	defined:      map[u32]bool,
+	native_absent: map[u32]bool, // names bound by `from <native module> import name` where the module has no such attribute (the import raises ImportError)
+	native_names: map[u32]bool, // the names that `from <native module> import *` bound so far (the exports of runtime/rt_core_*.inc): what `_exists("name")` sees,
+	native_stars: [dynamic]u32, // native modules star-imported at module level (`from posix import *`)
+	non_value_exports: map[u32]bool, // exports that cannot be runtime values (e.g. `from math import sin`)
+	lazy_err:     map[u32]string, // names bound by a deferred PEP 810 lazy import of an uncompilable Lib module
+	all_names:    [dynamic]u32,
+	star_from:    [dynamic]int,
+	sites:        [dynamic]u32,
+}
+
+Ld_Import_Info :: struct {
+	copies: [dynamic][2]u32, // destination name, source name
+	calls:  [dynamic][3]u32, // destination name, the module's __getattr__ function, the attribute name
+}
+
+Ld_Found_Kind :: enum u8 {
+	None,
+	File,
+	Package,
+	Namespace,
+}
+
+Ld_Found :: struct {
+	kind: Ld_Found_Kind,
+	path: string,
+	dir:  string,
+}
+
+ld_modules:       [dynamic]Loaded_Module
+ld_by_name:       map[u32]int
+ld_stmt_info:     map[u32]Ld_Import_Info
+ld_mod_obj_targets: [dynamic]int
+ld_mod_obj_fn:      map[int]u32
+
+ld_guard_cache: map[u32]int // condition node -> ld_names_guard result, decided once before any rewrite changes the nodes
+// ld_display_names (mangled name id -> original name) keeps its declaration near the top of this file: // mangled name id -> original (unmangled) interned name
+ld_root_dir:      string
+ld_sites:         map[u32]^Ld_Site
+ld_funcs:         [dynamic]Ld_Func
+ld_func_index:    map[u32]int
+ld_refs:          map[u32]bool
+ld_all_reachable: bool
+ld_attr_refs:     map[u32]bool // names read as `x.name` anywhere
+ld_mod_refs:      map[u64]bool // (module, name) read as a plain name inside that module (ld_ref_key)
+ld_globals_mods:  map[int]bool // modules that call globals(): all of their own functions are reachable (globals() reaches no other module)
+ld_in_all_assign: bool // scanning the value of `__all__ = ...`: a globals() there only reads names (types.py builds __all__ from it), it calls nothing
+ld_needs_rewrite: bool
+ld_cur:           int // the module whose text `source` holds while loading and scanning (-1: none)
+ld_pre:           [dynamic]u32
+ld_native_pre:    [dynamic]u32
+ld_native_done:   map[string]bool
+ld_lib_dir:       string
+ld_lib_probed:    bool
+
+ld_math_names := [42]string{
+	"sqrt", "floor", "ceil", "trunc", "fabs", "pow", "exp", "log", "log2", "log10",
+	"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "degrees", "radians",
+	"isnan", "isinf", "isfinite", "isclose", "copysign", "fmod", "modf", "gcd", "lcm",
+	"isqrt", "factorial", "comb", "perm", "prod", "fsum", "dist", "lgamma",
+	"pi", "e", "tau", "inf", "nan",
+}
+
+ld_public_names :: proc() -> []string {
+	return ld_math_names[:]
+}
+
+// Modules that are C in CPython (built in or extension modules) and that canopy has no native core for.
+LD_C_MODULES :: [?]string {
+	"_abc", "_ast", "_asyncio", "_bisect", "_blake2", "_bz2", "_codecs", "_collections", "_contextvars", "_csv",
+	"_ctypes", "_curses", "_datetime", "_decimal", "_elementtree", "_functools", "_hashlib", "_heapq", "_imp", "_io",
+	"_json", "_locale", "_lsprof", "_lzma", "_md5", "_multiprocessing", "_opcode", "_operator", "_pickle",
+	"_posixsubprocess", "_queue", "_random", "_sha1", "_sha2", "_sha3", "_signal", "_socket", "_sqlite3", "_sre",
+	"_ssl", "_stat", "_statistics", "_string", "_struct", "_suggestions", "_symtable", "_sysconfig", "_thread",
+	"_tokenize", "_tracemalloc", "_types", "_typing", "_uuid", "_warnings", "_weakref", "array", "atexit",
+	"binascii", "builtins", "cmath", "errno", "faulthandler", "fcntl", "gc", "grp", "itertools", "marshal", "mmap",
+	"posix", "pwd", "pyexpat", "readline", "resource", "select", "termios", "time", "unicodedata", "zlib",
+	"_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_ctypes_test", "_curses_panel",
+	"_dbm", "_hmac", "_interpchannels", "_interpqueues", "_interpreters", "_math_integer", "_multibytecodec", "_posixshmem",
+	"_remote_debugging", "_scproxy", "_testbuffer", "_testcapi", "_testclinic", "_testclinic_limited", "_testimportmultiple",
+	"_testinternalcapi", "_testlimitedcapi", "_testmultiphase", "_testsinglephase", "_xxtestfuzz", "_zoneinfo", "_zstd", "syslog",
+	"xxlimited", "xxlimited_35", "xxlimited_3_13", "xxsubtype",
+}
+
+// Lib modules canopy refuses by name until CPython's own file compiles (the person's decision for `random`).
+LD_BLOCKED :: [?]string{}
+
+// Lib modules canopy cannot compile yet (docs/GAPS.md): a function-level import of one of them, written in a CPython Lib
+// module, raises ImportError when it runs, and the rest of the program compiles. A program's own code gets the compile error.
+LD_LAZY_UNCOMPILABLE :: [?]string{"annotationlib", "inspect", "warnings", "subprocess", "io", "typing", "tarfile", "zipfile", "zlib", "urllib"}
+
+// Pure-Python Lib wrappers around C extensions canopy does not implement: inside a Lib try/except ImportError, run the except branch.
+LD_GUARDED_C_WRAPPERS :: [?]string{"bz2", "lzma", "compression"}
+
+ld_is_c_module :: proc(name: string) -> bool {
+	for c in LD_C_MODULES {
+		if c == name {
+			return true
+		}
+	}
+	return false
+}
+
+ld_dir_of :: proc(path: string) -> string {
+	for i := len(path) - 1; i >= 0; i -= 1 {
+		if path[i] == '/' || path[i] == '\\' {
+			return path[:i]
+		}
+	}
+	return ""
+}
+
+ld_join :: proc(dir, leaf: string) -> string {
+	if dir == "" {
+		return leaf
+	}
+	return strings.concatenate({dir, "/", leaf})
+}
+
+// CPython 3.15's Lib/: $CANOPY_LIB, else the first well known location that holds bisect.py.
+ld_lib :: proc() -> string {
+	if ld_lib_probed {
+		return ld_lib_dir
+	}
+	ld_lib_probed = true
+	if env, found := os.lookup_env("CANOPY_LIB", context.allocator); found && env != "" {
+		ld_lib_dir = env
+		return ld_lib_dir
+	}
+	candidates := [?]string {
+		"/opt/homebrew/opt/python@3.15/Frameworks/Python.framework/Versions/3.15/lib/python3.15",
+		"/usr/local/opt/python@3.15/Frameworks/Python.framework/Versions/3.15/lib/python3.15",
+		"/Library/Frameworks/Python.framework/Versions/3.15/lib/python3.15",
+		"/usr/local/lib/python3.15",
+		"/usr/lib/python3.15",
+	}
+	for cand in candidates {
+		if os.is_file(strings.concatenate({cand, "/bisect.py"})) {
+			ld_lib_dir = cand
+			break
+		}
+	}
+	return ld_lib_dir
+}
+
+// The module `leaf` inside folder `dir`, in CPython's order: a package (leaf/__init__.py), a file (leaf.py), a
+// namespace package (a folder without __init__.py).
+ld_find_in :: proc(dir, leaf: string) -> Ld_Found {
+	sub := ld_join(dir, leaf)
+	init := strings.concatenate({sub, "/__init__.py"})
+	if os.is_file(init) {
+		return Ld_Found{kind = .Package, path = init, dir = sub}
+	}
+	file := strings.concatenate({sub, ".py"})
+	if os.is_file(file) {
+		return Ld_Found{kind = .File, path = file, dir = dir}
+	}
+	if os.is_dir(sub) {
+		return Ld_Found{kind = .Namespace, path = sub, dir = sub}
+	}
+	return Ld_Found{}
+}
+
+// A top-level module: the main file's folder first, then Lib/. A namespace package only wins when nothing else is found.
+ld_find_top :: proc(name: string) -> Ld_Found {
+	first := ld_find_in(ld_root_dir, name)
+	if first.kind == .File || first.kind == .Package {
+		return first
+	}
+	second := Ld_Found{}
+	lib := ld_lib()
+	if lib != "" {
+		second = ld_find_in(lib, name)
+		if second.kind == .File || second.kind == .Package {
+			return second
+		}
+	}
+	if first.kind == .Namespace {
+		return first
+	}
+	return second
+}
+
+ld_lib_real_dir:    string
+ld_lib_real_probed: bool
+
+// Is `path` a file of CPython's Lib/? The loader finds a Lib module under the folder ld_lib() names (for example the
+// `opt/` symlink of a Homebrew install) but also under the real folder (`Cellar/...`) when the main file is itself in
+// Lib/, so both spellings count: a prefix test on the string alone treated the same file as a program file.
+ld_in_lib :: proc(path: string) -> bool {
+	lib := ld_lib()
+	if lib == "" {
+		return false
+	}
+	for len(lib) > 1 && lib[len(lib) - 1] == '/' {
+		lib = lib[:len(lib) - 1]
+	}
+	if strings.has_prefix(path, strings.concatenate({lib, "/"})) {
+		return true
+	}
+	if !ld_lib_real_probed {
+		ld_lib_real_probed = true
+		ld_lib_real_dir = lib
+		if absolute, err := os.get_absolute_path(lib, context.allocator); err == nil {
+			ld_lib_real_dir = absolute
+		}
+	}
+	real := path
+	if absolute, err := os.get_absolute_path(path, context.allocator); err == nil {
+		real = absolute
+	}
+	return strings.has_prefix(real, strings.concatenate({ld_lib_real_dir, "/"}))
+}
+
+ld_mangle :: proc(mi: int, name: u32) -> u32 {
+	if mi == 0 {
+		return name
+	}
+	if ld_modules[mi].prefix == "" {
+		ld_modules[mi].prefix = ld_prefix_text(mi)
+	}
+	m := intern(fmt.tprintf("%s%s", ld_modules[mi].prefix, intern_get(name)))
+	ld_display_names[m] = name
+	return m
+}
+
+ld_add_export :: proc(mi: int, name: u32, kind: Ld_Export_Kind, mangled: u32, set_rename: bool, order: int) {
+	rec := &ld_modules[mi]
+	if _, exists := rec.exports[name]; !exists {
+		append(&rec.export_order, name)
+	}
+	rec.exports[name] = Ld_Export{kind = kind, mangled = mangled, order = order}
+	if set_rename {
+		rec.rename[name] = mangled
+	}
+}
+
+ld_new_module :: proc(name_id: u32, f: Ld_Found, parent: int) -> Loaded_Module {
+	text := intern_get(name_id)
+	is_pkg := f.kind == .Package || f.kind == .Namespace
+	pkg := ""
+	if is_pkg {
+		pkg = text
+	} else if dot := strings.last_index_byte(text, '.'); dot >= 0 {
+		pkg = text[:dot]
+	}
+	return Loaded_Module {
+		name = name_id,
+		name_text = text,
+		path = f.path,
+		dir = f.dir,
+		pkg = pkg,
+		node_start = u32(len(nodes)),
+		loading = true,
+		is_package = is_pkg,
+		parent = parent,
+		from_mod = -1,
+		rename = make(map[u32]u32),
+		exports = make(map[u32]Ld_Export),
+		export_order = make([dynamic]u32, 0, 8),
+		user_aliases = make(map[u32]int),
+		defined = make(map[u32]bool),
+		all_names = make([dynamic]u32, 0, 8),
+		star_from = make([dynamic]int, 0, 4),
+		sites = make([dynamic]u32, 0, 8),
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Names a module body binds (static), `__all__`
+// ---------------------------------------------------------------------------
+
+ld_static_target :: proc(mi: int, target: u32) {
+	nd := nodes[target]
+	#partial switch nd.kind {
+	case .Name:
+		ld_modules[mi].defined[nd.a] = true
+	case .Starred:
+		ld_static_target(mi, nd.a)
+	case .Tuple_Display, .List_Display:
+		for item in list_get(nd.a) {
+			ld_static_target(mi, item)
+		}
+	}
+}
+
+// `__all__ = [...]` / `(...)` of string literals
+ld_note_all :: proc(mi: int, value: u32) {
+	vn := nodes[value]
+	if vn.kind != .List_Display && vn.kind != .Tuple_Display {
+		ld_modules[mi].all_bad = true
+		return
+	}
+	clear(&ld_modules[mi].all_names)
+	for item in list_get(vn.a) {
+		if nodes[item].kind != .Str_Lit {
+			ld_modules[mi].all_bad = true
+			return
+		}
+		append(&ld_modules[mi].all_names, nodes[item].a)
+	}
+	ld_modules[mi].has_all = true
+}
+
+ld_static_names :: proc(mi: int, ref: u32) {
+	all_id := intern("__all__")
+	for stmt in list_get(ref) {
+		nd := nodes[stmt]
+		#partial switch nd.kind {
+		case .Func_Def, .Class_Def:
+			ld_modules[mi].defined[nd.a] = true
+		case .Assign:
+			ld_static_target(mi, nd.a)
+			for t in list_get(nd.c) {
+				ld_static_target(mi, t)
+			}
+			if nodes[nd.a].kind == .Name && nodes[nd.a].a == all_id {
+				ld_note_all(mi, nd.b)
+			}
+		case .Ann_Assign:
+			ld_static_target(mi, nd.a)
+			if nodes[nd.a].kind == .Name && nodes[nd.a].a == all_id && nd.c != 0 {
+				ld_note_all(mi, nd.c)
+			}
+		case .Aug_Assign:
+			ld_static_target(mi, nd.a)
+			if nodes[nd.a].kind == .Name && nodes[nd.a].a == all_id {
+				ld_modules[mi].all_bad = true
+			}
+		case .For:
+			ld_static_target(mi, nd.a)
+			ld_static_names(mi, nd.c)
+		case .If:
+			switch ld_main_guard(mi, nd.a) {
+			case 1:
+				ld_static_names(mi, nd.c)
+			case 2:
+				ld_static_names(mi, nd.b)
+			case:
+				ld_static_names(mi, nd.b)
+				ld_static_names(mi, nd.c)
+			}
+		case .While:
+			ld_static_names(mi, nd.b)
+		case .Try:
+			for blk in ck_try_blocks(nd) {
+				ld_static_names(mi, blk)
+			}
+		case .Import:
+			words := list_get(nd.a)
+			for i := 0; i + 1 < len(words); i += 2 {
+				bound := words[i + 1]
+				if bound == 0 {
+					text := intern_get(words[i])
+					if dot := strings.index_byte(text, '.'); dot >= 0 {
+						text = text[:dot]
+					}
+					bound = intern(text)
+				}
+				ld_modules[mi].defined[bound] = true
+			}
+		case .Import_From:
+			if nd.d != 1 {
+				names := list_get(nd.c)
+				for i := 0; i + 1 < len(names); i += 2 {
+					bound := names[i + 1] if names[i + 1] != 0 else names[i]
+					ld_modules[mi].defined[bound] = true
+					ld_note_native_from(mi, nd.a, names[i], bound)
+				}
+			}
+			if nd.d == 1 && nd.b == 0 {
+				star_text := intern_get(nd.a)
+				if star_text != "math" && ld_native_text(star_text) && native_module_known(star_text) {
+					for nm in NATIVE_MODULES[native_find(star_text)].exports {
+						ld_modules[mi].native_names[intern(nm)] = true
+					}
+				}
+			}
+		}
+	}
+}
+
+// Does the module (or a module it star-imports) bind `name`?
+ld_defines :: proc(mi: int, name: u32, depth: int) -> bool {
+	if ld_modules[mi].defined[name] {
+		return true
+	}
+	if depth < 6 {
+		for s in ld_modules[mi].star_from {
+			if ld_defines(s, name, depth + 1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// 1: `__name__ == "__main__"` (false in every module but the main file), 2: `__name__ != "__main__"` (true), 0: anything else
+ld_main_guard :: proc(mi: int, cond: u32) -> int {
+	if mi == 0 || cond == 0 {
+		return 0
+	}
+	nd := nodes[cond]
+	if guard := ld_names_guard(mi, cond); guard != 0 {
+		return guard
+	}
+	if nd.kind != .Compare || nodes[nd.a].kind != .Name || nodes[nd.a].a != u32(Name_Id.Dunder_Name) {
+		return 0
+	}
+	words := list_get(nd.b)
+	if len(words) != 2 || nodes[words[1]].kind != .Str_Lit || intern_get(nodes[words[1]].a) != "__main__" {
+		return 0
+	}
+	if words[0] == u32(Op.Eq) {
+		return 1
+	}
+	if words[0] == u32(Op.Ne) {
+		return 2
+	}
+	return 0
+}
+
+// sys.builtin_module_names of the runtime (runtime/rt_core_sys.inc, builtin_names): fixed, so a test of it is decided at compile time
+LD_BUILTIN_MODULE_NAMES :: [?]string {
+	"_abc", "_ast", "_asyncio", "_codecs", "_collections", "_contextvars", "_datetime", "_functools", "_imp", "_io", "_locale", "_opcode",
+	"_operator", "_signal", "_sre", "_stat", "_string", "_suggestions", "_symtable", "_sysconfig", "_thread", "_tokenize", "_tracemalloc",
+	"_types", "_typing", "_warnings", "_weakref", "atexit", "builtins", "errno", "faulthandler", "gc", "itertools", "marshal", "posix", "pwd",
+	"sys", "time",
+}
+
+// Is n `sys.builtin_module_names`, or a module-level name that the module assigns that value (os.py: `_names = sys.builtin_module_names`)?
+ld_is_builtin_names :: proc(mi: int, n: u32) -> bool {
+	nd := nodes[n]
+	if nd.kind == .Attribute {
+		return nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "sys" && intern_get(nd.b) == "builtin_module_names"
+	}
+	if nd.kind != .Name {
+		return false
+	}
+	found := false
+	for s in list_get(nodes[ld_modules[mi].root].a) {
+		sn := nodes[s]
+		if sn.kind == .Assign && nodes[sn.a].kind == .Name && nodes[sn.a].a == nd.a {
+			value := nodes[sn.b]
+			if found || value.kind != .Attribute || !ld_is_builtin_names(mi, sn.b) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+// A CPython Lib module that picks its platform code with `'posix' in _names` (os.py): 1 the test is false, 2 it is true, 0 not this form.
+// The names are those of the runtime's sys.builtin_module_names, so the answer is what the test gives when the program runs.
+ld_names_guard :: proc(mi: int, cond: u32) -> int {
+	if cached, known := ld_guard_cache[cond]; known {
+		return cached
+	}
+	result := 0
+	nd := nodes[cond]
+	if nd.kind == .Compare && nodes[nd.a].kind == .Str_Lit && ld_in_lib(ld_modules[mi].path) {
+		words := list_get(nd.b)
+		if len(words) == 2 && (words[0] == u32(Op.In) || words[0] == u32(Op.Not_In)) && ld_is_builtin_names(mi, words[1]) {
+			present := false
+			text := intern_get(nodes[nd.a].a)
+			for name in LD_BUILTIN_MODULE_NAMES {
+				if name == text {
+					present = true
+				}
+			}
+			result = 1
+			if (words[0] == u32(Op.In)) == present {
+				result = 2
+			}
+		}
+	}
+	if result == 0 && ld_in_lib(ld_modules[mi].path) {
+		result = ld_exists_eval(mi, cond)
+	}
+	ld_guard_cache[cond] = result
+	return result
+}
+
+// ---------------------------------------------------------------------------
+// The globals() idioms of os.py, decided at compile time (docs/GAPS.md)
+// ---------------------------------------------------------------------------
+
+ld_is_globals_call :: proc(n: u32) -> bool {
+	nd := nodes[n]
+	if nd.kind == .Call && nd.c == 0 && nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "globals" && len(list_get(nd.b)) == 0 {
+		return true
+	}
+	if nd.kind == .Attribute && intern_get(nd.b) == "__dict__" && nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && strings.has_prefix(intern_get(nodes[nodes[nd.a].a].a), "__canopy_getmod_") {
+		return true
+	}
+	return false
+}
+
+// The `def name` statement among the statements, looking into `if` blocks; 0 when there is none.
+ld_find_def :: proc(stmts: []u32, name: u32) -> u32 {
+	for s in stmts {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Func_Def:
+			if nd.a == name {
+				return s
+			}
+		case .If:
+			if f := ld_find_def(list_get(nd.b), name); f != 0 {
+				return f
+			}
+			if f := ld_find_def(list_get(nd.c), name); f != 0 {
+				return f
+			}
+		}
+	}
+	return 0
+}
+
+// Does the statement list assign `name = globals()` (also inside `if` blocks)?
+ld_has_globals_alias :: proc(stmts: []u32, name: u32) -> bool {
+	for s in stmts {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Assign:
+			if nodes[nd.a].kind == .Name && nodes[nd.a].a == name && ld_is_globals_call(nd.b) {
+				return true
+			}
+		case .If:
+			if ld_has_globals_alias(list_get(nd.b), name) || ld_has_globals_alias(list_get(nd.c), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// os.py: `def _exists(name): return name in globals()`. Is the callee such a function of the module?
+ld_is_exists_pred :: proc(mi: int, callee: u32) -> bool {
+	if nodes[callee].kind != .Name {
+		return false
+	}
+	fn := ld_find_def(list_get(nodes[ld_modules[mi].root].a), nodes[callee].a)
+	if fn == 0 {
+		fn = ld_find_def(list_get(nodes[ld_modules[mi].root].a), ld_mangle(mi, nodes[callee].a))
+	}
+	if fn == 0 {
+		return false
+	}
+	params := list_get(nodes[fn].b)
+	body := list_get(nodes[fn].c)
+	if len(params) != 3 || len(body) != 1 || nodes[body[0]].kind != .Return || nodes[body[0]].a == 0 {
+		return false
+	}
+	cmp := nodes[nodes[body[0]].a]
+	if cmp.kind != .Compare || nodes[cmp.a].kind != .Name || nodes[cmp.a].a != params[0] {
+		return false
+	}
+	words := list_get(cmp.b)
+	return len(words) == 2 && words[0] == u32(Op.In) && ld_is_globals_call(words[1])
+}
+
+ld_exists_name :: proc(mi: int, name: u32) -> bool {
+	if ld_modules[mi].native_absent[name] {
+		return ld_modules[mi].native_names[name]
+	}
+	return ld_modules[mi].defined[name] || ld_modules[mi].native_names[name]
+}
+
+// `from <module> import attr as bound` of a native module that has no attribute `attr`: the name stays unbound (the statement raises ImportError).
+ld_note_native_from :: proc(mi: int, module: u32, attr: u32, bound: u32) {
+	text := intern_get(module)
+	if text == "math" || !ld_native_text(text) || !native_module_known(text) {
+		return
+	}
+	nm := NATIVE_MODULES[native_find(text)]
+	attr_text := intern_get(attr)
+	for e in nm.exports {
+		if e == attr_text {
+			return
+		}
+	}
+	for e in nm.hidden {
+		if e == attr_text {
+			return
+		}
+	}
+	ld_modules[mi].native_absent[bound] = true
+}
+
+// A condition made of `_exists("literal")`, `not`, `and` and `or`: 1 false, 2 true, 0 anything else (the value depends on the run).
+ld_exists_eval :: proc(mi: int, cond: u32) -> int {
+	nd := nodes[cond]
+	#partial switch nd.kind {
+	case .Call:
+		args := list_get(nd.b)
+		if len(args) == 1 && nd.c == 0 && nodes[args[0]].kind == .Str_Lit && ld_is_exists_pred(mi, nd.a) {
+			return 2 if ld_exists_name(mi, nodes[args[0]].a) else 1
+		}
+	case .Unary:
+		if nd.op == .Not {
+			if v := ld_exists_eval(mi, nd.a); v != 0 {
+				return 3 - v
+			}
+		}
+	case .Bool_Op:
+		left := ld_exists_eval(mi, nd.a)
+		if nd.op == .And {
+			if left == 1 {
+				return 1
+			}
+			if left == 2 {
+				return ld_exists_eval(mi, nd.b)
+			}
+		} else {
+			if left == 2 {
+				return 2
+			}
+			if left == 1 {
+				return ld_exists_eval(mi, nd.b)
+			}
+		}
+	}
+	return 0
+}
+
+Ld_Globals_Helper :: struct {
+	ok:  bool,
+	g:   u32, // `_globals`, the name assigned `globals()`
+	h:   u32, // `_have_functions`
+	set: u32, // `_set`
+}
+
+// `a in b` with two names: a, b.
+ld_in_names :: proc(n: u32) -> (u32, u32, bool) {
+	nd := nodes[n]
+	if nd.kind != .Compare || nodes[nd.a].kind != .Name {
+		return 0, 0, false
+	}
+	words := list_get(nd.b)
+	if len(words) != 2 || words[0] != u32(Op.In) || nodes[words[1]].kind != .Name {
+		return 0, 0, false
+	}
+	return nodes[nd.a].a, nodes[words[1]].a, true
+}
+
+// os.py: `_globals = globals()` and `def _add(str, fn): if (fn in _globals) and (str in _have_functions): _set.add(_globals[fn])`, called with two
+// literals at module level. The call is decided at compile time: it adds the module's `fn` to the set when the module binds it and `str` is in the list.
+ld_globals_helper :: proc(mi: int, fname: u32) -> Ld_Globals_Helper {
+	h: Ld_Globals_Helper
+	name_key := u64(mi + 1) << 32 | u64(fname)
+	if cached, known := ld_helper_cache[name_key]; known {
+		return cached
+	}
+	stmts := list_get(nodes[ld_modules[mi].root].a)
+	fn := ld_find_def(stmts, fname)
+	if fn == 0 {
+		fn = ld_find_def(stmts, ld_closure_target(stmts, fname))
+	}
+	if fn == 0 {
+		return h
+	}
+	cache_key := u64(fn)
+	if cached, known := ld_helper_cache[cache_key]; known {
+		ld_helper_cache[name_key] = cached
+		return cached
+	}
+	params := list_get(nodes[fn].b)
+	body := list_get(nodes[fn].c)
+	if (len(params) != 6 && len(params) != 9) || len(body) != 1 || nodes[body[0]].kind != .If || nodes[body[0]].c != 0 {
+		return h
+	}
+	st := nodes[body[0]]
+	cond := nodes[st.a]
+	if cond.kind != .Bool_Op || cond.op != .And {
+		return h
+	}
+	key, g_name, ok1 := ld_in_names(cond.a)
+	text, h_name, ok2 := ld_in_names(cond.b)
+	if !ok1 || !ok2 || key != params[len(params) - 3] || text != params[len(params) - 6] {
+		return h
+	}
+	then := list_get(st.b)
+	if len(then) != 1 || nodes[then[0]].kind != .Expr_Stmt {
+		return h
+	}
+	call := nodes[nodes[then[0]].a]
+	if call.kind != .Call || nodes[call.a].kind != .Attribute || intern_get(nodes[call.a].b) != "add" || nodes[nodes[call.a].a].kind != .Name {
+		return h
+	}
+	args := list_get(call.b)
+	if len(args) != 1 || nodes[args[0]].kind != .Subscript || nodes[nodes[args[0]].a].kind != .Name || nodes[nodes[args[0]].a].a != g_name {
+		return h
+	}
+	if !ld_has_globals_alias(stmts, g_name) {
+		return h
+	}
+	nodes[fn].c = list_add([]u32{node_add(Node{kind = .Pass, pos = nodes[fn].pos})})
+	h = Ld_Globals_Helper{ok = true, g = g_name, h = h_name, set = nodes[nodes[call.a].a].a}
+	ld_helper_cache[cache_key] = h
+	ld_helper_cache[name_key] = h
+	return h
+}
+
+// The statement `_add("HAVE_X", "name")` of a Lib module whose helper is the one above: it becomes `if "HAVE_X" in _have_functions: _set.add(name)`
+// when the module binds `name` here, else it does nothing.
+ld_globals_helper_call :: proc(ctx: Ld_Ctx, s: u32) -> bool {
+	if ctx.func != 0 || !ld_in_lib(ld_modules[ctx.mi].path) {
+		return false
+	}
+	call := nodes[nodes[s].a]
+	if call.kind != .Call || nodes[call.a].kind != .Name || call.c != 0 {
+		return false
+	}
+	args := list_get(call.b)
+	if len(args) != 2 || nodes[args[0]].kind != .Str_Lit || nodes[args[1]].kind != .Str_Lit {
+		return false
+	}
+	h := ld_globals_helper(ctx.mi, nodes[call.a].a)
+	if !h.ok {
+		return false
+	}
+	pos := nodes[s].pos
+	if !ld_exists_name(ctx.mi, nodes[args[1]].a) {
+		nodes[s] = Node{kind = .Pass, pos = pos}
+		return true
+	}
+	name_node := node_add(Node{kind = .Name, pos = pos, a = nodes[args[1]].a})
+	set_node := node_add(Node{kind = .Name, pos = pos, a = h.set})
+	add_attr := node_add(Node{kind = .Attribute, pos = pos, a = set_node, b = intern("add")})
+	add_call := node_add(Node{kind = .Call, pos = pos, a = add_attr, b = list_add([]u32{name_node})})
+	stmt := node_add(Node{kind = .Expr_Stmt, pos = pos, a = add_call})
+	list_node := node_add(Node{kind = .Name, pos = pos, a = h.h})
+	cond := node_add(Node{kind = .Compare, pos = pos, a = args[0], b = list_add([]u32{u32(Op.In), list_node})})
+	nodes[s] = Node{kind = .If, pos = pos, a = cond, b = list_add([]u32{stmt})}
+	ld_scan_stmt(ctx, s)
+	return true
+}
+
+// A `def` inside an `if` block is hoisted by the parser: `name = __canopy_closure(__canopy_cdefN_name, ...)` binds the name. The hoisted function's
+// name, or 0 when the statements do not bind `name` that way.
+ld_closure_target :: proc(stmts: []u32, name: u32) -> u32 {
+	for s in stmts {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Assign:
+			if nodes[nd.a].kind == .Name && nodes[nd.a].a == name && nodes[nd.b].kind == .Call && nodes[nodes[nd.b].a].kind == .Name &&
+			   intern_get(nodes[nodes[nd.b].a].a) == "__canopy_closure" {
+				args := list_get(nodes[nd.b].b)
+				if len(args) > 0 && nodes[args[0]].kind == .Name {
+					return nodes[args[0]].a
+				}
+			}
+		case .If:
+			if t := ld_closure_target(list_get(nd.b), name); t != 0 {
+				return t
+			}
+			if t := ld_closure_target(list_get(nd.c), name); t != 0 {
+				return t
+			}
+		}
+	}
+	return 0
+}
+
+ld_find_alias_user :: proc(mi: int, stmts: []u32, g: u32) -> bool {
+	for s in stmts {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Func_Def:
+			if (len(list_get(nd.b)) == 6 || len(list_get(nd.b)) == 9) && ld_globals_helper(mi, nd.a).g == g {
+				return true
+			}
+		case .If:
+			if ld_find_alias_user(mi, list_get(nd.b), g) || ld_find_alias_user(mi, list_get(nd.c), g) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Is `name` the `_globals` or the helper function of such a module? Then `_globals = globals()` and `del _globals` / `del _add` do nothing.
+ld_is_helper_name :: proc(mi: int, name: u32) -> bool {
+	if ld_globals_helper(mi, name).ok {
+		return true
+	}
+	return ld_find_alias_user(mi, list_get(nodes[ld_modules[mi].root].a), name)
+}
+
+ld_globals_alias_assign :: proc(ctx: Ld_Ctx, s: u32) -> bool {
+	nd := nodes[s]
+	if ctx.func != 0 || len(list_get(nd.c)) != 0 || nodes[nd.a].kind != .Name || !ld_in_lib(ld_modules[ctx.mi].path) {
+		return false
+	}
+	stmts := list_get(nodes[ld_modules[ctx.mi].root].a)
+	name := nodes[nd.a].a
+	if ld_is_globals_call(nd.b) {
+		if !ld_find_alias_user(ctx.mi, stmts, name) {
+			return false
+		}
+	} else if ld_closure_target(stmts, name) == 0 || nodes[nd.b].kind != .Call || !ld_globals_helper(ctx.mi, name).ok {
+		// `_add = __canopy_closure(...)` is the parser's form of the `def _add` of an if block: no function is made when every call is decided here
+		return false
+	}
+	nodes[s] = Node{kind = .Pass, pos = nd.pos}
+	return true
+}
+
+ld_globals_helper_del :: proc(ctx: Ld_Ctx, s: u32) -> bool {
+	if ctx.func != 0 || !ld_in_lib(ld_modules[ctx.mi].path) {
+		return false
+	}
+	targets := list_get(nodes[s].a)
+	if len(targets) == 0 {
+		return false
+	}
+	for t in targets {
+		if nodes[t].kind != .Name || !ld_is_helper_name(ctx.mi, nodes[t].a) {
+			return false
+		}
+	}
+	nodes[s] = Node{kind = .Pass, pos = nodes[s].pos}
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// Loading: parse a module and scan what it imports and references
+// ---------------------------------------------------------------------------
+
+ld_enter :: proc(mi: int) -> (saved_source: []byte, saved_path: string, saved_cur: int) {
+	saved_source = source
+	saved_path = source_path
+	saved_cur = ld_cur
+	source = ld_modules[mi].data
+	source_path = ld_modules[mi].path
+	ld_cur = mi
+	return
+}
+
+ld_leave :: proc(saved_source: []byte, saved_path: string, saved_cur: int) {
+	source = saved_source
+	source_path = saved_path
+	ld_cur = saved_cur
+}
+
+// Parse the file of a module found by the search; `pos` is the import that asked for it (a position in the importer).
+ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
+	idx := len(ld_modules)
+	rec := ld_new_module(name_id, f, parent)
+	if ld_cur >= 0 {
+		line, col := line_col(pos)
+		rec.from_mod = ld_cur
+		rec.from_path = ld_modules[ld_cur].path
+		rec.from_line = line
+		rec.from_col = col + 1
+	}
+	if f.kind == .Namespace {
+		rec.root = node_add(Node{kind = .Module})
+		rec.node_end = u32(len(nodes))
+		rec.loading = false
+		append(&ld_modules, rec)
+		ld_by_name[name_id] = idx
+		return idx
+	}
+	data, read_err := os.read_entire_file(f.path, context.allocator)
+	if read_err != nil {
+		fatal(pos, "import of '%s' is not supported: cannot read module '%s' (%s)", intern_get(name_id), intern_get(name_id), f.path)
+	}
+	rec.data = data
+	progress_file(f.path)
+	append(&ld_modules, rec)
+	ld_by_name[name_id] = idx
+
+	saved_source := source
+	saved_path := source_path
+	saved_root := module_root
+	saved_cur := ld_cur
+	source = data
+	source_path = f.path
+	source_is_combined = false
+	ld_cur = idx
+	check_source_bytes(data)
+	tokens = lex(data)
+	parse()
+	if ld_in_lib(f.path) {
+		ld_expand_makecodes(module_root)
+		ld_expand_global_enum(module_root, intern_get(name_id))
+	}
+	ld_modules[idx].root = module_root
+	ld_modules[idx].node_end = u32(len(nodes))
+	ld_modules[idx].loading = false
+	ld_static_names(idx, nodes[module_root].a)
+	source = saved_source
+	source_path = saved_path
+	module_root = saved_root
+	ld_cur = saved_cur
+	return idx
+}
+
+// Expand CPython Lib `def _makecodes(*names): ... globals().update(...); return items` followed by `OPCODES = _makecodes('A', 'B', ...)`.
+ld_expand_makecodes :: proc(root: u32) {
+	stmts := list_get(nodes[root].a)
+	helpers := make(map[u32]bool, 4, context.temp_allocator)
+	for s in stmts {
+		nd := nodes[s]
+		if nd.kind != .Func_Def {
+			continue
+		}
+		for bs in list_get(nd.c) {
+			bnd := nodes[bs]
+			if bnd.kind != .Expr_Stmt {
+				continue
+			}
+			call := nodes[bnd.a]
+			if call.kind != .Call || nodes[call.a].kind != .Attribute || intern_get(nodes[call.a].b) != "update" {
+				continue
+			}
+			recv := nodes[nodes[call.a].a]
+			if recv.kind == .Call && nodes[recv.a].kind == .Name && intern_get(nodes[recv.a].a) == "globals" {
+				nodes[bs] = Node{kind = .Pass, pos = bnd.pos}
+				helpers[nd.a] = true
+			}
+		}
+	}
+	if len(helpers) == 0 {
+		return
+	}
+	out := make([dynamic]u32, 0, len(stmts) + 64)
+	for s in stmts {
+		append(&out, s)
+		nd := nodes[s]
+		if nd.kind == .Assign && nd.c == 0 && nodes[nd.a].kind == .Name && nodes[nd.b].kind == .Call && nodes[nodes[nd.b].a].kind == .Name && helpers[nodes[nodes[nd.b].a].a] {
+			args := list_get(nodes[nd.b].b)
+			all_str := len(args) > 0
+			for a in args {
+				if nodes[a].kind != .Str_Lit {
+					all_str = false
+					break
+				}
+			}
+			if all_str {
+				for a, i in args {
+					nm := intern(intern_get(nodes[a].a))
+					sub := node_add(Node{kind = .Subscript, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = nodes[nd.a].a}), b = p_int_node(nd.pos, i64(i))})
+					append(&out, node_add(Node{kind = .Assign, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = nm}), b = sub}))
+				}
+			}
+		}
+	}
+	nodes[root].a = list_add(out[:])
+}
+
+ld_collect_ns_target :: proc(t: u32, members: ^[dynamic]u32, seen: ^map[u32]bool) {
+	nd := nodes[t]
+	if nd.kind == .Subscript && nodes[nd.a].kind == .Name && strings.has_prefix(intern_get(nodes[nd.a].a), "__canopy_ns") && nodes[nd.b].kind == .Str_Lit {
+		key := intern_get(nodes[nd.b].a)
+		if len(key) > 0 && !strings.has_prefix(key, "_") {
+			id := intern(key)
+			if !seen[id] {
+				seen[id] = true
+				append(members, id)
+			}
+		}
+	}
+}
+
+ld_is_global_enum_call :: proc(e: u32) -> bool {
+	cur := e
+	for cur != 0 && nodes[cur].kind == .Call {
+		callee := nodes[nodes[cur].a]
+		if callee.kind == .Name && intern_get(callee.a) == "global_enum" {
+			return true
+		}
+		if callee.kind == .Attribute && intern_get(callee.b) == "global_enum" {
+			return true
+		}
+		args := list_get(nodes[cur].b)
+		if len(args) != 1 {
+			break
+		}
+		cur = args[0]
+	}
+	return false
+}
+
+// Expand CPython Lib `@enum.global_enum` classes: register the module in `sys.modules` before the decorator runs,
+// and emit `<M> = <Cls>.<M>` module-level bindings so static name resolution finds exported enum members.
+ld_expand_global_enum :: proc(root: u32, mod_name: string) {
+	stmts := list_get(nodes[root].a)
+	has_any := false
+	for s in stmts {
+		nd := nodes[s]
+		if nd.kind == .Assign && nd.c == 0 && nodes[nd.a].kind == .Name && ld_is_global_enum_call(nd.b) {
+			has_any = true
+			break
+		}
+	}
+	if !has_any {
+		return
+	}
+	cbody_members := make(map[string][dynamic]u32, 4, context.temp_allocator)
+	out := make([dynamic]u32, 0, len(stmts) + 32)
+	for s in stmts {
+		nd := nodes[s]
+		if nd.kind == .Func_Def {
+			fn_name := intern_get(nd.a)
+			if strings.has_prefix(fn_name, "__canopy_cbody") {
+				if us := strings.index_byte(fn_name[len("__canopy_cbody"):], '_'); us >= 0 {
+					cls_name := fn_name[len("__canopy_cbody") + us + 1:]
+					members := make([dynamic]u32, 0, 16, context.temp_allocator)
+					seen := make(map[u32]bool, 16, context.temp_allocator)
+					for bs in list_get(nd.c) {
+						bnd := nodes[bs]
+						if bnd.kind == .Assign {
+							ld_collect_ns_target(bnd.a, &members, &seen)
+							for extra in list_get(bnd.c) {
+								ld_collect_ns_target(extra, &members, &seen)
+							}
+						}
+					}
+					cbody_members[cls_name] = members
+				}
+			}
+		}
+		if nd.kind == .Assign && nd.c == 0 && nodes[nd.a].kind == .Name && ld_is_global_enum_call(nd.b) {
+			cls_id := nodes[nd.a].a
+			cls_name := intern_get(cls_id)
+			mk := node_add(Node{
+				kind = .Call,
+				pos = nd.pos,
+				a = node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mkmod")}),
+				b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = nd.pos, a = intern(mod_name)})}),
+			})
+			append(&out, node_add(Node{kind = .Expr_Stmt, pos = nd.pos, a = mk}))
+			append(&out, s)
+			if members, ok := cbody_members[cls_name]; ok {
+				for m in members {
+					attr := node_add(Node{kind = .Attribute, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = cls_id}), b = m})
+					append(&out, node_add(Node{kind = .Assign, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = m}), b = attr}))
+				}
+			}
+			continue
+		}
+		append(&out, s)
+	}
+	nodes[root].a = list_add(out[:])
+}
+ld_load :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
+	if idx, known := ld_by_name[name_id]; known {
+		return idx
+	}
+	idx := ld_register(name_id, f, parent, pos)
+	ld_scan_module(idx)
+	return idx
+}
+
+ld_scan_module :: proc(mi: int) {
+	saved_source, saved_path, saved_cur := ld_enter(mi)
+	ctx := Ld_Ctx{mi = mi}
+	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
+		ctx.top = i
+		ld_scan_stmt(ctx, stmt)
+	}
+	ld_leave(saved_source, saved_path, saved_cur)
+}
+
+ld_scan_func :: proc(i: int) {
+	f := ld_funcs[i]
+	ld_funcs[i].scanned = true
+	saved_source, saved_path, saved_cur := ld_enter(f.mi)
+	ctx := Ld_Ctx{mi = f.mi, func = f.node, top = f.top, depth = 1}
+	ld_scan_stmts(ctx, nodes[f.node].c)
+	ld_leave(saved_source, saved_path, saved_cur)
+}
+
+ld_ref_key :: proc(mi: int, name: u32) -> u64 {
+	return u64(mi) << 32 | u64(name)
+}
+
+// Is the global `name` of module `mi` read as a plain name inside `mi`, or imported by name (`from mi import name`, `from mi import *`) into a
+// module that reads it? A plain name is qualified by its module: an unrelated global of the same name in another module (`coroutine` in
+// _collections_abc and types.coroutine) reaches nothing.
+ld_mod_ref :: proc(mi: int, name: u32, depth: int) -> bool {
+	if ld_mod_refs[ld_ref_key(mi, name)] {
+		return true
+	}
+	if depth >= 6 {
+		return false
+	}
+	for _, site in ld_sites {
+		for b in site.binds {
+			if b.target != mi {
+				continue
+			}
+			if b.kind == .Attr && b.attr == name && ld_mod_ref(site.mi, b.name, depth + 1) {
+				return true
+			}
+			if b.kind == .Star && ld_mod_ref(site.mi, name, depth + 1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+ld_func_reachable :: proc(f: Ld_Func) -> bool {
+	if ld_all_reachable || ld_globals_mods[f.mi] {
+		return true
+	}
+	if f.cls == 0 {
+		// PEP 562: a module's __getattr__ runs when an attribute of the module is missing
+		return ld_attr_refs[f.name] || ld_mod_ref(f.mi, f.name, 0) || intern_get(f.name) == "__getattr__"
+	}
+	return ld_refs[f.name] || ld_attr_refs[f.cls] || ld_mod_ref(f.mi, f.cls, 0)
+}
+
+// Scan the bodies of the functions that the names seen so far can reach, until nothing new is reached.
+ld_fixpoint :: proc() {
+	for {
+		changed := false
+		for i := 0; i < len(ld_funcs); i += 1 {
+			if ld_funcs[i].scanned || !ld_func_reachable(ld_funcs[i]) {
+				continue
+			}
+			ld_scan_func(i)
+			changed = true
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+ld_has_import :: proc(ref: u32) -> bool {
+	for s in list_get(ref) {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Import, .Import_From:
+			return true
+		case .If:
+			if ld_has_import(nd.b) || ld_has_import(nd.c) {
+				return true
+			}
+		case .While:
+			if ld_has_import(nd.b) {
+				return true
+			}
+		case .For:
+			if ld_has_import(nd.c) {
+				return true
+			}
+		case .Try:
+			if ld_has_import(nd.a) || ld_has_import(nd.c) || ld_has_import(nd.d) {
+				return true
+			}
+			for h in list_get(nd.b) {
+				if ld_has_import(nodes[h].c) {
+					return true
+				}
+			}
+		case .Func_Def:
+			if ld_has_import(nd.c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+ld_names_import_error :: proc(n: u32) -> bool {
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Name:
+		text := intern_get(nd.a)
+		return text == "ImportError" || text == "ModuleNotFoundError" || text == "Exception" || text == "BaseException"
+	case .Tuple_Display:
+		for item in list_get(nd.a) {
+			if ld_names_import_error(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+ld_catches_import_error :: proc(nd: Node) -> bool {
+	for h in list_get(nd.b) {
+		typ := nodes[h].a
+		if typ == 0 || ld_names_import_error(typ) {
+			return true
+		}
+	}
+	return false
+}
+
+// Does the body of a `try` always raise at an import whose site already failed at compile time: a missing module, or a C
+// module without a native core that a CPython Lib module guards with `except ImportError`? Then CPython never runs the
+// `else:` clause of that `try`, so an import in it (operator.py's `else: from _operator import __doc__`) is dead code.
+ld_body_raises_at_import :: proc(body: u32) -> bool {
+	for s in list_get(body) {
+		kind := nodes[s].kind
+		if kind == .Import || kind == .Import_From {
+			if site, known := ld_sites[s]; known && site.err_class != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Is the body of a `try` only imports of native cores, every name of which the core exports? Then it cannot raise ImportError and CPython
+// never runs the `except` handler (abc.py: `from _abc import ...` with `from _py_abc import ...` as the handler).
+ld_body_cannot_fail_at_import :: proc(body: u32) -> bool {
+	stmts := list_get(body)
+	if len(stmts) == 0 {
+		return false
+	}
+	for s in stmts {
+		kind := nodes[s].kind
+		if kind == .Assign && nodes[nodes[s].a].kind == .Name && nodes[nodes[s].b].kind == .Name {
+			continue // the assignment to a global that closures.odin puts after a function-level `from m import n as g` (`global g`)
+		}
+		if kind != .Import && kind != .Import_From {
+			return false
+		}
+		site, known := ld_sites[s]
+		if !known || site.err_class != "" || len(site.binds) == 0 {
+			return false
+		}
+		for b in site.binds {
+			if b.kind != .Native {
+				return false
+			}
+			idx := native_find(intern_get(b.native))
+			if idx < 0 {
+				return false
+			}
+			if b.star || b.attr == 0 {
+				continue
+			}
+			found := false
+			for e in NATIVE_MODULES[idx].exports {
+				if e == intern_get(b.attr) {
+					found = true
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+ld_scan_params :: proc(ref: u32) {
+	params := list_get(ref)
+	for k := 0; k + 2 < len(params); k += 3 {
+		annotation, default := param_split(params[k + 1])
+		ld_scan_expr(annotation)
+		ld_scan_expr(default)
+	}
+}
+
+ld_scan_expr :: proc(n: u32) {
+	if n == 0 {
+		return
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit, .Ellipsis_Lit:
+		return
+	case .Name:
+		ld_refs[nd.a] = true
+		ld_mod_refs[ld_ref_key(max(ld_cur, 0), nd.a)] = true
+		if intern_get(nd.a) == "globals" && !ld_in_all_assign {
+			if ld_globals_mods == nil {
+				ld_globals_mods = make(map[int]bool)
+			}
+			ld_globals_mods[max(ld_cur, 0)] = true
+		}
+	case .Unary, .Starred:
+		ld_scan_expr(nd.a)
+	case .Binary, .Bool_Op, .Subscript, .Super, .Walrus:
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+	case .Compare:
+		ld_scan_expr(nd.a)
+		words := list_get(nd.b)
+		for i := 1; i < len(words); i += 2 {
+			ld_scan_expr(words[i])
+		}
+	case .If_Exp, .Slice:
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+		ld_scan_expr(nd.c)
+	case .Call:
+		ld_scan_expr(nd.a)
+		for arg in list_get(nd.b) {
+			ld_scan_expr(arg)
+		}
+		kw := list_get(nd.c)
+		for k := 0; k + 1 < len(kw); k += 2 {
+			ld_scan_expr(kw[k + 1])
+		}
+	case .List_Display, .Tuple_Display, .Set_Display:
+		for item in list_get(nd.a) {
+			ld_scan_expr(item)
+		}
+	case .Dict_Display:
+		words := list_get(nd.a)
+		for i := 0; i + 1 < len(words); i += 2 {
+			ld_scan_expr(words[i])
+			ld_scan_expr(words[i + 1])
+		}
+	case .Attribute:
+		ld_refs[nd.b] = true
+		ld_attr_refs[nd.b] = true
+		ld_scan_expr(nd.a)
+	case .List_Comp, .Gen_Exp:
+		for cl in list_get(nd.b) {
+			cf := nodes[cl]
+			ld_scan_expr(cf.a)
+			ld_scan_expr(cf.b)
+			for cond in list_get(cf.c) {
+				ld_scan_expr(cond)
+			}
+		}
+		ld_scan_expr(nd.a)
+	case .Lambda:
+		ld_scan_params(nd.a)
+		ld_scan_expr(nd.b)
+	case .Param_Default:
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+	case:
+		ld_all_reachable = true
+	}
+}
+
+// A CPython Lib module registers one of its imports under a dotted name: os.py's `sys.modules['os.path'] = path` (path is posixpath), so that
+// the `from os.path import ...` after it, and every `import os.path`, find that module. The statement is decided here and becomes `pass`.
+ld_register_module_alias :: proc(ctx: Ld_Ctx, s: u32) -> bool {
+	nd := nodes[s]
+	if ctx.func != 0 || len(list_get(nd.c)) != 0 || !ld_in_lib(ld_modules[ctx.mi].path) {
+		return false
+	}
+	target, value := nodes[nd.a], nodes[nd.b]
+	if target.kind != .Subscript || value.kind != .Name || nodes[target.b].kind != .Str_Lit {
+		return false
+	}
+	obj := nodes[target.a]
+	if obj.kind != .Attribute || intern_get(obj.b) != "modules" || nodes[obj.a].kind != .Name || intern_get(nodes[obj.a].a) != "sys" {
+		return false
+	}
+	found := -1
+	for st in ld_modules[ctx.mi].sites {
+		if site, known := ld_sites[st]; known {
+			for b in site.binds {
+				if b.kind == .Alias && b.name == value.a {
+					found = b.target
+				}
+			}
+		}
+	}
+	if found < 0 {
+		return false
+	}
+	ld_by_name[nodes[target.b].a] = found
+	nodes[s] = Node{kind = .Pass, pos = nd.pos}
+	return true
+}
+
+ld_scan_stmts :: proc(ctx: Ld_Ctx, ref: u32) {
+	for s in list_get(ref) {
+		ld_scan_stmt(ctx, s)
+	}
+}
+
+ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
+	nd := nodes[s]
+	inner := ctx
+	inner.depth += 1
+	#partial switch nd.kind {
+	case .Pass, .Break, .Continue:
+		return
+	case .Import, .Import_From:
+		ld_resolve_site(ctx, s)
+	case .Expr_Stmt, .Return:
+		if nd.kind == .Expr_Stmt && ld_globals_helper_call(ctx, s) {
+			return
+		}
+		ld_scan_expr(nd.a)
+	case .Assign:
+		if ld_globals_alias_assign(ctx, s) {
+			return
+		}
+		if ld_register_module_alias(ctx, s) {
+			return
+		}
+		if nodes[nd.a].kind == .Name && ctx.func == 0 && intern_get(nodes[nd.a].a) == "__all__" {
+			ld_in_all_assign = true
+		}
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+		ld_in_all_assign = false
+		for t in list_get(nd.c) {
+			ld_scan_expr(t)
+		}
+	case .Ann_Assign:
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+		ld_scan_expr(nd.c)
+	case .Aug_Assign, .Assert, .Raise:
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+	case .Del:
+		if ld_globals_helper_del(ctx, s) {
+			return
+		}
+		for t in list_get(nd.a) {
+			ld_scan_expr(t)
+		}
+	case .If:
+		switch ld_main_guard(ctx.mi, nd.a) {
+		case 1:
+			ld_scan_stmts(ctx, nd.c)
+		case 2:
+			ld_scan_stmts(ctx, nd.b)
+		case:
+			ld_scan_expr(nd.a)
+			ld_scan_stmts(inner, nd.b)
+			ld_scan_stmts(inner, nd.c)
+		}
+	case .While:
+		ld_scan_expr(nd.a)
+		ld_scan_stmts(inner, nd.b)
+	case .For:
+		ld_scan_expr(nd.a)
+		ld_scan_expr(nd.b)
+		ld_scan_stmts(inner, nd.c)
+	case .Try:
+		body_ctx := inner
+		if ld_catches_import_error(nd) {
+			body_ctx.guarded = true
+		}
+		if body_ctx.guarded && ld_in_lib(ld_modules[ctx.mi].path) {
+			try_stmts := list_get(nd.a)
+			cut := len(try_stmts)
+			for ts, ti in try_stmts {
+				ld_scan_stmt(body_ctx, ts)
+				if nodes[ts].kind == .Import || nodes[ts].kind == .Import_From {
+					if site, known := ld_sites[ts]; known && site.err_class != "" && !site.lazy_deferred {
+						cut = ti + 1
+						break
+					}
+				}
+			}
+			if cut < len(try_stmts) {
+				nodes[s].a = list_add(try_stmts[:cut])
+			}
+		} else {
+			ld_scan_stmts(body_ctx, nd.a)
+		}
+		if ld_in_lib(ld_modules[ctx.mi].path) && ld_body_cannot_fail_at_import(nd.a) {
+			// CPython never runs these handlers: they become a bare `raise`, which ends them, so that the names the try body binds are
+			// definitely assigned after the statement and a name the handler binds (abc.py's `ABCMeta`) is not needed
+			for h in list_get(nd.b) {
+				nodes[h].c = list_add([]u32{node_add(Node{kind = .Raise, pos = nodes[h].pos})})
+			}
+		}
+		for h in list_get(nd.b) {
+			ld_scan_expr(nodes[h].a)
+			ld_scan_stmts(inner, nodes[h].c)
+		}
+		if ld_body_raises_at_import(nd.a) {
+			// the body always raises at an import that failed at compile time, so CPython never runs the `else:` clause (an import in it is dead code,
+			// and it may read the name that the import would have bound: `else: nonexistent = _nonexistent_c_mod`): the clause is dropped
+			nodes[s].c = 0
+		} else {
+			ld_scan_stmts(inner, nd.c)
+		}
+		ld_scan_stmts(inner, nd.d)
+	case .Func_Def:
+		ld_scan_params(nd.b)
+		ld_scan_expr(nd.d)
+		if ctx.func != 0 {
+			ld_scan_stmts(inner, nd.c)
+		} else {
+			ld_func_index[s] = len(ld_funcs)
+			append(&ld_funcs, Ld_Func{node = s, name = nd.a, cls = ctx.cls, mi = ctx.mi, top = ctx.top})
+			if ld_has_import(nd.c) {
+				ld_needs_rewrite = true
+			}
+		}
+	case .Class_Def:
+		for b in list_get(nd.e) {
+			ld_scan_expr(b)
+		}
+		class_ctx := inner
+		class_ctx.cls = nd.a
+		ld_scan_stmts(class_ctx, nd.b)
+	case:
+		ld_all_reachable = true
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Import sites: what each import statement loads and binds
+// ---------------------------------------------------------------------------
+
+ld_site_fail :: proc(site: ^Ld_Site, cls: string, text: string) {
+	if site.err_class == "" {
+		site.err_class = cls
+		site.err_text = text
+	}
+}
+
+ld_site_error :: proc(stmt: u32, cls: string, text: string) {
+	if site, known := ld_sites[stmt]; known {
+		ld_site_fail(site, cls, text)
+	}
+}
+
+// Is `text` (without dots) one of the modules the checker knows natively? A file of the same name next to the main file wins over math.
+ld_native_text :: proc(text: string) -> bool {
+	if text == "sys" || text == "typing" {
+		return true
+	}
+	return (text == "math" || native_module_known(text)) && ld_find_top(text).kind == .None
+}
+
+// Load every module on the path a.b.c; each is appended to site.chain. Returns the last, or -1 with the site's error set.
+ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) -> int {
+	parts := strings.split(text, ".")
+	cur := -1
+	prefix := ""
+	for part, k in parts {
+		prefix = part if k == 0 else strings.concatenate({prefix, ".", part})
+		id := intern(prefix)
+		if known, found := ld_by_name[id]; found && known != 0 {
+			cur = known
+			append(&site.chain, cur)
+			continue
+		}
+		found_file: Ld_Found
+		if k == 0 {
+			found_file = ld_find_top(part)
+		} else {
+			if !ld_modules[cur].is_package {
+				ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'; '%s' is not a package", prefix, ld_modules[cur].name_text))
+				return -1
+			}
+			found_file = ld_find_in(ld_modules[cur].dir, part)
+		}
+		if found_file.kind == .None {
+			if k == 0 && ld_is_c_module(part) && !(ctx.guarded && ld_in_lib(ld_modules[ctx.mi].path)) {
+				if ctx.func != 0 && ld_in_lib(ld_modules[ctx.mi].path) {
+					ld_lib_note(ld_modules[ctx.mi].path, part)
+					ld_site_fail(site, "ImportError", fmt.aprintf("canopy has no native core for C module '%s'", part))
+					return -1
+				}
+				fatal(nodes[stmt].pos, "import of '%s' is not supported: it is a C module in CPython and canopy has no native core for it (in a CPython Lib module, an import inside try/except ImportError runs the except branch instead)", part)
+			}
+			ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
+			return -1
+		}
+		if k == 0 && (ctx.func != 0 || .Lazy in nodes[stmt].flags) && ld_in_lib(found_file.path) && ld_in_lib(ld_modules[ctx.mi].path) {
+			for lazy in LD_LAZY_UNCOMPILABLE {
+				if lazy == part {
+					progress_clear()
+					ld_lib_note(ld_modules[ctx.mi].path, part)
+					if ctx.func == 0 && .Lazy in nodes[stmt].flags {
+						site.lazy_deferred = true
+					}
+					ld_site_fail(site, "ImportError", fmt.aprintf("canopy cannot compile Lib/%s.py yet", part))
+					return -1
+				}
+			}
+		}
+		if k == 0 && ctx.guarded && ld_in_lib(found_file.path) && ld_in_lib(ld_modules[ctx.mi].path) {
+			for wrap in LD_GUARDED_C_WRAPPERS {
+				if wrap == part {
+					ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
+					return -1
+				}
+			}
+		}
+		if k == 0 && ld_in_lib(found_file.path) {
+			for blocked in LD_BLOCKED {
+				if blocked == part {
+					fatal(nodes[stmt].pos, "import of '%s' is not supported: module '%s' is not supported until canopy compiles CPython's own Lib/%s.py unmodified", part, part, part)
+				}
+			}
+		}
+		cur = ld_load(id, found_file, cur, nodes[stmt].pos)
+		append(&site.chain, cur)
+	}
+	return cur
+}
+
+// The package a relative import starts from, or an error text.
+ld_relative_base :: proc(mi: int, level: u32) -> (base: string, err: string) {
+	pkg := ld_modules[mi].pkg
+	if mi == 0 || pkg == "" {
+		return "", "attempted relative import with no known parent package"
+	}
+	parts := strings.split(pkg, ".")
+	keep := len(parts) - int(level - 1)
+	if keep < 1 {
+		return "", "attempted relative import beyond top-level package"
+	}
+	return strings.join(parts[:keep], "."), ""
+}
+
+ld_resolve_site :: proc(ctx: Ld_Ctx, stmt: u32) {
+	nd := nodes[stmt]
+	site := new(Ld_Site)
+	site.mi = ctx.mi
+	site.func = ctx.func
+	site.top = ctx.top
+	site.direct = ctx.func == 0 && ctx.depth == 0
+	site.chain = make([dynamic]int, 0, 4)
+	site.binds = make([dynamic]Ld_Bind, 0, 4)
+	if nd.kind == .Import {
+		words := list_get(nd.a)
+		for i := 0; i + 1 < len(words); i += 2 {
+			ld_resolve_import_item(ctx, stmt, site, words[i], words[i + 1])
+			if site.err_class != "" {
+				break
+			}
+		}
+	} else {
+		ld_resolve_from(ctx, stmt, site)
+	}
+	ld_sites[stmt] = site
+	if ctx.func == 0 {
+		append(&ld_modules[ctx.mi].sites, stmt)
+	}
+	only_native := true
+	for b in site.binds {
+		if b.kind != .Native {
+			only_native = false
+		}
+	}
+	if !(ctx.mi == 0 && site.direct && only_native && site.err_class == "") {
+		ld_needs_rewrite = true
+	}
+}
+
+ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u32, alias: u32) {
+	text := intern_get(dotted)
+	if ld_native_text(text) && !(text == "typing" && ctx.func != 0 && ld_in_lib(ld_modules[ctx.mi].path)) {
+		bound := alias if alias != 0 else dotted
+		append(&site.binds, Ld_Bind{kind = .Native, name = bound, native = dotted, alias = alias})
+		return
+	}
+	first_at := len(site.chain)
+	last := ld_resolve_path(ctx, stmt, site, text)
+	if last < 0 {
+		if alias != 0 {
+			append(&site.unbound, alias)
+		} else if dot := strings.index_byte(text, '.'); dot >= 0 {
+			append(&site.unbound, intern(text[:dot]))
+		} else {
+			append(&site.unbound, dotted)
+		}
+		if site.lazy_deferred {
+			for nm in site.unbound {
+				ld_modules[ctx.mi].lazy_err[nm] = site.err_text
+			}
+		}
+		return
+	}
+	if alias != 0 {
+		append(&site.binds, Ld_Bind{kind = .Alias, name = alias, target = last})
+		return
+	}
+	first_text := text
+	if dot := strings.index_byte(text, '.'); dot >= 0 {
+		first_text = text[:dot]
+	}
+	append(&site.binds, Ld_Bind{kind = .Alias, name = intern(first_text), target = site.chain[first_at]})
+}
+
+ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
+	nd := nodes[stmt]
+	text: string
+	if nd.b == 0 {
+		text = intern_get(nd.a)
+	} else {
+		base, err := ld_relative_base(ctx.mi, nd.b)
+		if err != "" {
+			ld_site_fail(site, "ImportError", err)
+			return
+		}
+		text = base
+		if nd.a != 0 {
+			text = strings.concatenate({base, ".", intern_get(nd.a)})
+		}
+	}
+	names := list_get(nd.c)
+	if nd.b == 0 && ld_native_text(text) && !(text == "typing" && (ctx.func != 0 || .Lazy in nd.flags) && ld_in_lib(ld_modules[ctx.mi].path)) {
+		native := intern(text)
+		if nd.d == 1 {
+			if text == "math" {
+				for nm in ld_public_names() {
+					id := intern(nm)
+					append(&site.binds, Ld_Bind{kind = .Native, name = id, attr = id, native = native})
+				}
+			} else if ctx.mi > 0 && native_module_known(text) {
+				// the names of the core become names of this module (mangled), as `from math import *` does
+				for nm in NATIVE_MODULES[native_find(text)].exports {
+					id := intern(nm)
+					append(&site.binds, Ld_Bind{kind = .Native, name = id, attr = id, native = native})
+				}
+			} else {
+				append(&site.binds, Ld_Bind{kind = .Native, native = native, star = true})
+			}
+			return
+		}
+		for i := 0; i + 1 < len(names); i += 2 {
+			bound := names[i + 1] if names[i + 1] != 0 else names[i]
+			append(&site.binds, Ld_Bind{kind = .Native, name = bound, attr = names[i], native = native, alias = names[i + 1]})
+		}
+		return
+	}
+	target := ld_resolve_path(ctx, stmt, site, text)
+	if target < 0 {
+		if nd.d != 1 {
+			for i := 0; i + 1 < len(names); i += 2 {
+				append(&site.unbound, names[i + 1] if names[i + 1] != 0 else names[i])
+			}
+			if site.lazy_deferred {
+				for nm in site.unbound {
+					ld_modules[ctx.mi].lazy_err[nm] = site.err_text
+				}
+			}
+		}
+		return
+	}
+	if nd.d == 1 {
+		append(&site.binds, Ld_Bind{kind = .Star, target = target})
+		if ctx.func == 0 {
+			append(&ld_modules[ctx.mi].star_from, target)
+		}
+		return
+	}
+	for i := 0; i + 1 < len(names); i += 2 {
+		name := names[i]
+		bound := names[i + 1] if names[i + 1] != 0 else name
+		target_defines := ld_defines(target, name, 0)
+		has_getattr := ld_modules[target].defined[intern("__getattr__")]
+		if ld_modules[target].is_package && ((!target_defines && (!has_getattr || ld_in_lib(ld_modules[target].path))) || target == ctx.mi || ld_is_ancestor(target, ctx.mi)) {
+			sub_id := intern(strings.concatenate({ld_modules[target].name_text, ".", intern_get(name)}))
+			sub_idx, loaded := ld_by_name[sub_id]
+			if !loaded {
+				sub_found := ld_find_in(ld_modules[target].dir, intern_get(name))
+				if sub_found.kind != .None {
+					sub_idx = ld_load(sub_id, sub_found, target, nodes[stmt].pos)
+					loaded = true
+				}
+			}
+			if loaded {
+				append(&site.chain, sub_idx)
+				append(&site.binds, Ld_Bind{kind = .Alias, name = bound, target = sub_idx})
+				continue
+			}
+		}
+		append(&site.binds, Ld_Bind{kind = .Attr, name = bound, target = target, attr = name})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Exports and bindings of module-level imports
+// ---------------------------------------------------------------------------
+
+ld_collect_targets :: proc(target: u32, mi: int, kind: Ld_Export_Kind, order: int) {
+	nd := nodes[target]
+	#partial switch nd.kind {
+	case .Name:
+		ld_add_export(mi, nd.a, kind, ld_mangle(mi, nd.a), true, order)
+	case .Starred:
+		ld_collect_targets(nd.a, mi, kind, order)
+	case .Tuple_Display, .List_Display:
+		for item in list_get(nd.a) {
+			ld_collect_targets(item, mi, kind, order)
+		}
+	}
+}
+
+ld_collect_defs_stmt :: proc(stmt: u32, mi: int, order: int) {
+	nd := nodes[stmt]
+	#partial switch nd.kind {
+	case .Func_Def:
+		ld_add_export(mi, nd.a, .Func, ld_mangle(mi, nd.a), true, order)
+	case .Class_Def:
+		ld_add_export(mi, nd.a, .Class, ld_mangle(mi, nd.a), true, order)
+	case .Assign:
+		ld_collect_targets(nd.a, mi, .Global, order)
+		for t in list_get(nd.c) {
+			ld_collect_targets(t, mi, .Global, order)
+		}
+	case .Ann_Assign:
+		ld_collect_targets(nd.a, mi, .Global, order)
+	case .Aug_Assign:
+		ld_collect_targets(nd.a, mi, .Global, order)
+	case .Try:
+		for blk in ck_try_blocks(nd) {
+			for s in list_get(blk) {
+				ld_collect_defs_stmt(s, mi, order)
+			}
+		}
+	case .For:
+		ld_collect_targets(nd.a, mi, .Global, order)
+		for s in list_get(nd.c) {
+			ld_collect_defs_stmt(s, mi, order)
+		}
+	case .If:
+		switch ld_main_guard(mi, nd.a) {
+		case 1:
+			for s in list_get(nd.c) {
+				ld_collect_defs_stmt(s, mi, order)
+			}
+		case 2:
+			for s in list_get(nd.b) {
+				ld_collect_defs_stmt(s, mi, order)
+			}
+		case:
+			for s in list_get(nd.b) {
+				ld_collect_defs_stmt(s, mi, order)
+			}
+			for s in list_get(nd.c) {
+				ld_collect_defs_stmt(s, mi, order)
+			}
+		}
+	case .While:
+		for s in list_get(nd.b) {
+			ld_collect_defs_stmt(s, mi, order)
+		}
+	}
+}
+
+ld_collect_defs_module :: proc(mi: int) {
+	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
+		ld_collect_defs_stmt(stmt, mi, i)
+	}
+}
+
+ld_record_copy :: proc(stmt: u32, dest: u32, src: u32) {
+	info := ld_stmt_info[stmt]
+	append(&info.copies, [2]u32{dest, src})
+	ld_stmt_info[stmt] = info
+}
+
+ld_record_call :: proc(stmt: u32, dest: u32, getattr: u32, attr: u32) {
+	info := ld_stmt_info[stmt]
+	append(&info.calls, [3]u32{dest, getattr, attr})
+	ld_stmt_info[stmt] = info
+}
+
+ld_bind_from :: proc(mi: int, stmt: u32, bound: u32, exp: Ld_Export) {
+	rec := &ld_modules[mi]
+	if exp.kind == .Func || exp.kind == .Class || exp.kind == .Imported {
+		rec.rename[bound] = exp.mangled
+		ld_add_export(mi, bound, exp.kind, exp.mangled, false, 0)
+		return
+	}
+	copy_name := ld_mangle(mi, bound)
+	rec.rename[bound] = copy_name
+	ld_add_export(mi, bound, .Global, copy_name, false, 0)
+	ld_record_copy(stmt, copy_name, exp.mangled)
+}
+
+ld_missing_name_text :: proc(target: int, attr: u32) -> string {
+	// A module whose imports are being computed is still running (it imports itself, or a cycle leads back to it): python3 3.15.3 words the
+	// ImportError for a name it does not have yet as for a name of a partly run module (the 'consider renaming' hint inside the script directory).
+	if ld_modules[target].computing {
+		return ld_partial_text(ld_modules[target], attr)
+	}
+	// python3 3.15.3 shows the absolute path of the module file with symlinks resolved (its __file__), not the path the loader found it by.
+	_, shown := ld_shadow_view(ld_modules[target])
+	return fmt.aprintf("cannot import name '%s' from '%s' (%s)", intern_get(attr), ld_modules[target].name_text, shown)
+}
+
+// `from m import n`: n is a name of m's body, or comes from m's `__getattr__`, or the import raises ImportError.
+ld_compute_attr :: proc(mi: int, stmt: u32, b: Ld_Bind) {
+	exp, found := ld_modules[b.target].exports[b.attr]
+	if found {
+		ld_bind_from(mi, stmt, b.name, exp)
+		return
+	}
+	if t, is_mod := ld_modules[b.target].user_aliases[b.attr]; is_mod {
+		if old, bound_before := ld_modules[mi].user_aliases[b.name]; bound_before && old != t {
+			fatal(nodes[stmt].pos, "the name '%s' is bound to two different modules: canopy cannot tell which one a use means", intern_get(b.name))
+		}
+		ld_modules[mi].user_aliases[b.name] = t
+		return
+	}
+	getattr_exp, has_getattr := ld_modules[b.target].exports[intern("__getattr__")]
+	if has_getattr && getattr_exp.kind == .Func {
+		copy_name := ld_mangle(mi, b.name)
+		ld_modules[mi].rename[b.name] = copy_name
+		ld_add_export(mi, b.name, .Global, copy_name, false, 0)
+		ld_record_call(stmt, copy_name, getattr_exp.mangled, b.attr)
+		return
+	}
+	ld_site_error(stmt, "ImportError", ld_missing_name_text(b.target, b.attr))
+}
+
+// The names `from m import *` binds: __all__ when the module has one, else every public name of its body.
+ld_star_names :: proc(target: int, pos: u32) -> [dynamic]u32 {
+	rec := ld_modules[target]
+	out := make([dynamic]u32, 0, 16, context.temp_allocator)
+	if rec.all_bad {
+		fatal(pos, "'from %s import *' is not supported: the __all__ of the module is not a literal list or tuple of strings", rec.name_text)
+	}
+	if rec.has_all {
+		for nm in rec.all_names {
+			append(&out, nm)
+		}
+		return out
+	}
+	for nm in rec.export_order {
+		text := intern_get(nm)
+		if len(text) > 0 && text[0] == '_' {
+			continue
+		}
+		append(&out, nm)
+	}
+	return out
+}
+
+// The checker sees math (and the sys and typing forms it accepts) as a statement at the top level of the flat module. A native
+// import anywhere else, or in a module other than the main file, gets a module-unique alias and is moved to the start.
+ld_native_name :: proc(mi: int, name: u32, direct: bool) -> u32 {
+	if mi > 0 {
+		return ld_mangle(mi, name)
+	}
+	if direct {
+		return name
+	}
+	return intern(strings.concatenate({"__canopy_nat_", intern_get(name)}))
+}
+
+ld_compute_native :: proc(mi: int, site: ^Ld_Site, b: Ld_Bind) {
+	if intern_get(b.native) == "sys" && b.alias != 0 && ld_in_lib(ld_modules[mi].path) {
+		// CPython Lib modules write `import sys as _sys`: alias `_sys` directly to `sys`.
+		ld_modules[mi].rename[b.name] = intern("sys")
+		return
+	}
+	if intern_get(b.native) != "math" && !native_module_known(intern_get(b.native)) {
+		return
+	}
+	if b.attr == 0 && !b.star && native_module_known(intern_get(b.native)) && (b.name in ld_modules[mi].defined) {
+		// The module also assigns to this name (e.g. shutil.py: `posix = None; if ...: import posix`). Keep it as a variable.
+		return
+	}
+	renamed := mi > 0 || !site.direct
+	mangled := ld_native_name(mi, b.name, site.direct)
+	if renamed {
+		ld_modules[mi].rename[b.name] = mangled
+	}
+	if b.attr != 0 {
+		ld_add_export(mi, b.name, .Imported, mangled, false, 0)
+	}
+	if intern_get(b.native) == "math" {
+		ld_modules[mi].non_value_exports[b.name] = true
+	}
+}
+
+ld_compute_site :: proc(mi: int, stmt: u32, site: ^Ld_Site) {
+	for b in site.binds {
+		switch b.kind {
+		case .Alias:
+			if old, bound_before := ld_modules[mi].user_aliases[b.name]; bound_before && old != b.target {
+				fatal(nodes[stmt].pos, "the name '%s' is bound to two different modules: canopy cannot tell which one a use means", intern_get(b.name))
+			}
+			ld_modules[mi].user_aliases[b.name] = b.target
+		case .Attr:
+			ld_compute_attr(mi, stmt, b)
+		case .Star:
+			for nm in ld_star_names(b.target, nodes[stmt].pos) {
+				ld_compute_attr(mi, stmt, Ld_Bind{kind = .Attr, name = nm, target = b.target, attr = nm})
+			}
+		case .Native:
+			ld_compute_native(mi, site, b)
+		}
+	}
+}
+
+ld_compute :: proc(mi: int) {
+	if ld_modules[mi].computed || ld_modules[mi].computing {
+		return
+	}
+	ld_modules[mi].computing = true
+	for stmt in ld_modules[mi].sites {
+		site := ld_sites[stmt]
+		for t in site.chain {
+			if t != mi {
+				ld_compute(t)
+			}
+		}
+	}
+	for stmt in ld_modules[mi].sites {
+		ld_compute_site(mi, stmt, ld_sites[stmt])
+	}
+	ld_modules[mi].computed = true
+	ld_modules[mi].computing = false
+}
+
+// ---------------------------------------------------------------------------
+// Modules whose body has no import-time effect (their body can run at the start of the program)
+// ---------------------------------------------------------------------------
+
+ld_pure :: proc(n: u32) -> bool {
+	if n == 0 {
+		return true
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit, .Name, .Ellipsis_Lit:
+		return true
+	case .Unary, .Attribute:
+		return ld_pure(nd.a)
+	case .Binary:
+		#partial switch nd.op {
+		case .Div, .Floor_Div, .Mod, .Pow, .Shl, .Shr:
+			rhs := nodes[nd.b]
+			if rhs.kind != .Int_Lit || rhs.a == 0 {
+				return false
+			}
+		}
+		return ld_pure(nd.a) && ld_pure(nd.b)
+	case .Bool_Op:
+		return ld_pure(nd.a) && ld_pure(nd.b)
+	case .Compare:
+		if !ld_pure(nd.a) {
+			return false
+		}
+		words := list_get(nd.b)
+		for i := 1; i < len(words); i += 2 {
+			if !ld_pure(words[i]) {
+				return false
+			}
+		}
+		return true
+	case .If_Exp:
+		return ld_pure(nd.a) && ld_pure(nd.b) && ld_pure(nd.c)
+	case .List_Display, .Tuple_Display, .Set_Display:
+		for item in list_get(nd.a) {
+			if !ld_pure(item) {
+				return false
+			}
+		}
+		return true
+	case .Dict_Display:
+		for item in list_get(nd.a) {
+			if !ld_pure(item) {
+				return false
+			}
+		}
+		return true
+	case .Lambda:
+		params := list_get(nd.a)
+		for k := 0; k + 2 < len(params); k += 3 {
+			_, default := param_split(params[k + 1])
+			if !ld_pure(default) {
+				return false
+			}
+		}
+		return true
+	case .Call:
+		// the `e = __canopy_exc()` the parser puts first in an `except T as e` body
+		return nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "__canopy_exc" && len(list_get(nd.b)) == 0
+	}
+	return false
+}
+
+ld_inert_params :: proc(ref: u32) -> bool {
+	params := list_get(ref)
+	for k := 0; k + 2 < len(params); k += 3 {
+		_, default := param_split(params[k + 1])
+		if !ld_pure(default) {
+			return false
+		}
+	}
+	return true
+}
+
+ld_inert_list :: proc(mi: int, ref: u32) -> bool {
+	for s in list_get(ref) {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Pass, .Import, .Import_From:
+			continue
+		case .Func_Def:
+			if !ld_inert_params(nd.b) {
+				return false
+			}
+		case .Class_Def:
+			if len(list_get(nd.e)) != 0 || !ld_inert_list(mi, nd.b) {
+				return false
+			}
+		case .Assign:
+			if nodes[nd.a].kind != .Name || !ld_pure(nd.b) {
+				return false
+			}
+			for t in list_get(nd.c) {
+				if nodes[t].kind != .Name {
+					return false
+				}
+			}
+		case .Ann_Assign, .Aug_Assign:
+			if nodes[nd.a].kind != .Name {
+				return false
+			}
+			value := nd.c if nd.kind == .Ann_Assign else nd.b
+			if !ld_pure(value) {
+				return false
+			}
+		case .Expr_Stmt:
+			kind := nodes[nd.a].kind
+			if kind != .Str_Lit && kind != .Ellipsis_Lit {
+				return false
+			}
+		case .If:
+			switch ld_main_guard(mi, nd.a) {
+			case 1:
+				if !ld_inert_list(mi, nd.c) {
+					return false
+				}
+			case 2:
+				if !ld_inert_list(mi, nd.b) {
+					return false
+				}
+			case:
+				if !ld_pure(nd.a) || !ld_inert_list(mi, nd.b) || !ld_inert_list(mi, nd.c) {
+					return false
+				}
+			}
+		case .Try:
+			if !ld_inert_list(mi, nd.a) || !ld_inert_list(mi, nd.c) || !ld_inert_list(mi, nd.d) {
+				return false
+			}
+			for h in list_get(nd.b) {
+				if !ld_pure(nodes[h].a) || !ld_inert_list(mi, nodes[h].c) {
+					return false
+				}
+			}
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+ld_inert :: proc(mi: int) -> bool {
+	state := ld_modules[mi].inert
+	if state == 1 {
+		return true
+	}
+	if state != 0 {
+		return false
+	}
+	ld_modules[mi].inert = 3
+	ok := ld_inert_list(mi, nodes[ld_modules[mi].root].a)
+	if ok {
+		for stmt in ld_modules[mi].sites {
+			for t in ld_sites[stmt].chain {
+				if t != mi && !ld_inert(t) {
+					ok = false
+				}
+			}
+		}
+	}
+	ld_modules[mi].inert = 1 if ok else 2
+	return ok
+}
+
+// Every module whose body has no import-time effect runs at the start of the program: the position of its body cannot be seen, so it needs no flag and no
+// init function wherever (and however often) the program imports it. The other modules run where the first import that executes is (modules_dyn.odin).
+ld_decide_hoists :: proc() {
+	for mi in 1 ..< len(ld_modules) {
+		if ld_inert(mi) {
+			ld_modules[mi].hoist = true
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Output: rewriting names, expanding imports
+// ---------------------------------------------------------------------------
+
+Rw_Fscope :: struct {
+	on:     bool,
+	alias:  map[u32]int,
+	rename: map[u32]u32,
+}
+
+rw_mi:      int
+rw_shadow:  [dynamic]u32
+rw_f:       Rw_Fscope
+rw_in_func: u32
+rw_cond:    int // how many if, loop or except blocks enclose the import statement being rewritten
+
+rw_is_shadow :: proc(name: u32) -> bool {
+	for s in rw_shadow {
+		if s == name {
+			return true
+		}
+	}
+	return false
+}
+
+rw_push_shadow :: proc(name: u32) {
+	if !rw_is_shadow(name) {
+		append(&rw_shadow, name)
+	}
+}
+
+rw_rename_name :: proc(name: u32) -> u32 {
+	if m, ok := ld_modules[rw_mi].rename[name]; ok {
+		return m
+	}
+	return name
+}
+
+rw_target_names :: proc(t: u32, names: ^[dynamic]u32) {
+	nd := nodes[t]
+	#partial switch nd.kind {
+	case .Name:
+		if .Global_Target not_in nd.flags { // `global x` in a function: x is the module variable, not a local
+			append(names, nd.a)
+		}
+	case .Starred:
+		rw_target_names(nd.a, names)
+	case .Tuple_Display, .List_Display:
+		for item in list_get(nd.a) {
+			rw_target_names(item, names)
+		}
+	}
+}
+
+rw_collect_walrus :: proc(e: u32, names: ^[dynamic]u32) {
+	if e == 0 {
+		return
+	}
+	nd := nodes[e]
+	#partial switch nd.kind {
+	case .Walrus:
+		rw_target_names(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+	case .Unary, .Starred:
+		rw_collect_walrus(nd.a, names)
+	case .Binary, .Bool_Op:
+		rw_collect_walrus(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+	case .Compare:
+		rw_collect_walrus(nd.a, names)
+		words := list_get(nd.b)
+		for i := 1; i < len(words); i += 2 {
+			rw_collect_walrus(words[i], names)
+		}
+	case .If_Exp:
+		rw_collect_walrus(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+		rw_collect_walrus(nd.c, names)
+	case .Call:
+		rw_collect_walrus(nd.a, names)
+		for item in list_get(nd.b) {
+			rw_collect_walrus(item, names)
+		}
+		kws := list_get(nd.c)
+		for k := 0; k + 1 < len(kws); k += 2 {
+			rw_collect_walrus(kws[k + 1], names)
+		}
+	case .Attribute:
+		rw_collect_walrus(nd.a, names)
+	case .Subscript:
+		rw_collect_walrus(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+	case .Slice:
+		rw_collect_walrus(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+		rw_collect_walrus(nd.c, names)
+	case .List_Display, .Tuple_Display, .Set_Display:
+		for item in list_get(nd.a) {
+			rw_collect_walrus(item, names)
+		}
+	case .Dict_Display:
+		pairs := list_get(nd.a)
+		for i := 0; i + 1 < len(pairs); i += 2 {
+			rw_collect_walrus(pairs[i], names)
+			rw_collect_walrus(pairs[i + 1], names)
+		}
+	}
+}
+
+rw_collect_locals :: proc(stmt: u32, names: ^[dynamic]u32) {
+	nd := nodes[stmt]
+	#partial switch nd.kind {
+	case .Expr_Stmt, .Return:
+		rw_collect_walrus(nd.a, names)
+	case .Assert:
+		rw_collect_walrus(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+	case .Assign:
+		rw_target_names(nd.a, names)
+		for t in list_get(nd.c) {
+			rw_target_names(t, names)
+		}
+		rw_collect_walrus(nd.b, names)
+	case .Ann_Assign, .Aug_Assign:
+		rw_target_names(nd.a, names)
+		rw_collect_walrus(nd.c if nd.kind == .Ann_Assign else nd.b, names)
+	case .Try:
+		for blk in ck_try_blocks(nd) {
+			for s in list_get(blk) {
+				rw_collect_locals(s, names)
+			}
+		}
+	case .For:
+		rw_target_names(nd.a, names)
+		rw_collect_walrus(nd.b, names)
+		for s in list_get(nd.c) {
+			rw_collect_locals(s, names)
+		}
+		for s in list_get(nd.d) {
+			rw_collect_locals(s, names)
+		}
+	case .If:
+		rw_collect_walrus(nd.a, names)
+		for s in list_get(nd.b) {
+			rw_collect_locals(s, names)
+		}
+		for s in list_get(nd.c) {
+			rw_collect_locals(s, names)
+		}
+	case .While:
+		rw_collect_walrus(nd.a, names)
+		for s in list_get(nd.b) {
+			rw_collect_locals(s, names)
+		}
+		for s in list_get(nd.c) {
+			rw_collect_locals(s, names)
+		}
+	}
+}
+
+// Does the statement list mention the name anywhere (a read, a target, the name of a def or a class)?
+rw_mentions_name :: proc(ref: u32, name: u32) -> bool {
+	for s in list_get(ref) {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Func_Def, .Class_Def:
+			if nd.a == name {
+				return true
+			}
+		case .If:
+			if rw_mentions_name(nd.b, name) || rw_mentions_name(nd.c, name) {
+				return true
+			}
+		case .While:
+			if rw_mentions_name(nd.b, name) {
+				return true
+			}
+		case .For:
+			if rw_mentions_name(nd.c, name) {
+				return true
+			}
+		case .Try:
+			for blk in ck_try_blocks(nd) {
+				if rw_mentions_name(blk, name) {
+					return true
+				}
+			}
+		}
+		if ck_mentions(s, name, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// A class body function (p_rt_class) ends with `return {"name": __canopy_cbN_name, ...}`, one entry for every name its body binds somewhere. A branch
+// that the loader decided away (os.py: `if _exists("_clearenv"): def clear(self): ...`) binds nothing, so its entries are left out, as CPython's
+// class namespace has no such name.
+rw_prune_class_dict :: proc(fn: u32) {
+	stmts := list_get(nodes[fn].c)
+	if len(stmts) == 0 || nodes[stmts[len(stmts) - 1]].kind != .Return {
+		return
+	}
+	ret := nodes[stmts[len(stmts) - 1]]
+	if ret.a == 0 || nodes[ret.a].kind != .Dict_Display {
+		return
+	}
+	head := list_get(nodes[ret.a].a)
+	if len(head) < 2 || nodes[head[0]].kind != .Str_Lit || intern_get(nodes[head[0]].a) != "__module__" {
+		return
+	}
+	body := list_add(stmts[:len(stmts) - 1])
+	items := list_get(nodes[ret.a].a)
+	kept := make([dynamic]u32, 0, len(items), context.temp_allocator)
+	for i := 0; i + 1 < len(items); i += 2 {
+		v := nodes[items[i + 1]]
+		if v.kind == .Name && strings.contains(intern_get(v.a), "__canopy_cb") && !rw_mentions_name(body, v.a) {
+			continue
+		}
+		append(&kept, items[i], items[i + 1])
+	}
+	if len(kept) != len(items) {
+		nodes[ret.a].a = list_add(kept[:]) if len(kept) > 0 else 0
+	}
+}
+
+ld_child_module :: proc(parent: int, name: u32) -> (int, bool) {
+	id := intern(strings.concatenate({ld_modules[parent].name_text, ".", intern_get(name)}))
+	idx, found := ld_by_name[id]
+	return idx, found
+}
+
+// Does the expression denote a module: a module name (an alias in scope), or `pkg.sub` for a submodule of a package?
+rw_module_ref :: proc(n: u32) -> (int, bool) {
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Name:
+		if rw_f.on {
+			if t, is_alias := rw_f.alias[nd.a]; is_alias {
+				return t, true
+			}
+			if nd.a in rw_f.rename {
+				return 0, false
+			}
+		}
+		if rw_is_shadow(nd.a) {
+			return 0, false
+		}
+		if t, is_alias := ld_modules[rw_mi].user_aliases[nd.a]; is_alias {
+			return t, true
+		}
+	case .Attribute:
+		parent, is_module := rw_module_ref(nd.a)
+		if is_module && !(nd.b in ld_modules[parent].exports) {
+			if t, is_alias := ld_modules[parent].user_aliases[nd.b]; is_alias {
+				return t, true
+			}
+			if sub, found := ld_child_module(parent, nd.b); found {
+				return sub, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// Replace a module reference used as a runtime value with a call to `__canopy_getmod_<target>()`.
+rw_module_value :: proc(n: u32, target: int) {
+	nd := nodes[n]
+	fn_name, ok := ld_mod_obj_fn[target]
+	if !ok {
+		fn_name = intern(fmt.tprintf("__canopy_getmod_%d", target))
+		ld_mod_obj_fn[target] = fn_name
+		append(&ld_mod_obj_targets, target)
+	}
+	callee := node_add(Node{kind = .Name, pos = nd.pos, a = fn_name})
+	nodes[n] = Node{kind = .Call, pos = nd.pos, a = callee, b = 0}
+}
+
+// Emit `__canopy_modobj_<t> = None` and `def __canopy_getmod_<t>(): ...` for every pure-Python module used as a value.
+ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
+	for target in ld_mod_obj_targets {
+		rec := ld_modules[target]
+		pos := rec.base
+		var_name := intern(fmt.tprintf("__canopy_modobj_%d", target))
+		fn_name := ld_mod_obj_fn[target]
+		m_name := intern("__canopy_m")
+		// __canopy_modobj_<t> = None
+		decl := node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name}), b = node_add(Node{kind = .None_Lit, pos = pos})})
+		append(out, decl)
+		// if __canopy_modobj_<t> is None:
+		if_body := make([dynamic]u32, 0, len(rec.export_order) + 2)
+		mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mkmod")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern(ld_shown_name(target))})})})
+		append(&if_body, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = m_name}), b = mk}))
+		append(&if_body, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name, flags = {.Global_Target}}), b = node_add(Node{kind = .Name, pos = pos, a = m_name})}))
+		for nat in rec.native_stars {
+			ntext := intern_get(nat)
+			alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))
+			key := fmt.tprintf("%s|0|%d|false", ntext, alias_nm)
+			if !ld_native_done[key] {
+				ld_native_done[strings.clone(key)] = true
+				append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{nat, alias_nm})}))
+			}
+			m_dict := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = m_name}), b = intern("__dict__")})
+			n_dict := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = alias_nm}), b = intern("__dict__")})
+			upd := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = m_dict, b = intern("update")}), b = list_add([]u32{n_dict})})
+			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = upd}))
+		}
+		setattr_nm := intern("setattr")
+		nameerr_nm := intern("NameError")
+		for nm in rec.export_order {
+			if nm == u32(Name_Id.Dunder_Name) || nm in rec.native_absent || nm in rec.non_value_exports {
+				continue
+			}
+			exp, found := rec.exports[nm]
+			if !found || exp.mangled == 0 {
+				continue
+			}
+			if ld_in_lib(rec.path) && exp.kind == .Func {
+				is_scanned := false
+				for f in ld_funcs {
+					if f.mi == target && f.cls == 0 && f.name == nm && f.scanned {
+						is_scanned = true
+						break
+					}
+				}
+				if !is_scanned {
+					continue
+				}
+			}
+			call_sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = setattr_nm}), b = list_add([]u32{
+				node_add(Node{kind = .Name, pos = pos, a = m_name}),
+				node_add(Node{kind = .Str_Lit, pos = pos, a = nm}),
+				node_add(Node{kind = .Name, pos = pos, a = exp.mangled}),
+			})})
+			sa_stmt := node_add(Node{kind = .Expr_Stmt, pos = pos, a = call_sa})
+			pass_stmt := node_add(Node{kind = .Pass, pos = pos})
+			handler := node_add(Node{kind = .Except_Handler, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = nameerr_nm}), c = list_add([]u32{pass_stmt})})
+			append(&if_body, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{sa_stmt}), b = list_add([]u32{handler})}))
+		}
+		cond := node_add(Node{kind = .Compare, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name}), b = list_add([]u32{u32(Op.Is), node_add(Node{kind = .None_Lit, pos = pos})})})
+		if_stmt := node_add(Node{kind = .If, pos = pos, a = cond, b = list_add(if_body[:])})
+		ret_stmt := node_add(Node{kind = .Return, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name})})
+		fn_def := node_add(Node{kind = .Func_Def, pos = pos, a = fn_name, b = 0, c = list_add([]u32{if_stmt, ret_stmt}), d = 0})
+		append(out, fn_def)
+	}
+}
+
+// `m.name` where m is a module: the module's own (mangled) global, or the module's `__getattr__('name')`.
+rw_module_attr :: proc(n: u32, target: int) {
+	nd := nodes[n]
+	if nd.b == u32(Name_Id.Dunder_Name) {
+		nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_shown_name(target))}
+		return
+	}
+	if exp, found := ld_modules[target].exports[nd.b]; found {
+		nodes[n] = Node{kind = .Name, pos = nd.pos, a = exp.mangled}
+		return
+	}
+	if sub, is_sub := ld_child_module(target, nd.b); is_sub {
+		rw_module_value(n, sub)
+		return
+	}
+	if getattr_exp, has_getattr := ld_modules[target].exports[intern("__getattr__")]; has_getattr && getattr_exp.kind == .Func {
+		callee := node_add(Node{kind = .Name, pos = nd.pos, a = getattr_exp.mangled})
+		arg := node_add(Node{kind = .Str_Lit, pos = nd.pos, a = nd.b})
+		nodes[n] = Node{kind = .Call, pos = nd.pos, a = callee, b = list_add([]u32{arg})}
+		return
+	}
+	if rw_in_func != 0 && ld_in_lib(ld_modules[rw_mi].path) {
+		read := ld_unbound_read(nd.pos, fmt.aprintf("module '%s' has no attribute '%s'", ld_modules[target].name_text, intern_get(nd.b)))
+		nodes[n] = nodes[read]
+		return
+	}
+	fatal(nd.pos, "module '%s' has no attribute '%s'", ld_modules[target].name_text, intern_get(nd.b))
+}
+
+rw_expr :: proc(n: u32) {
+	if n == 0 {
+		return
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit, .Ellipsis_Lit:
+		return
+	case .Name:
+		if rw_f.on {
+			if t, is_alias := rw_f.alias[nd.a]; is_alias {
+				rw_module_value(n, t)
+				return
+			}
+			if m, renamed := rw_f.rename[nd.a]; renamed {
+				nodes[n].a = m
+				return
+			}
+		}
+		if !rw_is_shadow(nd.a) {
+			if nd.a == u32(Name_Id.Dunder_Name) && rw_mi > 0 {
+				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_shown_name(rw_mi))}
+				return
+			}
+			if err_txt, is_lazy_err := ld_modules[rw_mi].lazy_err[nd.a]; is_lazy_err {
+				read := ld_lazy_err_read(nd.pos, err_txt)
+				nodes[n] = nodes[read]
+				return
+			}
+			if t, is_alias := ld_modules[rw_mi].user_aliases[nd.a]; is_alias {
+				rw_module_value(n, t)
+				return
+			}
+			if m, ok := ld_modules[rw_mi].rename[nd.a]; ok {
+				nodes[n].a = m
+			}
+		}
+		return
+	case .Unary:
+		rw_expr(nd.a)
+	case .Binary, .Bool_Op:
+		rw_expr(nd.a)
+		rw_expr(nd.b)
+	case .Compare:
+		rw_expr(nd.a)
+		words := list_get(nd.b)
+		for i := 1; i < len(words); i += 2 {
+			rw_expr(words[i])
+		}
+	case .If_Exp:
+		rw_expr(nd.a)
+		rw_expr(nd.b)
+		rw_expr(nd.c)
+	case .Call:
+		if rw_module_getattr(n) || rw_callee_unbound(n) {
+			return
+		}
+		if rw_mi > 0 && ld_in_lib(ld_modules[rw_mi].path) && nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "globals" && len(list_get(nd.b)) == 0 && nd.c == 0 {
+			mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_selfmod")})
+			rw_module_value(mod_call, rw_mi)
+			nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = intern("__dict__")}
+			return
+		}
+		rw_expr(nd.a)
+		for arg in list_get(nd.b) {
+			rw_expr(arg)
+		}
+		kw := list_get(nd.c)
+		for k := 0; k + 1 < len(kw); k += 2 {
+			rw_expr(kw[k + 1])
+		}
+	case .List_Display, .Tuple_Display, .Set_Display:
+		for item in list_get(nd.a) {
+			rw_expr(item)
+		}
+	case .Dict_Display:
+		words := list_get(nd.a)
+		for i := 0; i + 1 < len(words); i += 2 {
+			rw_expr(words[i])
+			rw_expr(words[i + 1])
+		}
+	case .Subscript:
+		if !(nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0) {
+			rw_expr(nd.a)
+		}
+		rw_expr(nd.b)
+	case .Slice:
+		if nd.a != 0 { rw_expr(nd.a) }
+		if nd.b != 0 { rw_expr(nd.b) }
+		if nd.c != 0 { rw_expr(nd.c) }
+	case .Attribute:
+		if target, is_module := rw_module_ref(nd.a); is_module {
+			if nd.b != u32(Name_Id.Dunder_Name) && rw_attr_unbound(target, nd.b) {
+				read := ld_unbound_read(nd.pos, ld_attr_text(ld_modules[target], nd.b, true))
+				nodes[n] = nodes[read]
+				return
+			}
+			if nd.b != u32(Name_Id.Dunder_Name) && rw_checked_attr(n, target, nd.b) {
+				return
+			}
+			rw_module_attr(n, target)
+			return
+		}
+		rw_expr(nd.a)
+	case .Starred:
+		rw_expr(nd.a)
+	case .Walrus:
+		rw_walrus(n)
+	case .Super:
+		rw_expr(nd.a)
+		rw_expr(nd.b)
+	case .List_Comp, .Gen_Exp:
+		mark := len(rw_shadow)
+		if nd.kind == .Gen_Exp {
+			rw_deferred += 1
+		}
+		for cl in list_get(nd.b) {
+			cf := nodes[cl]
+			if rw_mi > 0 && !rw_f.on && ld_in_lib(ld_modules[rw_mi].path) && ld_is_globals_call(cf.b) {
+				items := make([dynamic]u32, 0, len(ld_modules[rw_mi].export_order), context.temp_allocator)
+				for exp_name in ld_modules[rw_mi].export_order {
+					append(&items, node_add(Node{kind = .Str_Lit, pos = nodes[cf.b].pos, a = exp_name}))
+				}
+				nodes[cl].b = node_add(Node{kind = .Tuple_Display, pos = nodes[cf.b].pos, a = list_add(items[:]) if len(items) > 0 else 0})
+			} else {
+				rw_expr(cf.b)
+			}
+			if nodes[cf.a].kind == .Name {
+				rw_push_shadow(nodes[cf.a].a)
+			}
+			for cond in list_get(cf.c) {
+				rw_expr(cond)
+			}
+		}
+		rw_expr(nd.a)
+		resize(&rw_shadow, mark)
+		if nd.kind == .Gen_Exp {
+			rw_deferred -= 1
+		}
+	case .Lambda:
+		params := list_get(nd.a)
+		for k := 0; k + 2 < len(params); k += 3 {
+			word := params[k + 1]
+			if word != 0 && nodes[word].kind == .Param_Default {
+				rw_expr(nodes[word].b)
+			}
+		}
+		mark := len(rw_shadow)
+		for k := 0; k + 2 < len(params); k += 3 {
+			rw_push_shadow(params[k])
+		}
+		rw_deferred += 1
+		rw_expr(nd.b)
+		rw_deferred -= 1
+		resize(&rw_shadow, mark)
+	case .Param_Default:
+		if nd.a != 0 { rw_expr(nd.a) }
+		if nd.b != 0 { rw_expr(nd.b) }
+	}
+}
+
+ld_raise_node :: proc(pos: u32, cls: string, text: string) -> u32 {
+	callee := node_add(Node{kind = .Name, pos = pos, a = intern(cls)})
+	msg := node_add(Node{kind = .Str_Lit, pos = pos, a = intern(text)})
+	call := node_add(Node{kind = .Call, pos = pos, a = callee, b = list_add([]u32{msg})})
+	return node_add(Node{kind = .Raise, pos = pos, a = call})
+}
+
+// `dest = src` and `dest = module.__getattr__('attr')` for the names an import copies
+ld_site_assigns :: proc(stmt: u32, out: ^[dynamic]u32) {
+	info := ld_stmt_info[stmt]
+	pos := nodes[stmt].pos
+	for pair in info.copies {
+		target := node_add(Node{kind = .Name, pos = pos, a = pair[0]})
+		value := node_add(Node{kind = .Name, pos = pos, a = pair[1]})
+		append(out, node_add(Node{kind = .Assign, pos = pos, a = target, b = value}))
+	}
+	for c in info.calls {
+		target := node_add(Node{kind = .Name, pos = pos, a = c[0]})
+		callee := node_add(Node{kind = .Name, pos = pos, a = c[1]})
+		arg := node_add(Node{kind = .Str_Lit, pos = pos, a = c[2]})
+		call := node_add(Node{kind = .Call, pos = pos, a = callee, b = list_add([]u32{arg})})
+		assign := node_add(Node{kind = .Assign, pos = pos, a = target, b = call})
+		text := fmt.aprintf("cannot import name '%s'", intern_get(c[2]))
+		if site, known := ld_sites[stmt]; known {
+			for b in site.binds {
+				if b.kind == .Attr && b.attr == c[2] {
+					text = ld_missing_name_text(b.target, c[2])
+					break
+				}
+			}
+		}
+		typ := node_add(Node{kind = .Name, pos = pos, a = intern("AttributeError")})
+		handler := node_add(Node{kind = .Except_Handler, pos = pos, a = typ, c = list_add([]u32{ld_raise_node(pos, "ImportError", text)})})
+		append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
+	}
+}
+
+// A native import (math, sys, typing) of an import statement: a statement of its own, in place or at the start of the program.
+ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32, in_place: bool) {
+	pos := nodes[stmt].pos
+	text := intern_get(b.native)
+	if b.attr == 0 && !b.star && native_module_known(text) && (b.name in ld_modules[site.mi].defined) {
+		alias_nm := intern(strings.concatenate({"__canopy_natmod_", text}))
+		key := fmt.tprintf("%s|0|%d|false", text, alias_nm)
+		if !ld_native_done[key] {
+			ld_native_done[strings.clone(key)] = true
+			append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{b.native, alias_nm})}))
+		}
+		dest := ld_modules[site.mi].rename[b.name]
+		if dest == 0 {
+			dest = b.name
+		}
+		append(out, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = dest}), b = node_add(Node{kind = .Name, pos = pos, a = alias_nm})}))
+		return
+	}
+	if rw_dyn_body && native_module_known(text) && b.attr != 0 && !b.star {
+		alias_nm := intern(strings.concatenate({"__canopy_natmod_", text}))
+		key := fmt.tprintf("%s|0|%d|false", text, alias_nm)
+		if !ld_native_done[key] {
+			ld_native_done[strings.clone(key)] = true
+			append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{b.native, alias_nm})}))
+		}
+		dest := ld_native_name(site.mi, b.name, false)
+		attr_load := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = alias_nm}), b = b.attr})
+		assign := node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = dest}), b = attr_load})
+		err_msg := fmt.aprintf("cannot import name '%s' from '%s' (unknown location)", intern_get(b.attr), text)
+		raise_stmt := ld_raise_node(pos, "ImportError", err_msg)
+		handler := node_add(Node{kind = .Except_Handler, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("AttributeError")}), c = list_add([]u32{raise_stmt})})
+		append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
+		return
+	}
+	word := b.alias
+	if text == "sys" && b.alias != 0 && ld_in_lib(ld_modules[site.mi].path) {
+		word = 0
+	}
+	if (text == "math" || native_module_known(text)) && (site.mi > 0 || !site.direct || !in_place) {
+		word = ld_native_name(site.mi, b.name, site.direct && in_place)
+	}
+	node: u32
+	if b.star {
+		if native_module_known(text) {
+			found_star := false
+			for existing in ld_modules[site.mi].native_stars {
+				if existing == b.native {
+					found_star = true
+					break
+				}
+			}
+			if !found_star {
+				append(&ld_modules[site.mi].native_stars, b.native)
+			}
+		}
+		node = node_add(Node{kind = .Import_From, pos = pos, a = b.native, d = 1})
+	} else if b.attr != 0 {
+		node = node_add(Node{kind = .Import_From, pos = pos, a = b.native, c = list_add([]u32{b.attr, word})})
+	} else {
+		node = node_add(Node{kind = .Import, pos = pos, a = list_add([]u32{b.native, word})})
+	}
+	if in_place {
+		append(out, node)
+		return
+	}
+	key := fmt.tprintf("%s|%d|%d|%v", text, b.attr, word, b.star)
+	if !ld_native_done[key] {
+		ld_native_done[strings.clone(key)] = true
+		append(&ld_native_pre, node)
+	}
+}
+
+ld_is_ancestor :: proc(anc: int, mi: int) -> bool {
+	for p := ld_modules[mi].parent; p >= 0; p = ld_modules[p].parent {
+		if p == anc {
+			return true
+		}
+	}
+	return false
+}
+
+// An import statement at module level (flat depth `depth`): run the modules it loads (in place, or through their init function: ld_visit_module), then bind
+// what it names. A module that is already being expanded is partly run: the import binds what the module has bound so far (CPython's partial module).
+rw_site :: proc(n: u32, out: ^[dynamic]u32, depth: int) {
+	site, known := ld_sites[n]
+	if !known {
+		return
+	}
+	pos := nodes[n].pos
+	if .Lazy in nodes[n].flags {
+		// PEP 810: a lazy import runs the module at the first use of the name. A module whose body has no import-time effect (ld_inert) is hoisted
+		// to the start of the program anyway, so running it early cannot be seen; any other module would have to run later than the statement.
+		for t in site.chain {
+			if !ld_inert(t) && !(ld_in_lib(ld_modules[rw_mi].path) && ld_in_lib(ld_modules[t].path)) {
+				fatal(pos, "lazy import of '%s' is not supported yet: the body of that module has an import-time effect, so it would have to run at the first use of the name and not at the import statement (docs/GAPS.md, F12)", ld_modules[t].name_text)
+			}
+		}
+	}
+	for t in site.chain {
+		ld_visit_module(t, out, depth, pos)
+	}
+	for b in site.binds {
+		if b.kind != .Attr {
+			continue
+		}
+		rec := ld_modules[b.target]
+		run_time_order := rec.dyn || rw_dyn_body || ld_modules[rw_mi].dyn
+		seen := make(map[int]bool, 8, context.temp_allocator)
+		if b.target != rw_mi && run_time_order && ld_reaches(b.target, rw_mi, &seen) {
+			if exp, found := rec.exports[b.attr]; found && exp.kind == .Global && rec.dyn {
+				append(out, ld_import_check(pos, b.target, b.attr, ld_partial_text(rec, b.attr)))
+				continue
+			}
+			if ld_in_lib(ld_modules[rw_mi].path) && ld_in_lib(rec.path) {
+				continue
+			}
+			fatal(pos, "'from %s import %s' is in a cycle of imports that includes a module whose body runs at the first import that executes (an import inside a function, an if, a loop or an except block): which module of the cycle is partly run when this statement runs is only known at run time, and canopy keeps the run-time record of what a module has bound only for the variables of a module that itself runs at the first import that executes", rec.name_text, intern_get(b.attr))
+		}
+		if exp, found := rec.exports[b.attr]; found && rec.expanding && exp.order > rec.progress {
+			if run_time_order {
+				if ld_in_lib(ld_modules[rw_mi].path) && ld_in_lib(rec.path) {
+					continue
+				}
+				fatal(pos, "'from %s import %s' runs while '%s' is partly run, and where the body of this module runs is decided at run time: canopy cannot tell whether '%s' is already bound", rec.name_text, intern_get(b.attr), rec.name_text, intern_get(b.attr))
+			}
+			ld_declare_copies(n, out)
+			append(out, ld_raise_node(pos, "ImportError", ld_partial_text(rec, b.attr)))
+			return
+		}
+	}
+	ld_site_assigns(n, out)
+	for b in site.binds {
+		if b.kind == .Native {
+			in_place := !rw_dyn_body && ((depth == 0 && site.direct) || (native_module_known(intern_get(b.native)) && (b.attr != 0 || b.star)))
+			ld_emit_native(site, n, b, out, in_place)
+		}
+	}
+	if site.err_class != "" && !site.lazy_deferred {
+		append(out, ld_raise_node(pos, site.err_class, site.err_text))
+	}
+}
+
+// An import statement inside a function: the names are local to the function (rw_f_collect built the scope); a copied
+// global or `__getattr__` result is a local assignment; the module bodies were run elsewhere.
+rw_func_site :: proc(n: u32, out: ^[dynamic]u32) {
+	site, known := ld_sites[n]
+	if !known {
+		return
+	}
+	pos := nodes[n].pos
+	for t in site.chain {
+		ld_visit_module_func(t, out, pos)
+	}
+	for b in site.binds {
+		if b.kind == .Attr {
+			if _, found := ld_modules[b.target].exports[b.attr]; !found {
+				_, has_getattr := ld_modules[b.target].exports[intern("__getattr__")]
+				if !has_getattr {
+					append(out, ld_raise_node(pos, "ImportError", ld_missing_name_text(b.target, b.attr)))
+					return
+				}
+			}
+		}
+	}
+	for b in site.binds {
+		switch b.kind {
+		case .Attr:
+			exp, found := ld_modules[b.target].exports[b.attr]
+			if found {
+				if exp.kind == .Global {
+					if rw_attr_check(b.target, b.attr) {
+						append(out, ld_import_check(pos, b.target, b.attr, ld_partial_text(ld_modules[b.target], b.attr)))
+					}
+					target := node_add(Node{kind = .Name, pos = pos, a = b.name})
+					value := node_add(Node{kind = .Name, pos = pos, a = exp.mangled})
+					append(out, node_add(Node{kind = .Assign, pos = pos, a = target, b = value}))
+				}
+			} else {
+				getattr_exp := ld_modules[b.target].exports[intern("__getattr__")]
+				target := node_add(Node{kind = .Name, pos = pos, a = b.name})
+				callee := node_add(Node{kind = .Name, pos = pos, a = getattr_exp.mangled})
+				arg := node_add(Node{kind = .Str_Lit, pos = pos, a = b.attr})
+				call := node_add(Node{kind = .Call, pos = pos, a = callee, b = list_add([]u32{arg})})
+				append(out, node_add(Node{kind = .Assign, pos = pos, a = target, b = call}))
+			}
+		case .Native:
+			ld_emit_native(site, n, b, out, false)
+		case .Alias, .Star:
+		}
+	}
+	if site.err_class != "" {
+		for name in site.unbound {
+			// the names the import would bind are declared (None) so that the rest of the function compiles; the raise below ends the path
+			append(out, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = name}), b = node_add(Node{kind = .None_Lit, pos = pos})}))
+		}
+		append(out, ld_raise_node(pos, site.err_class, site.err_text))
+		rw_dead = true
+	}
+}
+
+// The names the import statements in a function body bind, for that function only.
+rw_f_collect :: proc(ref: u32) {
+	for s in list_get(ref) {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Import, .Import_From:
+			rw_f_bind(s)
+		case .If:
+			rw_f_collect(nd.b)
+			rw_f_collect(nd.c)
+		case .While:
+			rw_f_collect(nd.b)
+		case .For:
+			rw_f_collect(nd.c)
+		case .Try:
+			rw_f_collect(nd.a)
+			for h in list_get(nd.b) {
+				rw_f_collect(nodes[h].c)
+			}
+			rw_f_collect(nd.c)
+			rw_f_collect(nd.d)
+		}
+	}
+}
+
+rw_f_bind :: proc(stmt: u32) {
+	site, known := ld_sites[stmt]
+	if !known {
+		return
+	}
+	for b in site.binds {
+		switch b.kind {
+		case .Alias:
+			rw_f.alias[b.name] = b.target
+		case .Attr:
+			exp, found := ld_modules[b.target].exports[b.attr]
+			if found && (exp.kind == .Func || exp.kind == .Class || exp.kind == .Imported) {
+				rw_f.rename[b.name] = exp.mangled
+			} else {
+				rw_push_shadow(b.name)
+			}
+		case .Native:
+			if (intern_get(b.native) == "math" || native_module_known(intern_get(b.native))) && !b.star {
+				rw_f.rename[b.name] = ld_native_name(site.mi, b.name, false)
+			}
+		case .Star:
+			fatal(nodes[stmt].pos, "import * only allowed at module level")
+		}
+	}
+}
+
+// Definitions of a module lifted out of a block must not depend on anything the module body computes before them.
+ld_const_expr :: proc(n: u32) -> bool {
+	if n == 0 {
+		return true
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit:
+		return true
+	case .Name:
+		return name_is_hidden_default(nd.a)
+	case .Unary:
+		return ld_const_expr(nd.a)
+	case .Tuple_Display:
+		for item in list_get(nd.a) {
+			if !ld_const_expr(item) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+ld_const_defaults :: proc(ref: u32) -> bool {
+	params := list_get(ref)
+	for k := 0; k + 2 < len(params); k += 3 {
+		_, default := param_split(params[k + 1])
+		if !ld_const_expr(default) {
+			return false
+		}
+	}
+	return true
+}
+
+ld_check_hoistable :: proc(n: u32) {
+	nd := nodes[n]
+	why := "its default values are not constants"
+	if nd.kind == .Func_Def {
+		if ld_const_defaults(nd.b) {
+			return
+		}
+	} else {
+		why = "its body is not only methods and constants"
+		ok := true
+		for s in list_get(nd.b) {
+			sd := nodes[s]
+			#partial switch sd.kind {
+			case .Pass:
+			case .Func_Def:
+				if !ld_const_defaults(sd.b) {
+					ok = false
+				}
+			case .Expr_Stmt:
+				if nodes[sd.a].kind != .Str_Lit {
+					ok = false
+				}
+			case .Assign:
+				if !ld_const_expr(sd.b) {
+					ok = false
+				}
+			case .Ann_Assign:
+				if !ld_const_expr(sd.c) {
+					ok = false
+				}
+			case:
+				ok = false
+			}
+		}
+		if ok {
+			return
+		}
+	}
+	fatal(nd.pos, "'%s' is defined in a module that is imported inside a block (an if, try, loop, function or except) or from such a module: canopy lifts its definitions in front of the block, before the module body runs, and cannot do that because %s", intern_get(nd.a), why)
+}
+
+rw_emit_def :: proc(n: u32, out: ^[dynamic]u32, depth: int, hoist: bool) {
+	if hoist && depth > 0 {
+		ld_check_hoistable(n)
+		append(&ld_pre, n)
+		return
+	}
+	append(out, n)
+}
+
+// Set by a function-level import that raises ImportError when it runs: the rest of the statement list that holds it is dead code, and is dropped.
+rw_dead: bool
+
+rw_block :: proc(ref: u32, depth: int) -> u32 {
+	tmp := make([dynamic]u32, 0, 4, context.temp_allocator)
+	for s in list_get(ref) {
+		rw_stmt(s, false, &tmp, depth, false)
+		if rw_dead {
+			rw_dead = false
+			break
+		}
+	}
+	return list_add(tmp[:])
+}
+
+// The statements of a list that takes the place of a statement (an `if __name__ == "__main__"` that is decided)
+rw_list :: proc(ref: u32, out: ^[dynamic]u32, depth: int, hoist: bool) {
+	for s in list_get(ref) {
+		if depth == 0 && rw_in_func == 0 {
+			ld_rw_top(s, out, 0)
+		} else {
+			rw_stmt(s, false, out, depth, hoist)
+		}
+		if rw_dead {
+			rw_dead = false
+			break
+		}
+	}
+}
+
+// The body of a function: names assigned by an import are local; a function the program cannot reach is replaced by a
+// raise when it imports anything (its imports were not resolved, so its names could not be).
+rw_func_body :: proc(n: u32) {
+	nd := nodes[n]
+	if ld_has_import(nd.c) {
+		idx, known := ld_func_index[n]
+		if !known || !ld_funcs[idx].scanned {
+			nodes[n].c = list_add([]u32{ld_raise_node(nd.pos, "AssertionError", "canopy: this function cannot be reached")})
+			return
+		}
+	}
+	mark := len(rw_shadow)
+	params := list_get(nd.b)
+	for k := 0; k + 2 < len(params); k += 3 {
+		rw_push_shadow(params[k])
+	}
+	loc := make([dynamic]u32, 0, 8, context.temp_allocator)
+	for s in list_get(nd.c) {
+		rw_collect_locals(s, &loc)
+	}
+	for nm in loc {
+		rw_push_shadow(nm)
+	}
+	saved_f := rw_f
+	saved_func := rw_in_func
+	rw_f = Rw_Fscope{on = true, alias = make(map[u32]int), rename = make(map[u32]u32)}
+	rw_in_func = n
+	rw_f_collect(nd.c)
+	nodes[n].c = rw_block(nd.c, 1)
+	rw_prune_class_dict(n)
+	rw_f = saved_f
+	rw_in_func = saved_func
+	resize(&rw_shadow, mark)
+}
+
+// A Lib module that assigns its own `__name__` at module level to a string (`__name__ = "collections.abc"`): the module's `__name__` reads from then on
+// give that text; the module keeps its import name for everything else. The statement is decided here and becomes `pass`.
+rw_module_name_assign :: proc(s: u32) -> bool {
+	nd := nodes[s]
+	if rw_mi <= 0 || rw_f.on || rw_cond != 0 || len(list_get(nd.c)) != 0 || !ld_in_lib(ld_modules[rw_mi].path) {
+		return false
+	}
+	if nodes[nd.a].kind != .Name || nodes[nd.a].a != u32(Name_Id.Dunder_Name) || nodes[nd.b].kind != .Str_Lit {
+		return false
+	}
+	ld_modules[rw_mi].shown_name = intern_get(nodes[nd.b].a)
+	return true
+}
+
+ld_shown_name :: proc(mi: int) -> string {
+	if ld_modules[mi].shown_name != "" {
+		return ld_modules[mi].shown_name
+	}
+	return ld_modules[mi].name_text
+}
+
+// A Lib module's `x = globals().pop("N")` at module level (_collections_abc.py: `_deprecated_ByteString = globals().pop("ByteString")`) is `x = N` followed by
+// `del N`: the value becomes the Name N and the Name that the `del` removes is returned (0 when the statement is something else).
+rw_globals_pop :: proc(s: u32) -> u32 {
+	nd := nodes[s]
+	if rw_mi <= 0 || rw_f.on || rw_cond != 0 || len(list_get(nd.c)) != 0 || !ld_in_lib(ld_modules[rw_mi].path) || nodes[nd.a].kind != .Name {
+		return 0
+	}
+	call := nodes[nd.b]
+	if call.kind != .Call || call.c != 0 || len(list_get(call.b)) != 1 || nodes[call.a].kind != .Attribute || intern_get(nodes[call.a].b) != "pop" {
+		return 0
+	}
+	obj := nodes[nodes[call.a].a]
+	if obj.kind != .Call || len(list_get(obj.b)) != 0 || obj.c != 0 || nodes[obj.a].kind != .Name || intern_get(nodes[obj.a].a) != "globals" {
+		return 0
+	}
+	key := nodes[list_get(call.b)[0]]
+	if key.kind != .Str_Lit {
+		return 0
+	}
+	nodes[s].b = node_add(Node{kind = .Name, pos = key.pos, a = key.a})
+	return node_add(Node{kind = .Name, pos = key.pos, a = key.a})
+}
+
+rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: bool) {
+	if n == 0 {
+		return
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Pass, .Break, .Continue:
+		append(out, n)
+	case .Expr_Stmt:
+		rw_expr(nd.a)
+		append(out, n)
+	case .Assign:
+		del_name := rw_globals_pop(n)
+		nd = nodes[n]
+		if rw_module_name_assign(n) {
+			append(out, node_add(Node{kind = .Pass, pos = nd.pos}))
+			return
+		}
+		rw_expr(nd.a)
+		for t in list_get(nd.c) {
+			rw_expr(t)
+		}
+		rw_expr(nd.b)
+		append(out, n)
+		if del_name != 0 {
+			rw_expr(del_name)
+			append(out, node_add(Node{kind = .Del, pos = nd.pos, a = list_add([]u32{del_name})}))
+		}
+	case .Ann_Assign:
+		if !in_class {
+			rw_expr(nd.a)
+		}
+		rw_expr(nd.b)
+		if nd.c != 0 {
+			rw_expr(nd.c)
+		}
+		append(out, n)
+	case .Aug_Assign:
+		rw_expr(nd.a)
+		rw_expr(nd.b)
+		append(out, n)
+	case .If:
+		switch ld_main_guard(rw_mi, nd.a) {
+		case 1:
+			rw_list(nd.c, out, depth, hoist)
+		case 2:
+			rw_list(nd.b, out, depth, hoist)
+		case:
+			rw_expr(nd.a)
+			rw_cond += 1
+			nodes[n].b = rw_block(nd.b, depth + 1)
+			nodes[n].c = rw_block(nd.c, depth + 1)
+			rw_cond -= 1
+			append(out, n)
+		}
+	case .While:
+		rw_expr(nd.a)
+		rw_cond += 1
+		nodes[n].b = rw_block(nd.b, depth + 1)
+		rw_cond -= 1
+		append(out, n)
+	case .For:
+		rw_expr(nd.a)
+		rw_expr(nd.b)
+		rw_cond += 1
+		nodes[n].c = rw_block(nd.c, depth + 1)
+		rw_cond -= 1
+		append(out, n)
+	case .Return:
+		if nd.a != 0 {
+			rw_expr(nd.a)
+		}
+		append(out, n)
+	case .Raise:
+		rw_expr(nd.a)
+		rw_expr(nd.b)
+		append(out, n)
+	case .Try:
+		nodes[n].a = rw_block(nd.a, depth + 1)
+		rw_cond += 1
+		for h in list_get(nd.b) {
+			rw_expr(nodes[h].a)
+			nodes[h].c = rw_block(nodes[h].c, depth + 1)
+		}
+		nodes[n].c = rw_block(nd.c, depth + 1)
+		nodes[n].d = rw_block(nd.d, depth + 1)
+		rw_cond -= 1
+		append(out, n)
+	case .Assert:
+		rw_expr(nd.a)
+		if nd.b != 0 {
+			rw_expr(nd.b)
+		}
+		append(out, n)
+	case .Del:
+		kept := make([dynamic]u32, 0, 4, context.temp_allocator)
+		for t in list_get(nd.a) {
+			if nodes[t].kind == .Name && !rw_is_shadow(nodes[t].a) {
+				nm := nodes[t].a
+				if rw_f.on {
+					if _, is_alias := rw_f.alias[nm]; is_alias {
+						continue
+					}
+				} else {
+					if _, is_alias := ld_modules[rw_mi].user_aliases[nm]; is_alias {
+						continue
+					}
+				}
+			}
+			rw_expr(t)
+			append(&kept, t)
+		}
+		if len(kept) > 0 {
+			nodes[n].a = list_add(kept[:])
+			append(out, n)
+		}
+	case .Import, .Import_From:
+		if in_class {
+			fatal(nd.pos, "an import inside a class body is not supported")
+		}
+		if rw_in_func != 0 {
+			rw_func_site(n, out)
+		} else {
+			rw_site(n, out, depth)
+		}
+	case .Func_Def:
+		if !in_class {
+			nodes[n].a = rw_rename_name(nd.a)
+		}
+		params := list_get(nd.b)
+		for k := 0; k + 2 < len(params); k += 3 {
+			word := params[k + 1]
+			if word != 0 {
+				if nodes[word].kind == .Param_Default {
+					if nodes[word].a != 0 { rw_expr(nodes[word].a) }
+					if nodes[word].b != 0 { rw_expr(nodes[word].b) }
+				} else {
+					rw_expr(word)
+				}
+			}
+		}
+		if nd.d != 0 { rw_expr(nd.d) }
+		rw_func_body(n)
+		rw_emit_def(n, out, depth, hoist)
+	case .Class_Def:
+		if !in_class {
+			nodes[n].a = rw_rename_name(nd.a)
+		}
+		for b in list_get(nd.e) {
+			rw_expr(b)
+		}
+		tmp := make([dynamic]u32, 0, 8, context.temp_allocator)
+		for s in list_get(nd.b) {
+			rw_stmt(s, true, &tmp, depth + 1, false)
+		}
+		nodes[n].b = list_add(tmp[:])
+		rw_emit_def(n, out, depth, hoist)
+	case:
+		append(out, n)
+	}
+}
+
+ld_rw_top :: proc(stmt: u32, out: ^[dynamic]u32, depth: int) {
+	if depth > 0 {
+		rw_stmt(stmt, false, out, depth, true)
+		return
+	}
+	mark := len(ld_pre)
+	tmp := make([dynamic]u32, 0, 4, context.temp_allocator)
+	rw_stmt(stmt, false, &tmp, 0, false)
+	append(out, ..ld_pre[mark:])
+	resize(&ld_pre, mark)
+	append(out, ..tmp[:])
+}
+
+// Expand the top-level statements of a module into `out`, once, at the first import that runs it.
+ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
+	if ld_modules[mi].expanded {
+		return
+	}
+	ld_modules[mi].expanded = true
+	ld_modules[mi].cond_first = rw_cond > 0
+	ld_modules[mi].expanding = true
+	saved_mi := rw_mi
+	saved_func := rw_in_func
+	saved_shadow := rw_shadow
+	saved_f := rw_f
+	rw_mi = mi
+	rw_in_func = 0
+	rw_shadow = make([dynamic]u32, 0, 16)
+	rw_f = Rw_Fscope{}
+	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
+		ld_modules[mi].progress = i
+		ld_rw_top(stmt, out, depth)
+	}
+	rw_mi = saved_mi
+	rw_in_func = saved_func
+	rw_shadow = saved_shadow
+	rw_f = saved_f
+	ld_modules[mi].expanding = false
+}
+
+ld_finalize_sources :: proc() {
+	clear(&all_source)
+	clear(&source_units)
+	base: u32 = 0
+	for &rec, i in ld_modules {
+		rec.base = base
+		append(&all_source, ..rec.data)
+		append(&source_units, Source_Unit {
+			path = rec.path,
+			module_name = rec.name,
+			base = base,
+			length = u32(len(rec.data)),
+			root = rec.root,
+			is_main = rec.is_main,
+		})
+		if i > 0 && base > 0 {
+			for n in rec.node_start ..< rec.node_end {
+				nodes[n].pos += base
+			}
+		}
+		base += u32(len(rec.data))
+	}
+	source = all_source[:]
+	source_is_combined = len(ld_modules) > 1
+	source_path = ld_modules[0].path
+	module_root = ld_modules[0].root
+}
+
+// Called by fatal: when the error is inside a file that was imported, name the imports that led to it.
+ld_fatal_trail :: proc(pos: u32) {
+	if len(ld_modules) < 2 {
+		return
+	}
+	mi := ld_cur
+	if mi < 0 && source_is_combined && len(source_units) == len(ld_modules) {
+		mi = unit_of_pos(pos)
+	}
+	for mi > 0 && mi < len(ld_modules) {
+		rec := ld_modules[mi]
+		fmt.eprintf("%s:%d:%d: error: import of '%s' is not supported: canopy cannot compile %s (the error above is the first one in it)\n", rec.from_path, rec.from_line, rec.from_col, rec.name_text, rec.path)
+		mi = rec.from_mod
+	}
+}
+
+load_user_modules_and_flatten :: proc(input_path: string) -> bool {
+	ld_root_dir = ld_dir_of(input_path)
+	clear(&ld_modules)
+	clear(&ld_by_name)
+	clear(&ld_stmt_info)
+	clear(&ld_mod_obj_targets)
+	clear(&ld_mod_obj_fn)
+	clear(&ld_display_names)
+	clear(&ld_sites)
+	clear(&ld_funcs)
+	clear(&ld_func_index)
+	clear(&ld_refs)
+	clear(&ld_attr_refs)
+	clear(&ld_mod_refs)
+	clear(&ld_pre)
+	clear(&ld_guard_cache)
+	clear(&ld_helper_cache)
+	ld_partial_count = 0
+	clear(&ld_dyn_annotation)
+	clear(&ld_native_pre)
+	clear(&ld_native_done)
+	ld_all_reachable = false
+	clear(&ld_globals_mods)
+	ld_needs_rewrite = false
+	ld_cur = -1
+	main_rec := ld_new_module(u32(Name_Id.Dunder_Main), Ld_Found{kind = .File, path = source_path, dir = ld_root_dir}, -1)
+	main_rec.name_text = "__main__"
+	main_rec.pkg = ""
+	main_rec.data = source
+	main_rec.root = module_root
+	main_rec.node_start = 0
+	main_rec.node_end = u32(len(nodes))
+	main_rec.is_main = true
+	main_rec.loading = false
+	append(&ld_modules, main_rec)
+	ld_by_name[u32(Name_Id.Dunder_Main)] = 0
+	ld_static_names(0, nodes[module_root].a)
+	ld_scan_module(0)
+	ld_fixpoint()
+	if len(ld_modules) == 1 && !ld_needs_rewrite {
+		return false
+	}
+	if len(ld_modules) > 1 {
+		ld_finalize_sources()
+	}
+	for mi in 0 ..< len(ld_modules) {
+		ld_collect_defs_module(mi)
+	}
+	for mi in 0 ..< len(ld_modules) {
+		ld_compute(mi)
+	}
+	ld_decide_hoists()
+	inert_out := make([dynamic]u32, 0, 64)
+	for mi in 1 ..< len(ld_modules) {
+		if ld_modules[mi].hoist {
+			ld_run_module(mi, &inert_out, 0)
+		}
+	}
+	main_out := make([dynamic]u32, 0, 64)
+	ld_run_module(0, &main_out, 0)
+	mod_obj_out := make([dynamic]u32, 0, 16)
+	ld_emit_mod_objs(&mod_obj_out)
+	final := make([dynamic]u32, 0, len(main_out) + len(inert_out) + len(ld_native_pre))
+	keep_doc := len(main_out) > 0 && nodes[main_out[0]].kind == .Expr_Stmt && nodes[nodes[main_out[0]].a].kind == .Str_Lit
+	first := 0
+	if keep_doc {
+		append(&final, main_out[0])
+		first = 1
+	}
+	append(&final, ..ld_native_pre[:])
+	append(&final, ..mod_obj_out[:])
+	append(&final, ..inert_out[:])
+	append(&final, ..main_out[first:])
+	nodes[ld_modules[0].root].a = list_add(final[:])
+	module_root = ld_modules[0].root
+	return true
+}
+
+
+
+
+ld_display_names: map[u32]u32 // mangled name id -> original (unmangled) interned name
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ---------------------------------------------------------------------------
+// AST rewriting (mangled module names, module attributes, __name__)
+// ---------------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+// ---------------------------------------------------------------------------
+// Expansion (inlining module top-level statements at first import)
+// ---------------------------------------------------------------------------
+
+

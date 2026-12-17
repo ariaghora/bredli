@@ -1,0 +1,15 @@
+# print of True, False, None and bool results of comparisons
+print(True)
+print(False)
+print(None)
+print(True, False, None)
+print(1 < 2, 2 < 1, 1 == 1, 1 != 1)
+print(True + 1, False + 1, True + True)
+print(not True, not False, not None)
+b: bool = 3 > 2
+print(b, not b, b and True, b or False)
+print(None, None, sep='|')
+print(True, end='')
+print(False, end=' ')
+print(None, end='\n')
+print('flag:', b, 'none:', None)

@@ -1,0 +1,12 @@
+# float() of string literals: inf and nan in any case, exponents, overflow to inf, underflow to 0
+print(float('inf'), float('-inf'), float('+inf'), float('Inf'), float('INF'), float('iNf'))
+print(float('infinity'), float('-Infinity'), float('INFINITY'), float('+iNfInItY'))
+print(float('nan'), float('NaN'), float('NAN'), float('-nan'), float('+nan'), float('nAn'))
+print(float('1e500'), float('-1e500'), float('1e-500'), float('-1e-500'), float('1e308'), float('1.7976931348623157e308'))
+print(float('5e-324'), float('2.4703282292062327e-324'), float('2.4703282292062328e-324'))
+print(float('1e0'), float('1E3'), float('1e+3'), float('1e-3'), float('.5e1'), float('5.e2'), float('-1.5E-2'))
+print(float('-0'), float('-0.0'), float('0e0'), float('-0e5'), float('0.0'))
+print(float('  inf  '), float(' -nan '), float('\tNaN\n'))
+nan: float = float('nan')
+print(nan == nan, float('inf') == float('Infinity'), float('-inf') < float('-1e500'), float('1e500') == float('inf'))
+print(float('1e500') - float('1e500'), float('1e500') * 0.0, -float('nan'), str(float('-nan')))

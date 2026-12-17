@@ -1,0 +1,358 @@
+/* canopy runtime internal header: shared across standalone per-subsystem C11 translation units.
+ * Plain ISO C11 only: zero compiler extensions, warning-free under -std=c11 -pedantic-errors -Wall -Wextra -Werror. */
+#ifndef RT_INTERNAL_H
+#define RT_INTERNAL_H
+
+#include "rt.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- shared internal structs & macros ---------- */
+
+#define RT_MAX_ELEMS (INT64_MAX / 64)
+#define BY_ISINT(v) ((v).tag == RT_T_INT || (v).tag == RT_T_BOOL)
+#define SYS_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
+#define IOS(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define IS_NUM(v) ((v).tag <= RT_T_BOOL || (v).tag == RT_T_BIG)
+#define IS_INTLIKE(v) ((v).tag == RT_T_INT || (v).tag == RT_T_BOOL || (v).tag == RT_T_BIG)
+
+#ifndef RT_CODEC_TABLES_H
+enum { CK_UTF8, CK_ASCII, CK_LATIN1, CK_UTF16, CK_UTF32, CK_CHARMAP, CK_UTF8SIG, CK_UNDEFINED, CK_NOTTEXT, CK_OTHER };
+#endif
+enum { EH_STRICT, EH_IGNORE, EH_REPLACE, EH_BACKSLASH, EH_XML, EH_SURROGATEESCAPE, EH_SURROGATEPASS, EH_NAMEREPLACE, EH_UNKNOWN };
+
+typedef struct { char *p; size_t len, cap; } rt_sbuf_scratch;
+typedef struct { const uint32_t *d; int64_t n; int neg; uint32_t buf[2]; } bview;
+typedef struct { const rt_name *name; rt_val v; int64_t seq; } ntab_ent;
+typedef struct { int64_t used, live, cap; ntab_ent *ent; int64_t next; rt_dict *dict; } ntab;
+typedef struct { rt_obj hdr; rt_val payload; } rt_pobj;
+typedef struct {
+    char *p;
+    int64_t len;
+    int is_bytes;
+    int is_fd;
+    int fd;
+    rt_val orig;
+} pfs_path;
+
+/* ---------- inline internal helpers ---------- */
+
+static inline void *arena_alloc(size_t n) { return rt_alloc_atomic(n); }
+static inline int u8_lead_len(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; }
+
+static inline size_t utf8_valid_len(const unsigned char *s, size_t n)
+{
+    unsigned char c = s[0], lo = 0x80, hi = 0xBF;
+    size_t need;
+    if (c < 0x80) return 1;
+    if (c >= 0xC2 && c <= 0xDF) need = 2;
+    else if (c >= 0xE0 && c <= 0xEF) { need = 3; if (c == 0xE0) lo = 0xA0; else if (c == 0xED) hi = 0x9F; }
+    else if (c >= 0xF0 && c <= 0xF4) { need = 4; if (c == 0xF0) lo = 0x90; else if (c == 0xF4) hi = 0x8F; }
+    else return 0;
+    if (n < need || s[1] < lo || s[1] > hi) return 0;
+    for (size_t k = 2; k < need; k++) if (s[k] < 0x80 || s[k] > 0xBF) return 0;
+    return need;
+}
+
+static inline bool index_ok(int64_t *i, int64_t len)
+{
+    if (*i < 0) *i += len;
+    return *i >= 0 && *i < len;
+}
+
+static inline void range_bounds(const rt_range *r, rt_pint *start, rt_pint *stop, rt_pint *step)
+{
+    if (r->big) { *start = r->big[0]; *stop = r->big[1]; *step = r->big[2]; }
+    else { *start = rt_pi(r->start); *stop = rt_pi(r->stop); *step = rt_pi(r->step); }
+}
+
+static inline rt_pint range_len_pint(const rt_range *r)
+{
+    return r->big ? rt_range_len_big(r->big[0], r->big[1], r->big[2]) : rt_pi((rt_int)r->len);
+}
+
+static inline uint64_t pint_hash64(rt_pint p) { return p.tag == RT_T_BIG ? (uint64_t)rt_big_hash(p) : (uint64_t)p.v.i; }
+
+static inline void list_hint_check(rt_val x)
+{
+    if (x.tag == RT_T_RANGE && x.v.r->len > (uint64_t)INT64_MAX) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+}
+
+static inline rt_int vidx(rt_val v) { if (v.tag == RT_T_BIG) rt_big_index_fail(0); return v.v.i; }
+static inline rt_int vcount(rt_val v) { if (v.tag == RT_T_BIG) rt_big_index_fail(1); return v.v.i; }
+static inline rt_val by_val(int tag, rt_bytes *b) { rt_val v; v.tag = (uint8_t)tag; v.v.by = b; return v; }
+static inline bool by_strided(rt_val v) { return v.tag == RT_T_MEMVIEW && v.v.by->stride != 1 && v.v.by->len != 1; }
+static inline int by_rtag(rt_val recv) { return recv.tag == RT_T_BYTEARRAY ? RT_T_BYTEARRAY : RT_T_BYTES; }
+static inline rt_val cstr_val(const char *s) { return rt_val_str((rt_str){ s, (int64_t)strlen(s) }); }
+static inline bool is_name(const rt_name *n, const char *s) { return strcmp(n->s.p, s) == 0; }
+static inline rt_class *cls_meta(rt_class *c) { return c->meta ? c->meta : &rt_type_type; }
+static inline bool cls_is_meta(rt_class *c) { return c == &rt_type_type || rt_class_is_subclass(c, &rt_type_type); }
+static inline bool is_not_impl(rt_val v) { return rt_is_not_impl_obj(v); }
+
+/* ---------- rt_base.c ---------- */
+extern void (*rt_fail_hook)(const char *error_name, const char *message);
+extern uintptr_t rt_gc_stack_base;
+extern size_t out_len;
+extern int io_stdout_dirty;
+extern int rt_argc_raw;
+extern char **rt_argv_raw;
+extern const char *rt_stack_what;
+extern void (*rt_throw_hook)(const char *name, const char *msg, int64_t len);
+extern const char *(*rt_attr_err_suffix_hook)(const char *msg, char *buf, size_t cap);
+extern void (*rt_io_flush_stdout_hook)(void);
+extern void (*rt_io_flush_std_hook)(void);
+extern rt_val (*rt_io_std_stream_hook)(int which);
+extern rt_val (*rt_io_open_val_hook)(void);
+extern void (*rt_atexit_run_hook)(void);
+rt_dict *rt_sys_modules(void);
+extern void (*rt_gc_shutdown_hook)(void);
+extern rt_str (*rt_big_to_str_hook)(rt_pint a);
+extern void (*rt_abc_check_abstract_hook)(rt_class *c);
+
+typedef struct {
+    int64_t (*hash)(rt_val v);
+    rt_iter (*iter)(rt_val x);
+    rt_bool (*eq)(rt_val a, rt_val b);
+    int (*cmp)(rt_val a, rt_val b);
+    rt_val (*add)(rt_val a, rt_val b);
+    rt_val (*mul)(rt_val a, rt_int n);
+    rt_val (*format)(rt_val fmt, rt_val args);
+    rt_val (*getitem)(rt_val x, rt_val i);
+    void (*setitem)(rt_val x, rt_val i, rt_val v);
+    void (*delitem)(rt_val x, rt_val i);
+    rt_val (*slice)(rt_val x, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_bool hc, rt_int c);
+    void (*setslice)(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v, bool del);
+    rt_bool (*contains)(rt_val c, rt_val item);
+    void (*repr_sb)(rt_val v);
+    rt_val (*call_method)(rt_val recv, const char *name, rt_val *args, int64_t nargs);
+    rt_val (*decode_val)(rt_val b, rt_val *args, int64_t nargs);
+} rt_bytes_ops_t;
+extern const rt_bytes_ops_t *rt_bytes_ops;
+
+typedef struct {
+    int64_t (*frozen_hash)(rt_set *s);
+    rt_iter (*iter)(rt_set *s);
+    rt_bool (*iter_next)(rt_iter *it, rt_val *out);
+    rt_bool (*eq)(const rt_set *a, const rt_set *b);
+    rt_bool (*order)(rt_set *a, rt_set *b, int op);
+    rt_val (*binop)(int op, rt_val a, rt_val b);
+    rt_bool (*has)(rt_set *s, rt_val key);
+    rt_val (*call_method)(rt_val recv, const char *name, rt_val *args, int64_t nargs);
+} rt_set_ops_t;
+extern const rt_set_ops_t *rt_set_ops;
+
+typedef struct {
+    int (*pl_base_kind)(rt_class *c);
+    int64_t (*pl_obj_hash)(rt_val o, const char **bad);
+    bool (*pl_iter)(rt_val o, rt_iter *it);
+    bool (*pl_obj_py_hash)(rt_val o, const char **bad, int64_t *out);
+    int (*pl_obj_kind)(rt_val v);
+    rt_val (*pl_self)(rt_val v);
+    bool (*pl_unwrap_tag)(rt_val *v, int tag);
+    bool (*pl_obj_is_kind)(rt_val v, int tag);
+    bool (*pl_slice_payload)(rt_val *x);
+    bool (*pl_member)(rt_class *m, const rt_name *n, rt_val *out);
+    bool (*pl_takes_args)(rt_class *c);
+    bool (*check_hook)(rt_class *c, const char *meth, rt_val arg, bool *res);
+    bool (*construct_hook)(rt_class *c, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out);
+    bool (*native_kw)(const rt_func *f, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out);
+    bool (*builtin_attr)(rt_class *c, const rt_name *n, rt_val *out);
+    bool (*meta_attr)(rt_val recv, const rt_name *n, rt_val *out);
+    bool (*super_fallback)(rt_val self, const rt_name *n, rt_val *args, int64_t nargs, rt_val *out);
+    bool (*super_attr_fallback)(rt_val self, const rt_name *n, rt_val *out);
+    bool (*slots_deny)(rt_class *c, const rt_name *name);
+    bool (*is_desc)(rt_val v);
+    rt_val (*dict_view)(rt_class *c);
+    rt_val (*alloc)(rt_class *c, rt_val *args, int64_t nargs);
+} rt_cls_ops_t;
+extern const rt_cls_ops_t *rt_cls_ops;
+void rt_cls_enable(void);
+
+int rt_class_is_builtin(rt_class *c);
+
+void out_flush(void);
+void out_bytes(const char *p, size_t n);
+int bit_length_u64(uint64_t x);
+size_t fmt_int(rt_int v, char *out);
+size_t fmt_float(double x, char *out);
+
+/* ---------- rt_gc.c ---------- */
+void rt_gc_register_class(rt_class *c);
+void rt_gc_register_finalizer(rt_obj *o);
+void rt_gc_register_finalizer_unique(rt_obj *o);
+void rt_gc_mark_subclasses_del(rt_class *base);
+int rt_gc_is_marked(const void *ptr);
+void rt_gc_add_root_hook(void (*fn)(void));
+void rt_gc_add_sweep_hook(void (*fn)(void));
+void rt_gc_set_finalizer_runner(void (*fn)(rt_obj *o));
+void rt_gc_scan_range(const void *base, size_t size);
+void rt_gc_mark_ptr(uintptr_t addr);
+
+/* ---------- rt_unicode.c ---------- */
+int rt_uni_case_upper(uint32_t cp, uint32_t out[3]);
+int rt_uni_case_lower(uint32_t cp, uint32_t out[3]);
+int rt_uni_case_title(uint32_t cp, uint32_t out[3]);
+int rt_uni_case_fold(uint32_t cp, uint32_t out[3]);
+bool rt_uni_is_nonprintable(uint32_t cp);
+bool rt_uni_is_cased(uint32_t cp);
+bool rt_uni_is_case_ignorable(uint32_t cp);
+bool rt_uni_is_alpha(uint32_t cp);
+bool rt_uni_is_decimal(uint32_t cp);
+bool rt_uni_is_digit(uint32_t cp);
+bool rt_uni_is_numeric(uint32_t cp);
+bool rt_uni_is_lower(uint32_t cp);
+bool rt_uni_is_upper(uint32_t cp);
+bool rt_uni_is_titlecat(uint32_t cp);
+bool rt_uni_is_ident_start(uint32_t cp);
+bool rt_uni_is_ident_cont(uint32_t cp);
+int uni_decimal_digit(uint32_t cp);
+
+/* ---------- rt_codecs.c ---------- */
+bool rt_codec_lookup(const char *norm, int *kind_out, int *arg_out, const char **name_out);
+uint32_t rt_codec_cm_char(int arg, unsigned char b);
+size_t rt_codec_count(void);
+
+/* ---------- rt_str.c ---------- */
+extern rt_sbuf_scratch g_sb;
+rt_str make_str(const void *src, size_t n);
+_Noreturn void fail_with_repr(const char *name, const char *what, rt_str s);
+void trim_spaces(rt_str s, const unsigned char **pp, const unsigned char **ep);
+rt_str ascii_for_number(rt_str s);
+size_t scan_digits(const unsigned char **pp, const unsigned char *end, char *out);
+rt_int str_to_int_base(rt_str orig, int base);
+uint32_t u8_decode(const unsigned char *p, int *n);
+size_t u8_encode(uint32_t cp, char *o);
+void sb_grow(size_t extra);
+void sb_put(const char *s, size_t n);
+void sb_puts(const char *s);
+void sb_putc(char c);
+void sb_cp(uint32_t cp);
+rt_str sb_take(size_t mark);
+void sb_hex(uint32_t v, int digits);
+void sb_repr_str(rt_str s);
+int64_t str_ncp(rt_str s);
+int64_t cp_to_off(rt_str s, int64_t k);
+int64_t slice_adjust3(int64_t len, bool ha, int64_t a, bool hb, int64_t b, bool hc, int64_t c, int64_t *pstart, int64_t *pstep, int64_t *pstop);
+int64_t slice_adjust(int64_t len, bool ha, int64_t a, bool hb, int64_t b, bool hc, int64_t c, int64_t *pstart, int64_t *pstep);
+bool cp_printable(uint32_t cp);
+bool sigma_is_final(rt_str s, int64_t i, int n);
+
+/* ---------- rt_big.c ---------- */
+void bv_set(bview *v, rt_val x);
+rt_val big_from_mag(const uint32_t *d, int64_t n, int neg);
+
+/* ---------- rt_cont.c ---------- */
+int64_t mix64(uint64_t x);
+uint64_t val_ident(rt_val v);
+int64_t val_hash(rt_val v, const char **bad);
+void dict_alloc(rt_dict *d, int64_t sz);
+int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot);
+void dict_set_raw(rt_dict *d, rt_val key, rt_val v);
+void dict_delete_raw(rt_dict *d, rt_val key);
+rt_iter iter_blank(int kind);
+uint64_t siphash13(const unsigned char *src, size_t n);
+size_t set_u8_decode(const unsigned char *p, size_t avail, uint32_t *out);
+int64_t int_py_hash(int64_t v);
+int64_t float_py_hash(double v);
+int64_t str_py_hash(rt_str s);
+int64_t py_hash(rt_val v, const char **bad);
+
+/* ---------- rt_val.c ---------- */
+extern bool rt_aug_on;
+extern rt_val rt_aug_a, rt_aug_b;
+extern int repr_n;
+extern const char *const list_methods[];
+extern const char *const dict_methods[];
+extern const char *const tuple_methods[];
+extern const char *const str_methods[];
+bool range_search(const rt_range *r, rt_val x, rt_pint *pos);
+const char *tag_name(rt_val v);
+_Noreturn void expected(const char *what, rt_val v);
+bool view_setlike(rt_val v);
+void slice_bound(rt_val v, bool *has, int64_t *out, bool is_range);
+bool name_in(const char *name, const char *const *list);
+
+/* ---------- rt_bytes.c ---------- */
+_Noreturn void by_not_contiguous(void);
+bool by_flat(rt_val v, const unsigned char **p, int64_t *n);
+rt_bytes *by_alloc(int64_t len, int64_t cap);
+rt_val by_new(int tag, const unsigned char *p, int64_t n);
+rt_val by_empty(int tag);
+bool by_buf(rt_val v, const unsigned char **p, int64_t *n);
+bool by_dunder_bytes(rt_val o, rt_val *out);
+rt_val by_take(int tag, size_t mark);
+int by_codec(rt_val enc, const char *who, const char **canon);
+int by_handler(rt_val e, const char *who);
+_Noreturn void by_unknown_handler(rt_val e);
+rt_val by_decode(const unsigned char *p, int64_t n, rt_val *args, int64_t nargs, const char *who);
+
+/* ---------- rt_meth.c ---------- */
+extern rt_val *sort_keys;
+extern rt_val *sort_keys_next;
+int builtin_member(rt_val recv, const char *name, rt_val *out);
+bool bm_bound_call_kw(rt_val recv, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out);
+void dict_update_from(rt_dict *d, rt_val src);
+bool builtin_method_call(rt_val recv, const char *name, rt_val *args, int64_t nargs, rt_val *out);
+const char *const *known_methods(rt_val v);
+
+/* ---------- rt_obj.c (obj + sig + descr + suggest + payload + cls) ---------- */
+extern const rt_name ntab_tomb;
+extern int cls_live;
+extern int abc_live;
+extern rt_list *cls_created;
+extern int descr_live;
+extern rt_class notimpl_cls;
+extern rt_class ellipsis_cls;
+ntab_ent *ntab_find(const ntab *t, const rt_name *n);
+void ntab_put(ntab **tp, const rt_name *n, rt_val v);
+void class_ready(rt_class *c);
+bool mro_method(rt_class *c, const rt_name *n, rt_val *fn);
+rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs);
+rt_val class_construct(rt_class *c, rt_val *args, int64_t nargs);
+rt_val class_construct_plain(rt_class *c, rt_val *args, int64_t nargs);
+bool obj_dunder(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out);
+bool obj_find(rt_val recv, const rt_name *n, rt_val *out, bool *bind);
+bool class_find(rt_class *c, const rt_name *n, rt_val *out);
+bool object_attr(rt_val recv, const rt_name *n, bool probe, rt_val *out);
+bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out);
+bool super_find(rt_class *cls, rt_val self, const rt_name *n, rt_val *out, bool *bind);
+rt_val super_class_get(rt_val cls, rt_val v);
+void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v);
+void rt_raw_delattr(rt_val o, const rt_name *name);
+rt_val call_func_kw(const rt_func *fn, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw);
+rt_val obj_call_method(rt_val recv, const char *name, rt_val *args, int64_t nargs);
+void sg_note(rt_val e, const char *msg);
+const char *sg_suffix(rt_val exc, char *buf, size_t cap);
+const char *sg_fallback_suffix(const char *msg, char *buf, size_t cap);
+void descr_init(void);
+rt_val descr_get(rt_val d, rt_val inst, bool has_inst, rt_class *owner);
+int descr_kind(rt_val v);
+rt_val cls_dict_snapshot(rt_class *c);
+rt_val cls_type_call(rt_val *a, int64_t n);
+bool obj_native_attr(rt_val recv, const rt_name *n, rt_val *out);
+
+/* ---------- rt_exc.c ---------- */
+extern bool rt_exc_inited;
+rt_val oserror_new(rt_class *c, rt_val *args, int64_t nargs);
+rt_val exc_new_instance(rt_class *c, rt_val *args, int64_t nargs);
+
+/* ---------- rt_iterfn.c ---------- */
+rt_bool f3_isinstance_plain(rt_val x, rt_class *c);
+
+/* ---------- rt_core.c & native cores ---------- */
+extern rt_class itl_ns_class;
+void nm_set(rt_obj *m, const char *attr, rt_val v);
+void rt_native_register(const char *name, void (*build)(rt_obj *m));
+rt_val sys_cstr(const char *s);
+rt_val sys_func_val(rt_func *f);
+void io_set_prop(rt_class *cls, const char *name, rt_func *getter);
+int64_t tm_int_arg(rt_val v);
+_Noreturn void pfs_error(int e, rt_val filename, rt_val filename2);
+void pfs_get_path(rt_val v, const char *fname, const char *argname, int allow_fd, pfs_path *out);
+rt_val tm_sleep(rt_val *a, int64_t n);
+
+#endif

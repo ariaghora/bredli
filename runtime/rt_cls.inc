@@ -1,0 +1,833 @@
+/* canopy runtime: classes created at run time (F10). Included by rt.c after rt_exc.inc.
+ *
+ * `type(name, bases, namespace)`, the class statement of a class that is not a plain module-level class (a class in a function, a nested class,
+ * a class with a metaclass) and `type.__new__(mcls, name, bases, namespace)` all end in cls_new: it allocates an rt_class with no fields and no
+ * method slots, puts every namespace entry into the class's extra table (the table that `C.name = v` writes and that obj_find, class_find,
+ * super_find and mro_method read) and lets class_ready compute the C3 order. An instance is an rt_obj whose attributes live in its extra table,
+ * the same representation as the instances of a hierarchy class. The metaclass of a class is kept in its extra table under a private name; a
+ * class that has none has `type`. cls_live is set by the first class made here, so a program without run-time classes pays one load per call.
+ *
+ * Metaclasses. A class whose mro holds `type` is a metaclass. Calling it (`M(name, bases, ns, **kw)`) runs the user `__new__` found along its
+ * mro (else type.__new__) and then the user `__init__` (cls_meta_call). Calling a class `K` whose metaclass defines `__call__` runs that function,
+ * and a class that defines `__new__` has its instances made by it (cls_construct_hook, called from class_construct and rt_call_kw). `super()` in
+ * those methods reaches the C implementations of type.__new__, type.__init__ and type.__call__ (cls_super_fallback). docs/DESIGN.md "Classes
+ * created at run time". */
+
+static const rt_name *cls_nm(const char *s)
+{
+    return rt_name_c(s);
+}
+
+
+
+
+/* the most derived metaclass among the metaclasses of the bases (and type) */
+static rt_class *cls_winner(rt_val bases)
+{
+    rt_class *w = &rt_type_type;
+    for (int64_t i = 0; i < bases.v.t->len; i++) {
+        rt_val b = bases.v.t->items[i];
+        if (b.tag != RT_T_CLASS) continue;
+        rt_class *m = cls_meta(b.v.c);
+        if (rt_class_is_subclass(m, w)) w = m;
+        else if (!rt_class_is_subclass(w, m))
+            rt_fail("TypeError", "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases");
+    }
+    return w;
+}
+
+/* a builtin type with a constructor of its own (int, list, property, ...) cannot be the base of a class created at run time: its instances
+ * would be plain objects without the builtin's behaviour (docs/GAPS.md) */
+static bool cls_unusable_base(rt_class *b)
+{
+    class_ready(b);
+    if (pl_kind(b)) return false;                      /* a builtin type with a payload (list, dict, ...): the instances of the subclass hold the builtin value (rt_payload.inc) */
+    if (b == &rt_type_property || b == &rt_type_classmethod || b == &rt_type_staticmethod) {   /* their instances have the layout of rt_property / rt_fnwrap (rt_class.size) */
+        descr_init();
+        return false;
+    }
+    return b->construct != NULL && !b->is_exc && b != &rt_type_type;
+}
+
+/* The descriptors that type.__new__ puts in the namespace of a class: `__dict__` and `__weakref__` (getset_descriptor) and one member_descriptor
+ * for each name of `__slots__`. They print as CPython's do, and obj_find does not take them for attributes of an instance (cls_is_desc). */
+static rt_slot cls_getset_slots[] = { RT_SLOT("__repr__") };
+static rt_slot cls_member_slots[] = { RT_SLOT("__repr__") };
+static rt_class cls_getset_cls = { .name = "getset_descriptor", .slots = cls_getset_slots, .nslots = 1 };
+static rt_class cls_member_cls = { .name = "member_descriptor", .slots = cls_member_slots, .nslots = 1 };
+
+static rt_val cls_desc_repr(rt_val *a, int64_t n)
+{
+    rt_val t;
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_obj_extra_get(a[0].v.o, cls_nm("__canopy_text__"), &t)) return cstr_val("<descriptor>");
+    return t;
+}
+
+static rt_val cls_desc_new(rt_class *k, const char *text)
+{
+    static int done;
+    if (!done) {
+        done = 1;
+        static const char *const names[] = { "__repr__" };
+        rt_val f1 = rt_val_func(rt_func_new(cls_desc_repr, "getset_descriptor.__repr__", 1, 0, NULL));
+        rt_val f2 = rt_val_func(rt_func_new(cls_desc_repr, "member_descriptor.__repr__", 1, 0, NULL));
+        rt_class_define(&cls_getset_cls, names, &f1, 1);
+        rt_class_define(&cls_member_cls, names, &f2, 1);
+    }
+    rt_obj *o = rt_obj_new(k, sizeof *o);
+    ntab_put((ntab **)&o->extra, cls_nm("__canopy_text__"), cstr_val(text));
+    return rt_val_obj(o);
+}
+
+static bool cls_is_desc(rt_val v)
+{
+    return v.tag == RT_T_OBJ && (v.v.o->cls == &cls_getset_cls || v.v.o->cls == &cls_member_cls);
+}
+
+static char *cls_text2(const char *kind, const char *name, const char *owner)
+{
+    size_t len = strlen(kind) + strlen(name) + strlen(owner) + 32;
+    char *s = rt_alloc(len);
+    if (owner[0]) snprintf(s, len, "<%s '%s' of '%s' objects>", kind, name, owner);
+    else snprintf(s, len, "<%s '%s'>", kind, name);
+    return s;
+}
+
+/* the namespace table of a class created at run time: a dict that is read only for the program (a mappingproxy), or NULL for another class */
+static ntab *cls_ns(rt_class *m)
+{
+    ntab *t = (ntab *)m->extra;
+    return t && t->dict && t->dict->proxy ? t : NULL;
+}
+
+/* does a class whose first base is c get the `__dict__` (which 0) or the `__weakref__` (which 1) from it, so that type.__new__ adds no descriptor? */
+static bool cls_provides(rt_class *c, int which)
+{
+    extern int rt_class_is_builtin(rt_class *c);
+    class_ready(c);
+    for (int32_t k = 0; k < c->nmro; k++) {
+        rt_class *m = c->mro[k];
+        class_ready(m);
+        if (rt_class_is_builtin(m)) {
+            if (m == &rt_type_type || (which == 0 && m->is_exc)) return true;
+            continue;
+        }
+        ntab *t = cls_ns(m);
+        if (!t) return true;                       /* a class of the program that is compiled: its instances have both */
+        if (ntab_find(t, cls_nm(which == 0 ? "__dict__" : "__weakref__"))) return true;
+    }
+    return false;
+}
+
+/* What type.__new__ adds to a namespace, in CPython's order: `__module__` (when the body did not set it), `__dict__` and `__weakref__` (unless
+ * the first base has them or `__slots__` leaves them out), the member descriptors of `__slots__`, then `__doc__` as None. */
+static void cls_fill_namespace(rt_class *c, rt_val bases)
+{
+    ntab *nt = (ntab *)c->extra;
+    const ntab_ent *se = ntab_find(nt, cls_nm("__slots__"));
+    bool has_slots = se != NULL, slot_dict = false, slot_weak = false;
+    rt_val sv = se ? se->v : rt_val_none();
+    rt_val one = sv;
+    const rt_val *items = &one;
+    int64_t nitems = 0;
+    if (has_slots) {
+        if (sv.tag == RT_T_STR) nitems = 1;
+        else if (sv.tag == RT_T_TUPLE) { items = sv.v.t->items; nitems = sv.v.t->len; }
+        else if (sv.tag == RT_T_LIST) { rt_list_box(sv.v.l); items = sv.v.l->u.v; nitems = sv.v.l->len; }
+    }
+    for (int64_t i = 0; i < nitems; i++) {
+        if (items[i].tag != RT_T_STR) continue;
+        const rt_name *nm = rt_name_intern(*items[i].v.s);
+        if (nm == cls_nm("__dict__")) slot_dict = true;
+        if (nm == cls_nm("__weakref__")) slot_weak = true;
+    }
+    rt_class *first = bases.v.t->len > 0 ? bases.v.t->items[0].v.c : NULL;
+    if (!ntab_find(nt, cls_nm("__module__"))) ntab_put((ntab **)&c->extra, cls_nm("__module__"), cstr_val("__main__"));
+    if (!(first && cls_provides(first, 0)) && (!has_slots || slot_dict))
+        ntab_put((ntab **)&c->extra, cls_nm("__dict__"), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__dict__", "")));
+    if (!(first && cls_provides(first, 1)) && (!has_slots || slot_weak))
+        ntab_put((ntab **)&c->extra, cls_nm("__weakref__"), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__weakref__", "")));
+    for (int64_t i = 0; i < nitems; i++) {
+        if (items[i].tag != RT_T_STR) continue;
+        const rt_name *nm = rt_name_intern(*items[i].v.s);
+        if (nm == cls_nm("__dict__") || nm == cls_nm("__weakref__") || ntab_find(nt, nm)) continue;
+        ntab_put((ntab **)&c->extra, nm, cls_desc_new(&cls_member_cls, cls_text2("member", nm->s.p, c->name)));
+    }
+    if (!ntab_find(nt, cls_nm("__doc__"))) ntab_put((ntab **)&c->extra, cls_nm("__doc__"), rt_val_none());
+}
+
+/* `C.__dict__`: the namespace of a class created at run time itself (live, read only), a copy for a class of the program that is compiled */
+static rt_val cls_dict_view(rt_class *c)
+{
+    ntab *t = cls_ns(c);
+    return t ? rt_val_dict(t->dict) : cls_dict_snapshot(c);
+}
+
+static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    static const rt_name *n_isc, *n_cgi, *n_sn;
+    if (!n_isc) {
+        n_isc = rt_name_c("__init_subclass__");
+        n_cgi = rt_name_c("__class_getitem__");
+        n_sn = rt_name_c("__set_name__");
+    }
+    rt_cls_enable();
+    rt_class *c = rt_alloc(sizeof *c);
+    memset(c, 0, sizeof *c);
+    c->name = rt_name_intern(*name.v.s)->s.p;
+    int32_t nb = (int32_t)bases.v.t->len;
+    if (nb > 0) {
+        rt_class **bs = rt_alloc((size_t)nb * sizeof *bs);
+        int32_t out_nb = 0;
+        bool saw_object = false;
+        int payload_kind = 0;
+        for (int32_t i = 0; i < nb; i++) {
+            rt_val b = bases.v.t->items[i];
+            if (b.tag != RT_T_CLASS) rt_fail("TypeError", "bases must be types");
+            if (cls_unusable_base(b.v.c))
+                rt_fail_fmt("TypeError", "type '%s' is not an acceptable base type in canopy (a class created at run time cannot derive from a builtin type)", b.v.c->name);
+            if (b.v.c == &object_cls) {
+                saw_object = true;
+                continue;
+            }
+            if (saw_object)
+                rt_fail_fmt("TypeError", "Cannot create a consistent method resolution order (MRO) for bases object, %s", b.v.c->name);
+            bs[out_nb++] = b.v.c;
+            if (b.v.c->size > c->size) c->size = b.v.c->size;
+            int bk = pl_base_kind(b.v.c);
+            if (bk) {                                    /* the instances hold one builtin value: two different builtin bases cannot be combined */
+                if (payload_kind && payload_kind != bk) rt_fail("TypeError", "multiple bases have instance lay-out conflict");
+                payload_kind = bk;
+                if (c->size < sizeof(rt_pobj)) c->size = sizeof(rt_pobj);
+            }
+        }
+        if (out_nb > 0) {
+            c->bases = bs;
+            c->nbases = out_nb;
+        }
+    }
+    rt_dict *d = ns.v.d;
+    ntab *nt = rt_alloc(sizeof *nt);                     /* the namespace of the class is a dict: C.__dict__ is that dict, read only (rt_dict.proxy) */
+    memset(nt, 0, sizeof *nt);
+    nt->dict = rt_dict_new();
+    nt->dict->proxy = 1;
+    c->extra = nt;
+    for (int64_t i = 0; i < d->nent; i++) {
+        const rt_dict_entry *e = &d->ent[i];
+        if (e->key.tag == RT_T_DUMMY) continue;
+        if (e->key.tag != RT_T_STR) rt_fail("TypeError", "type() namespace keys must be strings");
+        const rt_name *key = rt_name_intern(*e->key.v.s);
+        rt_val v = e->value;
+        if (key == cls_nm("__qualname__")) {              /* not inherited and not an attribute: kept in the class record */
+            if (v.tag == RT_T_STR) c->qual = rt_name_intern(*v.v.s)->s.p;
+            continue;
+        }
+        if ((key == n_isc || key == n_cgi) && v.tag == RT_T_FUNC) v = rt_classmethod_new(v);   /* implicit classmethods */
+        ntab_put((ntab **)&c->extra, key, v);
+    }
+    if (meta != &rt_type_type) c->meta = meta;
+    cls_fill_namespace(c, bases);
+    class_ready(c);
+    rt_val cv = rt_val_class(c);
+    if (!cls_created) cls_created = rt_list_new();
+    rt_list_append(cls_created, cv);
+    for (int64_t i = 0; i < d->nent; i++) {              /* __set_name__ of the attributes, in namespace order */
+        const rt_dict_entry *e = &d->ent[i];
+        if (e->key.tag != RT_T_STR || e->value.tag != RT_T_OBJ) continue;
+        rt_val sn;
+        if (mro_method(e->value.v.o->cls, n_sn, &sn)) {
+            rt_val args[2] = { cv, e->key };
+            call_self(sn, e->value, args, 2);
+        }
+    }
+    rt_val fn;
+    bool bind;
+    if (super_find(c, cv, n_isc, &fn, &bind)) {          /* the __init_subclass__ of the next class on the mro */
+        rt_val bound = super_class_get(cv, fn);
+        if (nkw) rt_call_kw(bound, NULL, 0, kn, kv, nkw);
+        else rt_val_call(bound, NULL, 0);
+    } else if (nkw > 0) {
+        rt_fail_fmt("TypeError", "%s.__init_subclass__() takes no keyword arguments", c->name);
+    }
+    return cv;
+}
+
+/* the checks of type(name, bases, ns) and type.__new__(mcls, name, bases, ns) */
+static rt_val cls_new_checked(rt_class *meta, rt_val name, rt_val bases, rt_val ns, const char *const *kn, rt_val *kv, int64_t nkw, const char *what)
+{
+    rt_val name_v = name, bases_v = bases, ns_v = ns;
+    if (name_v.tag != RT_T_STR && !pl_unwrap_tag(&name_v, RT_T_STR))
+        rt_fail_fmt("TypeError", "%s argument 1 must be str, not %s", what, tag_name(name));
+    if (bases_v.tag != RT_T_TUPLE && !pl_unwrap_tag(&bases_v, RT_T_TUPLE))
+        rt_fail_fmt("TypeError", "%s argument 2 must be tuple, not %s", what, tag_name(bases));
+    if (ns_v.tag != RT_T_DICT && !pl_unwrap_tag(&ns_v, RT_T_DICT))
+        rt_fail_fmt("TypeError", "%s argument 3 must be dict, not %s", what, tag_name(ns));
+    return cls_new(meta, name_v, bases_v, ns_v, kn, kv, nkw);
+}
+
+/* `M(name, bases, ns, **kw)` for a class M that derives from type: the user __new__ (or type.__new__), then the user __init__ */
+static rt_val cls_meta_call(rt_class *meta, rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    rt_val fn, cls;
+    rt_val *buf = rt_alloc((size_t)(n + 1) * sizeof *buf);
+    if (mro_method(meta, cls_nm("__new__"), &fn)) {
+        buf[0] = rt_val_class(meta);
+        for (int64_t i = 0; i < n; i++) buf[i + 1] = a[i];
+        cls = nkw ? rt_call_kw(fn, buf, n + 1, kn, kv, nkw) : rt_val_call(fn, buf, n + 1);
+    } else {
+        if (n != 3) rt_fail_fmt("TypeError", "type.__new__() takes exactly 3 arguments (%lld given)", (long long)n);
+        cls = cls_new_checked(meta, a[0], a[1], a[2], kn, kv, nkw, "type()");
+    }
+    if (cls.tag == RT_T_CLASS && rt_class_is_subclass(cls_meta(cls.v.c), meta) && mro_method(meta, cls_nm("__init__"), &fn)) {
+        buf[0] = cls;
+        for (int64_t i = 0; i < n; i++) buf[i + 1] = a[i];
+        rt_val r = nkw ? rt_call_kw(fn, buf, n + 1, kn, kv, nkw) : rt_val_call(fn, buf, n + 1);
+        if (r.tag != RT_T_NONE) rt_fail_fmt("TypeError", "__init__() should return None, not '%s'", tag_name(r));
+    }
+    return cls;
+}
+
+/* type(...) called with 3 arguments (type_construct_type); the metaclass of the bases decides who creates the class */
+rt_val cls_type_call(rt_val *a, int64_t n)
+{
+    return cls_type_call_kw(a, n, NULL, NULL, 0);
+}
+
+/* an instance of an ordinary class: object.__new__ then the first __init__ along the mro (class_construct without the hooks) */
+static rt_val cls_default_construct(rt_class *c, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    class_ready(c);
+    if (nkw == 0) return class_construct_plain(c, args, nargs);
+    rt_val init_fn;
+    if (c->construct || !mro_method(c, cls_nm("__init__"), &init_fn)) rt_fail_fmt("TypeError", "%s() takes no arguments", c->name);
+    rt_val self = c->is_exc ? exc_new_instance(c, args, nargs) : cls_alloc(c, args, nargs);
+    rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof *buf);
+    buf[0] = self;
+    for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
+    rt_val r = rt_call_kw(init_fn, buf, nargs + 1, kn, kv, nkw);
+    if (r.tag != RT_T_NONE) rt_fail_fmt("TypeError", "__init__() should return None, not '%s'", tag_name(r));
+    return self;
+}
+
+/* Called by class_construct / rt_call_kw before a class is instantiated: a metaclass makes a class, a metaclass __call__ replaces the
+ * construction, a user __new__ makes the object. false: the ordinary construction applies. */
+static bool cls_construct_hook(rt_class *c, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
+{
+    if (c == &rt_type_type) {
+        if (nkw > 0 && nargs == 3) {
+            *out = cls_type_call_kw(args, nargs, kn, kv, nkw);
+            return true;
+        }
+        return false;
+    }
+    if (c->ready & RT_CLS_BUILTIN) return false;
+    class_ready(c);
+    if (cls_is_meta(c)) {
+        *out = cls_meta_call(c, args, nargs, kn, kv, nkw);
+        return true;
+    }
+    rt_val fn;
+    rt_val cv = rt_val_class(c);
+    rt_class *m = cls_meta(c);
+    if (m != &rt_type_type && mro_method(m, cls_nm("__call__"), &fn)) {
+        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof *buf);
+        buf[0] = cv;
+        for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
+        *out = nkw ? rt_call_kw(fn, buf, nargs + 1, kn, kv, nkw) : rt_val_call(fn, buf, nargs + 1);
+        return true;
+    }
+    if (mro_method(c, cls_nm("__new__"), &fn)) {
+        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof *buf);
+        buf[0] = cv;
+        for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
+        rt_val obj = nkw ? rt_call_kw(fn, buf, nargs + 1, kn, kv, nkw) : rt_val_call(fn, buf, nargs + 1);
+        rt_val init;
+        if (obj.tag == RT_T_OBJ && rt_class_is_subclass(obj.v.o->cls, c) && mro_method(obj.v.o->cls, cls_nm("__init__"), &init)) {
+            buf[0] = obj;
+            rt_val r = nkw ? rt_call_kw(init, buf, nargs + 1, kn, kv, nkw) : rt_val_call(init, buf, nargs + 1);
+            if (r.tag != RT_T_NONE) rt_fail_fmt("TypeError", "__init__() should return None, not '%s'", tag_name(r));
+        }
+        *out = obj;
+        return true;
+    }
+    return false;
+}
+
+/* ---------- type.__new__, type.__init__, type.__call__ and object.__new__ as values ---------- */
+
+static rt_val cls_new_dispatch(rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "object.__new__(X): X is not a type object");
+    rt_class *c = a[0].v.c;
+    class_ready(c);
+    if (cls_is_meta(c)) {
+        if (n != 4) rt_fail_fmt("TypeError", "type.__new__() takes exactly 3 arguments (%lld given)", (long long)(n - 1));
+        return cls_new_checked(c, a[1], a[2], a[3], kn, kv, nkw, "type.__new__()");
+    }
+    if ((c->ready & RT_CLS_BUILTIN) && c->construct && c != &rt_type_object) {
+        return nkw ? rt_call_kw(a[0], a + 1, n - 1, kn, kv, nkw) : c->construct(a + 1, n - 1);
+    }
+    if (c->is_exc) return exc_new_instance(c, a + 1, n - 1);
+    return cls_alloc(c, a + 1, n - 1);
+}
+
+static rt_val cls_call_dispatch(rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "descriptor '__call__' requires a 'type' object");
+    return cls_default_construct(a[0].v.c, a + 1, n - 1, kn, kv, nkw);
+}
+
+static rt_val cls_native_new(rt_val *a, int64_t n) { return cls_new_dispatch(a, n, NULL, NULL, 0); }
+static rt_val cls_native_call(rt_val *a, int64_t n) { return cls_call_dispatch(a, n, NULL, NULL, 0); }
+static rt_val cls_native_init(rt_val *a, int64_t n)
+{
+    (void)a;
+    (void)n;
+    return rt_val_none();
+}
+
+static rt_func cls_fn_new = { .fn = cls_native_new, .name = "type.__new__", .nparams = -1 };
+static rt_func cls_fn_call = { .fn = cls_native_call, .name = "type.__call__", .nparams = -1 };
+static rt_func cls_fn_init = { .fn = cls_native_init, .name = "type.__init__", .nparams = -1 };
+
+/* `object.__init_subclass__`: takes no arguments */
+static rt_val cls_native_isc(rt_val *a, int64_t n)
+{
+    if (n > 1) rt_fail_fmt("TypeError", "%s.__init_subclass__() takes no arguments (%lld given)", n > 0 && a[0].tag == RT_T_CLASS ? a[0].v.c->name : "object", (long long)(n - 1));
+    return rt_val_none();
+}
+static rt_func cls_fn_isc = { .fn = cls_native_isc, .name = "object.__init_subclass__", .nparams = -1 };
+
+/* `type.__prepare__`: returns a fresh dict, ignoring positional and keyword arguments */
+static rt_val cls_native_prepare(rt_val *a, int64_t n)
+{
+    (void)a;
+    (void)n;
+    return rt_val_dict(rt_dict_new());
+}
+static rt_func cls_fn_prepare = { .fn = cls_native_prepare, .name = "type.__prepare__", .nparams = -1 };
+
+static rt_val cls_prepare_helper_dispatch(rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    if (npos != 3) rt_fail("TypeError", "__canopy_prepare() takes exactly 3 positional arguments");
+    return rt_cls_prepare(pos[0], pos[1], pos[2], kn, kv, nkw);
+}
+static rt_val cls_prepare_helper_call(rt_val *a, int64_t n)
+{
+    return cls_prepare_helper_dispatch(a, n, NULL, NULL, 0);
+}
+static rt_func cls_fn_prepare_helper = { .fn = cls_prepare_helper_call, .name = "__canopy_prepare", .nparams = -1 };
+
+static rt_func ond_f_init;
+
+/* a call of one of the three with keyword arguments (call_func_kw) */
+static bool cls_native_kw(const rt_func *f, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
+{
+    if (pl_native_kw(f, pos, npos, kn, kv, nkw, out)) return true;
+    if (f == &cls_fn_new || (f >= &pl_new_funcs[1] && f <= &pl_new_funcs[PLK_BYTEARRAY])) { *out = cls_new_dispatch(pos, npos, kn, kv, nkw); return true; }
+    if (f == &cls_fn_call) { *out = cls_call_dispatch(pos, npos, kn, kv, nkw); return true; }
+    if (f == &cls_fn_init) { *out = rt_val_none(); return true; }
+    if (f == &cls_fn_prepare) { *out = rt_val_dict(rt_dict_new()); return true; }
+    if (f == &ond_f_init) {
+        if ((npos > 1 || nkw > 0) && npos >= 1 && pos[0].tag == RT_T_OBJ) {
+            rt_val nw;
+            if (!mro_method(pos[0].v.o->cls, cls_nm("__new__"), &nw))
+                rt_fail_fmt("TypeError", "%s.__init__() takes exactly one argument (the instance to initialize)", pos[0].v.o->cls->name);
+        }
+        *out = rt_val_none();
+        return true;
+    }
+    if (f == &cls_fn_prepare_helper) { *out = cls_prepare_helper_dispatch(pos, npos, kn, kv, nkw); return true; }
+    if (f == &cls_fn_isc) {
+        if (nkw > 0) rt_fail_fmt("TypeError", "%s.__init_subclass__() takes no keyword arguments", npos > 0 && pos[0].tag == RT_T_CLASS ? pos[0].v.c->name : "object");
+        *out = cls_native_isc(pos, npos);
+        return true;
+    }
+    return false;
+}
+
+/* Has no instance of class c a `__dict__`, and is `name` no slot of it? That is so when every class on the mro of c, down to `object`, lists
+ * `__slots__` without `__dict__`; the attribute is then refused like CPython does. A class without `__slots__`, or a static class, gives its
+ * instances a `__dict__`. */
+static bool cls_slots_deny(rt_class *c, const rt_name *name)
+{
+    static const rt_name *n_slots, *n_dict;
+    if (!n_slots) {
+        n_slots = rt_name_c("__slots__");
+        n_dict = rt_name_c("__dict__");
+    }
+    bool listed = false;
+    for (int32_t k = 0; k < c->nmro; k++) {
+        const ntab_ent *e = ntab_find((const ntab *)c->mro[k]->extra, n_slots);
+        if (!e) return false;
+        rt_val one = e->v;
+        const rt_val *items = &one;
+        int64_t n = 0;
+        if (e->v.tag == RT_T_STR) n = 1;
+        else if (e->v.tag == RT_T_TUPLE) { items = e->v.v.t->items; n = e->v.v.t->len; }
+        else if (e->v.tag == RT_T_LIST) { rt_list_box(e->v.v.l); items = e->v.v.l->u.v; n = e->v.v.l->len; }
+        for (int64_t i = 0; i < n; i++) {
+            if (items[i].tag != RT_T_STR) continue;
+            const rt_name *nm = rt_name_intern(*items[i].v.s);
+            if (nm == n_dict) return false;
+            if (nm == name) listed = true;
+        }
+    }
+    return !listed;
+}
+
+/* isinstance(arg, c) / issubclass(arg, c) when the metaclass of c defines __instancecheck__ / __subclasscheck__ (meth): its answer is *res */
+static bool cls_check_hook(rt_class *c, const char *meth, rt_val arg, bool *res)
+{
+    rt_class *m = cls_meta(c);
+    if (m == &rt_type_type) return false;
+    rt_val fn;
+    if (!mro_method(m, cls_nm(meth), &fn)) return false;
+    rt_val r = call_self(fn, rt_val_class(c), &arg, 1);
+    *res = rt_val_truthy(r);
+    return true;
+}
+
+/* `C.__dict__`: a dict of what C itself holds (CPython answers a read-only mappingproxy). The attributes of the class table come in the order
+ * their names were first met by the program, which is the order of the class body for the names of one class. */
+rt_val cls_dict_snapshot(rt_class *c)
+{
+    static const rt_name *n_module, *n_doc;
+    if (!n_module) {
+        n_module = rt_name_c("__module__");
+        n_doc = rt_name_c("__doc__");
+    }
+    class_ready(c);
+    rt_dict *d = rt_dict_new();
+    rt_val dv = rt_val_dict(d);
+    int bkind = pl_kind(c);
+    if (bkind) {
+        rt_dict_set(d, cstr_val("__new__"), rt_val_func(&pl_new_funcs[bkind]));
+        uint64_t mask = pl_mask(bkind);
+        for (int id = 0; id < PL_COUNT; id++) {
+            if ((mask >> id) & 1) rt_dict_set(d, cstr_val(pl_dunder_names[id]), rt_val_func(pl_funcs[id]));
+        }
+    }
+    if (!ntab_find((const ntab *)c->extra, n_module)) rt_dict_set(d, rt_val_str(n_module->s), cstr_val("__main__"));
+    for (int32_t i = 0; i < c->nslots; i++)
+        if (c->slots[i].set) rt_dict_set(d, rt_val_str(c->slots[i].id->s), c->slots[i].fn);
+    for (int32_t i = 0; i < c->ncattrs; i++)
+        if (c->cattrs[i].present) rt_dict_set(d, rt_val_str(c->cattrs[i].id->s), c->cattrs[i].value);
+    const ntab *t = (const ntab *)c->extra;
+    int64_t n = 0;
+    const ntab_ent **order = NULL;
+    if (t && t->cap) {
+        order = rt_alloc((size_t)t->cap * sizeof *order);
+        for (int64_t i = 0; i < t->cap; i++) {
+            const ntab_ent *e = &t->ent[i];
+            if (!e->name || e->name == &ntab_tomb || strncmp(e->name->s.p, "__canopy_", 9) == 0) continue;
+            int64_t k = n++;
+            while (k > 0 && order[k - 1]->name->id > e->name->id) { order[k] = order[k - 1]; k--; }
+            order[k] = e;
+        }
+    }
+    for (int64_t i = 0; i < n; i++) rt_dict_set(d, rt_val_str(order[i]->name->s), order[i]->v);
+    if (!ntab_find(t, n_doc)) rt_dict_set(d, rt_val_str(n_doc->s), rt_val_none());
+    return dv;
+}
+
+static rt_func ond_f_eq, ond_f_ne, ond_f_lt, ond_f_le, ond_f_gt, ond_f_ge, ond_f_hash, ond_f_repr, ond_f_str, ond_f_format,
+    ond_f_setattr, ond_f_delattr, ond_f_getattribute, ond_f_subclasshook,
+    ond_f_reduce, ond_f_reduce_ex, ond_f_dir, ond_f_getstate, ond_f_sizeof;
+
+/* `C.__new__`, `C.__init__`, `C.__call__`, `C.__prepare__` and `object`'s methods on a class that does not define them */
+static bool cls_builtin_attr(rt_class *c, const rt_name *n, rt_val *out)
+{
+    if (is_name(n, "__new__")) { *out = rt_val_func(&cls_fn_new); return true; }
+    if (is_name(n, "__init__")) { *out = rt_val_func(&cls_fn_init); return true; }
+    if (is_name(n, "__call__") && cls_is_meta(c)) { *out = rt_val_func(&cls_fn_call); return true; }
+    if (is_name(n, "__prepare__") && (c == &rt_type_type || cls_is_meta(c))) { *out = rt_val_func(&cls_fn_prepare); return true; }
+    static const struct { const char *name; rt_func *fn; } tab[] = {
+        { "__eq__", &ond_f_eq }, { "__ne__", &ond_f_ne }, { "__lt__", &ond_f_lt }, { "__le__", &ond_f_le }, { "__gt__", &ond_f_gt },
+        { "__ge__", &ond_f_ge }, { "__hash__", &ond_f_hash }, { "__repr__", &ond_f_repr }, { "__str__", &ond_f_str },
+        { "__format__", &ond_f_format }, { "__setattr__", &ond_f_setattr },
+        { "__delattr__", &ond_f_delattr }, { "__getattribute__", &ond_f_getattribute },
+        { "__reduce__", &ond_f_reduce }, { "__reduce_ex__", &ond_f_reduce_ex }, { "__dir__", &ond_f_dir },
+        { "__getstate__", &ond_f_getstate }, { "__sizeof__", &ond_f_sizeof },
+    };
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++) {
+        if (is_name(n, tab[i].name)) { *out = rt_val_func(tab[i].fn); return true; }
+    }
+    if (is_name(n, "__subclasshook__")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&ond_f_subclasshook)); return true; }
+    if (is_name(n, "__init_subclass__")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&cls_fn_isc)); return true; }
+    return false;
+}
+
+/* K.name where K's class (its metaclass) defines name: a function binds to K */
+static bool cls_meta_attr(rt_val recv, const rt_name *n, rt_val *out)
+{
+    rt_class *m = cls_meta(recv.v.c);
+    if (m == &rt_type_type) return false;
+    rt_val v;
+    if (!class_find(m, n, &v)) return false;
+    if (v.tag == RT_T_FUNC) *out = rt_bound_new(recv, v);
+    else if (descr_live && v.tag == RT_T_OBJ && descr_kind(v) != 0) *out = descr_get(v, recv, true, m);
+    else if (v.tag == RT_T_OBJ) {
+        rt_val get_fn;
+        if (mro_method(v.v.o->cls, cls_nm("__get__"), &get_fn)) {
+            rt_val args[2] = { recv, rt_val_class(m) };
+            *out = call_self(get_fn, v, args, 2);
+        } else {
+            *out = v;
+        }
+    }
+    else *out = v;
+    return true;
+}
+
+static const rt_name *ond_attr_name(rt_val v);
+
+/* super().name(args) when the mro has no such function: the C implementations of type and object. self is a class (the receiver of a classmethod
+ * or of a metaclass method). */
+static bool cls_super_fallback(rt_val self, const rt_name *n, rt_val *args, int64_t nargs, rt_val *out)
+{
+    if (self.tag != RT_T_CLASS) return false;
+    if (is_name(n, "__new__")) { *out = cls_native_new(args, nargs); return true; }
+    if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
+    if (is_name(n, "__call__")) { *out = cls_default_construct(self.v.c, args, nargs, NULL, NULL, 0); return true; }
+    if (is_name(n, "__instancecheck__") && nargs == 1) { *out = rt_val_bool(f3_isinstance_plain(args[0], self.v.c)); return true; }
+    if (is_name(n, "__subclasscheck__") && nargs == 1) {
+        if (args[0].tag != RT_T_CLASS) rt_fail("TypeError", "issubclass() arg 1 must be a class");
+        *out = rt_val_bool(rt_class_is_subclass(args[0].v.c, self.v.c));
+        return true;
+    }
+    if (is_name(n, "__init_subclass__")) {
+        if (nargs != 0) rt_fail_fmt("TypeError", "%s.__init_subclass__() takes no arguments (%lld given)", self.v.c->name, (long long)nargs);
+        *out = rt_val_none();
+        return true;
+    }
+    if (is_name(n, "__prepare__")) { *out = rt_val_dict(rt_dict_new()); return true; }
+    if (is_name(n, "__setattr__") && nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; }
+    if (is_name(n, "__delattr__") && nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; }
+    return false;
+}
+
+/* ---------- the attributes every instance has through `object`, read with a computed name ----------
+ * `getattr(o, '__eq__')` and friends: the native function of object bound to the instance. They are reached only when no class on the
+ * mro defines the name, so the behaviour is the one of object. A name that is not here (`__reduce__`, `__sizeof__`, `__dir__`, ...) still
+ * aborts in object_attr. */
+static void ond_argc(int64_t n, int64_t want)      /* n counts the receiver */
+{
+    if (n - 1 != want) rt_fail_fmt("TypeError", "expected %d argument%s, got %d", (int)want, want == 1 ? "" : "s", (int)(n - 1));
+}
+static rt_val ond_eq(rt_val *a, int64_t n) { ond_argc(n, 1); return rt_val_is(a[0], a[1]) ? rt_val_bool(1) : rt_not_implemented(); }
+static rt_val ond_ne(rt_val *a, int64_t n)
+{
+    ond_argc(n, 1);
+    rt_val r;
+    if (obj_dunder(a[0], "__eq__", &a[1], 1, &r)) return is_not_impl(r) ? r : rt_val_bool(!rt_val_truthy(r));
+    return rt_val_is(a[0], a[1]) ? rt_val_bool(0) : rt_not_implemented();
+}
+static rt_val ond_order(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); return rt_not_implemented(); }
+static rt_val ond_hash(rt_val *a, int64_t n) { ond_argc(n, 0); return rt_val_int(rt_val_hash(a[0])); }
+static rt_val ond_repr(rt_val *a, int64_t n)
+{
+    ond_argc(n, 0);
+    if (a[0].tag == RT_T_OBJ) {
+        char buf[256];
+        int len = snprintf(buf, sizeof buf, "<%s object at %p>", a[0].v.o->cls->qual ? a[0].v.o->cls->qual : a[0].v.o->cls->name, (void *)a[0].v.o);
+        if (len < 0) len = 0;
+        char *p = rt_alloc((size_t)len);
+        memcpy(p, buf, (size_t)len);
+        return rt_val_str((rt_str){ p, (int64_t)len });
+    }
+    return rt_val_str(rt_val_repr(a[0]));
+}
+static rt_val ond_str(rt_val *a, int64_t n) { ond_argc(n, 0); return rt_val_str(rt_val_repr(a[0])); }
+static rt_val ond_init(rt_val *a, int64_t n)
+{
+    if (n > 1 && a[0].tag == RT_T_OBJ) {
+        rt_val nw;
+        if (!mro_method(a[0].v.o->cls, cls_nm("__new__"), &nw))
+            rt_fail_fmt("TypeError", "%s.__init__() takes exactly one argument (the instance to initialize)", a[0].v.o->cls->name);
+    }
+    return rt_val_none();
+}
+static rt_val ond_format(rt_val *a, int64_t n)
+{
+    ond_argc(n, 1);
+    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "__format__() argument must be str, not %s", tag_name(a[1]));
+    if (a[1].v.s->len != 0 && pl_obj_kind(a[0])) return rt_val_str(rt_val_format(pl_self(a[0]), *a[1].v.s));      /* an int, float or str subclass formats as its value */
+    if (a[1].v.s->len != 0) rt_fail_fmt("TypeError", "unsupported format string passed to %s.__format__", a[0].v.o->cls->name);
+    return rt_val_str(rt_val_to_str(a[0]));
+}
+static const rt_name *ond_attr_name(rt_val v)
+{
+    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", "attribute name must be string, not '%s'", tag_name(v));
+    return rt_name_intern(*v.v.s);
+}
+static rt_val ond_setattr(rt_val *a, int64_t n) { ond_argc(n, 2); rt_raw_setattr(a[0], ond_attr_name(a[1]), a[2]); return rt_val_none(); }
+static rt_val ond_delattr(rt_val *a, int64_t n) { ond_argc(n, 1); rt_raw_delattr(a[0], ond_attr_name(a[1])); return rt_val_none(); }
+static rt_val ond_getattribute(rt_val *a, int64_t n) { ond_argc(n, 1); return rt_val_getattr(a[0], ond_attr_name(a[1])); }
+static rt_val ond_subclasshook(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); return rt_not_implemented(); }
+static rt_val ond_reduce(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); rt_fail("TypeError", "object.__reduce__() is not implemented"); }
+static rt_val ond_reduce_ex(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); rt_fail("TypeError", "object.__reduce_ex__() is not implemented"); }
+static rt_val ond_dir(rt_val *a, int64_t n) { ond_argc(n, 0); return rt_f3_dir(a, 1); }
+static rt_val ond_getstate(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); return rt_val_none(); }
+static rt_val ond_sizeof(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); return rt_val_int(32); }
+static rt_func ond_f_eq = { .fn = ond_eq, .name = "object.__eq__", .nparams = -1 };
+static rt_func ond_f_ne = { .fn = ond_ne, .name = "object.__ne__", .nparams = -1 };
+static rt_func ond_f_lt = { .fn = ond_order, .name = "object.__lt__", .nparams = -1 };
+static rt_func ond_f_le = { .fn = ond_order, .name = "object.__le__", .nparams = -1 };
+static rt_func ond_f_gt = { .fn = ond_order, .name = "object.__gt__", .nparams = -1 };
+static rt_func ond_f_ge = { .fn = ond_order, .name = "object.__ge__", .nparams = -1 };
+static rt_func ond_f_hash = { .fn = ond_hash, .name = "object.__hash__", .nparams = -1 };
+static rt_func ond_f_repr = { .fn = ond_repr, .name = "object.__repr__", .nparams = -1 };
+static rt_func ond_f_str = { .fn = ond_str, .name = "object.__str__", .nparams = -1 };
+static rt_func ond_f_init = { .fn = ond_init, .name = "object.__init__", .nparams = -1 };
+static rt_func ond_f_format = { .fn = ond_format, .name = "object.__format__", .nparams = -1 };
+static rt_func ond_f_setattr = { .fn = ond_setattr, .name = "object.__setattr__", .nparams = -1 };
+static rt_func ond_f_delattr = { .fn = ond_delattr, .name = "object.__delattr__", .nparams = -1 };
+static rt_func ond_f_getattribute = { .fn = ond_getattribute, .name = "object.__getattribute__", .nparams = -1 };
+static rt_func ond_f_subclasshook = { .fn = ond_subclasshook, .name = "object.__subclasshook__", .nparams = -1 };
+static rt_func ond_f_reduce = { .fn = ond_reduce, .name = "object.__reduce__", .nparams = -1 };
+static rt_func ond_f_reduce_ex = { .fn = ond_reduce_ex, .name = "object.__reduce_ex__", .nparams = -1 };
+static rt_func ond_f_dir = { .fn = ond_dir, .name = "object.__dir__", .nparams = -1 };
+static rt_func ond_f_getstate = { .fn = ond_getstate, .name = "object.__getstate__", .nparams = -1 };
+static rt_func ond_f_sizeof = { .fn = ond_sizeof, .name = "object.__sizeof__", .nparams = -1 };
+
+bool obj_native_attr(rt_val recv, const rt_name *n, rt_val *out)
+{
+    static const struct { const char *name; rt_func *fn; } tab[] = {
+        { "__eq__", &ond_f_eq }, { "__ne__", &ond_f_ne }, { "__lt__", &ond_f_lt }, { "__le__", &ond_f_le }, { "__gt__", &ond_f_gt },
+        { "__ge__", &ond_f_ge }, { "__hash__", &ond_f_hash }, { "__repr__", &ond_f_repr }, { "__str__", &ond_f_str },
+        { "__init__", &ond_f_init }, { "__format__", &ond_f_format }, { "__setattr__", &ond_f_setattr },
+        { "__delattr__", &ond_f_delattr }, { "__getattribute__", &ond_f_getattribute },
+        { "__reduce__", &ond_f_reduce }, { "__reduce_ex__", &ond_f_reduce_ex }, { "__dir__", &ond_f_dir },
+        { "__getstate__", &ond_f_getstate }, { "__sizeof__", &ond_f_sizeof },
+    };
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++) {
+        if (is_name(n, tab[i].name)) { *out = rt_bound_new(recv, rt_val_func(tab[i].fn)); return true; }
+    }
+    if (is_name(n, "__subclasshook__")) { *out = rt_bound_new(rt_val_class(recv.v.o->cls), rt_val_func(&ond_f_subclasshook)); return true; }
+    if (is_name(n, "__init_subclass__")) { *out = rt_bound_new(rt_val_class(recv.v.o->cls), rt_val_func(&cls_fn_isc)); return true; }
+    return false;
+}
+
+/* super().name read as a value */
+static bool cls_super_attr_fallback(rt_val self, const rt_name *n, rt_val *out)
+{
+    if (self.tag != RT_T_CLASS) return false;
+    if (is_name(n, "__new__")) { *out = rt_val_func(&cls_fn_new); return true; }
+    if (is_name(n, "__init__")) { *out = rt_bound_new(self, rt_val_func(&cls_fn_init)); return true; }
+    if (is_name(n, "__call__")) { *out = rt_bound_new(self, rt_val_func(&cls_fn_call)); return true; }
+    if (is_name(n, "__init_subclass__")) { *out = rt_bound_new(self, rt_val_func(&cls_fn_isc)); return true; }
+    if (is_name(n, "__prepare__")) { *out = rt_val_func(&cls_fn_prepare); return true; }
+    if (is_name(n, "__setattr__")) { *out = rt_bound_new(self, rt_val_func(&ond_f_setattr)); return true; }
+    if (is_name(n, "__delattr__")) { *out = rt_bound_new(self, rt_val_func(&ond_f_delattr)); return true; }
+    return false;
+}
+
+rt_val rt_type_call3(rt_val name, rt_val bases, rt_val ns)
+{
+    rt_val a[3] = { name, bases, ns };
+    return cls_type_call(a, 3);
+}
+
+static rt_val cls_type_call_kw(rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    if (n != 3) rt_fail("TypeError", "type() takes 1 or 3 arguments");
+    if (a[1].tag == RT_T_TUPLE) {
+        rt_class *w = cls_winner(a[1]);
+        if (w != &rt_type_type) return cls_meta_call(w, a, n, kn, kv, nkw);
+    }
+    return cls_new_checked(&rt_type_type, a[0], a[1], a[2], kn, kv, nkw, "type()");
+}
+
+rt_val rt_super_call_v(rt_val cls, rt_val self, const rt_name *n, rt_val *args, int64_t nargs)
+{
+    if (cls.tag != RT_T_CLASS) rt_fail("TypeError", "super(type, obj): type must be a class");
+    return rt_super_call(cls.v.c, self, n, args, nargs);
+}
+
+rt_val rt_super_attr_v(rt_val cls, rt_val self, const rt_name *n)
+{
+    if (cls.tag != RT_T_CLASS) rt_fail("TypeError", "super(type, obj): type must be a class");
+    return rt_super_attr(cls.v.c, self, n);
+}
+
+/* the most derived metaclass among `start` and the metaclasses of the bases */
+static rt_class *cls_calc_meta(rt_class *start, rt_val bases)
+{
+    rt_class *w = start;
+    for (int64_t i = 0; i < bases.v.t->len; i++) {
+        rt_val b = bases.v.t->items[i];
+        if (b.tag != RT_T_CLASS) continue;
+        rt_class *m = cls_meta(b.v.c);
+        if (rt_class_is_subclass(m, w)) w = m;
+        else if (!rt_class_is_subclass(w, m))
+            rt_fail("TypeError", "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases");
+    }
+    return w;
+}
+
+/* PEP 3115 class preparation: compute winning metaclass from `meta` and `bases`, call `__prepare__`, return (winner, ns). */
+rt_val rt_cls_prepare(rt_val meta, rt_val name, rt_val bases, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    rt_cls_enable();
+    rt_val winner = meta;
+    if (meta.tag == RT_T_CLASS) {
+        rt_class *wm = meta.v.c;
+        if (bases.tag == RT_T_TUPLE) wm = cls_calc_meta(wm, bases);
+        winner = rt_val_class(wm);
+    }
+    rt_val ns;
+    if (winner.tag == RT_T_CLASS && winner.v.c == &rt_type_type) {
+        ns = rt_val_dict(rt_dict_new());
+    } else {
+        rt_val prep;
+        if (attr_lookup(winner, cls_nm("__prepare__"), &prep) && !(prep.tag == RT_T_FUNC && prep.v.fn == &cls_fn_prepare)) {
+            rt_val pargs[2] = { name, bases };
+            ns = nkw ? rt_call_kw(prep, pargs, 2, kn, kv, nkw) : rt_val_call(prep, pargs, 2);
+        } else {
+            ns = rt_val_dict(rt_dict_new());
+        }
+    }
+    rt_tuple *res = rt_tuple_new(2);
+    res->items[0] = winner;
+    res->items[1] = ns;
+    return rt_val_tuple(res);
+}
+
+rt_val rt_cls_prepare_fn(void)
+{
+    rt_cls_enable();
+    return rt_val_func(&cls_fn_prepare_helper);
+}
+
+rt_bool rt_cls_ns_try(rt_val ns, const char *key, rt_val *out)
+{
+    rt_val kv = rt_val_str(rt_name_c(key)->s);
+    if (ns.tag == RT_T_DICT) {
+        return rt_dict_lookup(ns.v.d, kv, out);
+    }
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val r = rt_val_getitem(ns, kv);
+        rt_try_pop(&t);
+        *out = r;
+        return true;
+    }
+    rt_val exc = rt_try_caught(&t);
+    if (rt_exc_match(exc, &rt_exc_KeyError)) return false;
+    rt_raise_val(exc);
+}
+
+rt_val rt_cls_ns_req(rt_val ns, const char *key)
+{
+    rt_val out;
+    if (rt_cls_ns_try(ns, key, &out)) return out;
+    rt_fail_fmt("NameError", "name '%s' is not defined", key);
+}
+
+rt_val rt_cls_ns_set(rt_val ns, const char *key, rt_val v)
+{
+    rt_val_setitem(ns, rt_val_str(rt_name_c(key)->s), v);
+    return v;
+}

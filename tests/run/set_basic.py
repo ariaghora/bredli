@@ -1,0 +1,30 @@
+# sets: displays, set(), membership, len, iteration, truthiness, printing (order is CPython's table order)
+s: set[int] = {1, 2, 3}
+print(s)
+print(len(s), 2 in s, 5 in s, 5 not in s)
+empty: set[int] = set()
+print(empty, len(empty), bool(empty), bool(s))
+t: set[int] = set()
+for i in range(20):
+    t.add(i * 7)
+print(t)
+print(sorted(t)[:5], min(t), max(t), sum(t))
+for x in {10, 20, 30, 40}:
+    print(x)
+u = set([5, 3, 5, 1, 3])
+print(u, len(u))
+v = set(range(10))
+print(v)
+w = set((1, 2, 3, 2, 1))
+print(w)
+big: set[int] = set()
+for i in range(100):
+    big.add(i * i % 97)
+print(big)
+neg = {-1, -2, -3, 0, 1}
+print(neg)
+print(len({1, 1, 1}), {1, 1, 1})
+print({True, False, 1, 0})
+print({1.5, 2.5, 3.0, 3})
+print(list(s), tuple(s))
+print(s == {3, 2, 1}, s != {1, 2}, s == {1, 2, 3, 4})

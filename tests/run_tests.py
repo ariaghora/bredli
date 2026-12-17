@@ -1,0 +1,1261 @@
+#!/usr/bin/env python3
+"""Test harness for canopy, the Python-to-C compiler.  One command runs everything:
+
+    python3 tests/run_tests.py            # needs ./canopy and runtime/rt.c
+    python3 tests/run_tests.py --self-check   # no compiler needed: validates the test files
+
+Standard library only.  Prints a diff for every failure, a pass/fail count per
+group and in total, and exits 1 on any failure (2 when the setup is unusable,
+e.g. the compiler binary is missing).
+
+Groups
+------
+warnings   tests/warnings/*.py.  Warning programs: the harness compares the exact set of
+           `file:line:col: warning: message` lines on canopy's stderr with the leading headers
+           `# warning: <line>: <substring>` (repeatable; line exact, substring matched; missing or
+           unexpected warnings fail), passing any `# flag: <arg>` lines to canopy, then compiles the
+           C and compares stdout/exit code with python3. An `# expect-error: <substring>` header
+           means `--emit-c` must exit 1, write no C file, and print an error line containing it.
+           A `# warning-col: <line>: <col>` header additionally requires a warning at that column.
+           One extra test runs the real driver with `-Werror` and requires no binary to be written.
+dynamic    tests/dynamic/*.py.  Same as `run`, but the programs use dynamic features that
+           cannot pass `mypy --strict`; mypy is not run on them. They may produce warnings: without
+           `# warning:` headers their warnings are ignored; with headers they are checked exactly.
+multi      tests/multi/<name>/main.py directories: each is a main file with sibling modules,
+           compared with `python3 main.py` run in that directory. A leading `# expect-error: <substring>`
+           makes it a compile-rejection test instead.
+gap        tests/codon_gap/*.py (the 20 milestone-2 goal programs).  Same as `run`; warnings are
+           ignored unless the program declares `# warning:` headers.
+run        tests/run/*.py.  The harness runs `python3 file.py`, then
+           `canopy file.py --emit-c x.c`, compiles x.c itself and runs the binary.
+           stdout (bytes) and the exit code must be identical to CPython's.  The C
+           compile is done by the harness, not by the canopy driver, so the warning
+           flags are enforced whatever the driver does:
+               cc -std=c11 -Wall -Wextra -Werror -O1 -Iruntime x.c rt.o -lm
+           (rt.o is runtime/rt.c compiled once with the same flags).
+           Strong invariant: every program here is `mypy --strict` clean and must produce zero
+           default warnings; any warning line fails the test, and a `# warning:` header is rejected
+           in this group. The same `# args:`, `# max-mem-mb:` and `# max-seconds:` headers apply.
+           Programs that fail on purpose (ZeroDivisionError, failed assert, ...)
+           are named err*.py: CPython exits 1 and so must the binary, with the
+           same stdout produced before the failure.
+           Arguments: a leading comment line `# args: a b 'c d'` (shlex syntax; the leading block of
+           comment lines is scanned, any number of such lines) gives command-line arguments that are
+           passed to BOTH `python3 file.py ...` and the binary, so `sys.argv` forms can be compared.
+           Without the line the program runs with no arguments (the same holds for gap and dynamic).
+           Caps: leading comment lines `# max-mem-mb: N` (memory, as measured below) and `# max-seconds: S` (wall time) set
+           tighter limits for the BINARY of that program only (python3 keeps the default limits), so a test can
+           prove that a loop stays linear in memory and time (tests/run/str_append_large.py).
+reject     tests/reject/*.py.  First line `# expect-error: <substring>`.  Passes when
+           `canopy file.py --emit-c x.c` exits 1 and some line of its output has the
+           form `file:line:col: error: <message>` (file = this file, line within the
+           file) whose message contains the substring.
+runtime    tests/runtime_errors/*.py.  Programs whose behaviour intentionally
+           DIFFERS from CPython, so they are never compared with python3.  Today:
+           a few uncaught-exception and class-assignment programs.  (The 64-bit
+           overflow programs that used to live here moved to tests/run/big_*.py
+           when canopy got arbitrary-precision ints (F13): they are compared with
+           python3 now.)  Header lines at the top of the file:
+               # expect-exit: <code>            (default 0)
+               # expect-stdout: <one line>      (repeat per line, in order)
+               # expect-stderr: <substring>     (optional, repeatable)
+           stdout must equal the listed lines exactly (none listed = empty).
+smoke      two programs from tests/run built with the real driver
+           (`canopy file.py -o out`), then run and compared with CPython; plus one build with the
+           canopy executable copied alone into an empty directory with CANOPY_RUNTIME unset
+           (the runtime is embedded in the executable).
+lexer      tests/lexer_test.py: `canopy file --dump-tokens` against tokenize.
+mypy       when mypy is available, `mypy --strict` on every file in tests/run and
+           tests/runtime_errors; one test per file.  When it is not installed the
+           group is reported as SKIPPED (not a failure unless --require-mypy).
+           mypy is looked up as `mypy` on PATH, then `python3 -m mypy`, or use
+           --mypy "CMD" / the MYPY environment variable.
+
+portable   no compiler extension anywhere in the C: every runtime file (runtime/*.c, *.h, *.inc) and the C that canopy emits for every
+           program of the groups above is scanned for the banned spellings (BANNED_C: builtin functions, the 128-bit integer type, attributes,
+           typeof, asm, __extension__, __has_*, __GNUC__ / __clang__ tests, statement expressions, case ranges, `?:`, binary literals). A
+           `-pedantic` compile is not enough (it exits 0 with all of these present), so the scan is separate; one case checks that the scan itself
+           catches every spelling. tests/edge_check.py (the 64-bit edge arithmetic against python3's big integers) runs here too. The C
+           compiler flags of every group include -pedantic-errors. tests/portable_cc.py builds the emitted C with GCC 14 and with TinyCC
+           (no GNU extensions) in Docker; it needs Docker, so it is not a group.
+limits     tests/limits.py self-check: each of the child-process limits below really fires.
+
+Every child process (CPython, canopy, cc, the test binaries, mypy) runs through
+tests/limits.py in its own process group with three limits: wall time (--timeout,
+default 30 s), memory of the whole group (macOS: physical footprint, which counts compressed and swapped pages;
+Linux: resident plus swap; --max-mem-mb, default 2048) and
+captured output per stream (--max-out-mb, default 16).  When one is reached the whole
+group is killed and the test fails with its own label in the report: [TIMEOUT],
+[MEMORY LIMIT] or [OUTPUT LIMIT]; the summary counts them.
+
+Options: --canopy PATH (or CANOPY env; default ./canopy at the repository root),
+--cc PATH (default cc), --runtime DIR (default runtime), -k SUBSTR (only tests
+whose name contains it, repeatable), --only GROUP (repeatable), -j N, -v,
+--keep DIR (keep the generated C and binaries there), --timeout SECONDS.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import difflib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Callable, NamedTuple
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+import lexer_test  # noqa: E402
+import limits  # noqa: E402
+
+CFLAGS = ["-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-O1"]
+GROUPS = ("run", "multi", "warnings", "dynamic", "gap", "reject", "runtime", "smoke", "lexer", "mypy", "limits", "portable")
+LIMITS = {"rss": limits.DEFAULT_RSS, "out": limits.DEFAULT_OUT}  # set from the command line in main()
+SMOKE_PREFERRED = ("prog_fib.py", "arith_basic.py")
+MIN_RUN, MIN_REJECT = 60, 25
+ERROR_LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): error: (?P<msg>.*)$", re.M)
+ARGS_LINE = re.compile(r"^#\s*args:(?P<args>.*)$")
+LIMIT_LINE = re.compile(r"^#\s*(?P<key>max-mem-mb|max-seconds):\s*(?P<val>\d+(?:\.\d+)?)\s*$")
+EXPECT_ERROR = re.compile(r"^#\s*expect-error:\s*(?P<sub>.*?)\s*$")
+WARN_LINE = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+): warning: (?P<msg>.*)$", re.M)
+WARN_HEADER = re.compile(r"^#\s*warning:\s*(?P<line>\d+):\s*(?P<text>.*?)\s*$")
+WARN_COL_HEADER = re.compile(r"^#\s*warning-col:\s*(?P<line>\d+):\s*(?P<col>\d+)\s*$")
+FLAG_HEADER = re.compile(r"^#\s*flags?:\s*(?P<args>.*?)\s*$")
+
+# Spellings that mark a compiler extension. The runtime and every C file canopy emits must contain none of them (docs/DESIGN.md, "Portable C").
+# String and character literals are blanked first (a Python name such as "__builtins__" is data, not C).
+BANNED_C = re.compile(
+    r"(?<![A-Za-z0-9_])(?:__builtin\w*|__int128\w*|__attribute\w*|__typeof\w*|typeof|__asm\w*|asm|__extension__|__has_\w+|__GNUC\w*|__clang\w*"
+    r"|__COUNTER__|__auto_type|__label__|__thread|__restrict\w*|__inline\w*|__volatile\w*|__alignof__|__signed__|__const__)(?![A-Za-z0-9_])"
+    r"|\(\s*\{|\bcase\s+[^:;\n]*\.\.\.|\?\s*:|(?<![\w.])0[bB][01]+\b"
+)
+C_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\[0-9A-Za-z]+|\\.|[^\'\\\n])\'')
+
+# Reject cases that are not valid Python modules, so they cannot be checked in as .py
+# files (the repository compiles every .py file).  The harness writes them out.
+INLINE_REJECT: dict[str, str] = {
+    "syntax_unterminated_string": '# expect-error: unterminated string\nx = "abc\nprint(x)\n',
+    "syntax_bad_dedent": "# expect-error: unindent does not match\nif True:\n        x = 1\n    y = 2\n",
+    "syntax_unexpected_indent": "# expect-error: unexpected indent\nx = 1\n    y = 2\n",
+    "syntax_missing_block": "# expect-error: expected an indented block\nif True:\nx = 1\n",
+    "syntax_unclosed_paren": "# expect-error: '('\nx = (1 + 2\nprint(x)\n",
+    "syntax_invalid_token": "# expect-error: invalid\nx = 1 $ 2\n",
+    "syntax_return_outside_function": "# expect-error: outside function\nreturn 1\n",
+    "syntax_break_outside_loop": "# expect-error: outside loop\nbreak\n",
+    "syntax_continue_outside_loop": "# expect-error: outside loop\ncontinue\n",
+    "syntax_bytes_mixed_literal": "# expect-error: cannot mix bytes and nonbytes literals\nx = b'a' 'b'\nprint(x)\n",
+    "syntax_bytes_non_ascii": "# expect-error: bytes can only contain ASCII literal characters\nx = b'é'\nprint(x)\n",
+    "syntax_unicode_escape_out_of_range": "# expect-error: escape\nx = '\\U00110000'\nprint(x)\n",
+    "syntax_unicode_escape_truncated": "# expect-error: escape\nx = '\\u12'\nprint(x)\n",
+    "syntax_hex_escape_truncated": "# expect-error: escape\nx = '\\x4'\nprint(x)\n",
+}
+
+
+def write_inline_reject(directory: Path) -> list[Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, src in INLINE_REJECT.items():
+        p = directory / f"{name}.py"
+        p.write_text(src, encoding="utf-8")
+        paths.append(p)
+    return paths
+
+
+# Chain tests.  The parser accepts at most P_MAX_NESTING (8000, src/parser.odin) levels of nesting in one
+# expression, and a chain such as `x + x + ... + x` costs one level per operator.  Programs of that size are too
+# long to check in, so the harness writes them out (like INLINE_REJECT).  The C compilers must cope with every chain
+# form at that depth, which is why the emitter writes comparison, conditional, `not`, `and` and `or` chains flat
+# (clang stops at 2048 nested brackets).  Every chain sits in a function of its own: clang takes minutes over one
+# function that holds a dozen 8000-term chains.
+CHAIN_EDGE = 7997  # operators in the longest accepted `print(x + x + ... + x)`
+CHAIN_NEAR = 7990  # a few below the edge; the other chain forms cost the same or less per operator
+METHOD_NEAR = 3990  # `.upper()` is two trailers, so the longest method chain is 3998 calls
+CHAIN_OVER = 8000  # one level more than any form allows: a compile error
+
+
+def _chain(first: str, op: str, n: int, last: str = "") -> str:
+    return first + op * n + last
+
+
+def _chain_fn(exprs: list[str]) -> str:
+    """One typed function per expression, each printing it; x = 1, y = 1.0, s = 'a', b = True, v = vs[0] = 1 (a tagged value)."""
+    out = 'vs = [1, "a"]\n\n\n'
+    for i, e in enumerate(exprs):
+        out += f"def f{i}(x: int, y: float, s: str, b: bool) -> None:\n    v = vs[0]\n    print({e})\n\n\n"
+    return out + "".join(f'f{i}(1, 1.0, "a", True)\n' for i in range(len(exprs)))
+
+
+def chain_run_programs() -> dict[str, str]:
+    """Chains that CPython parses too: the binary's output must equal python3's."""
+    n, m = CHAIN_NEAR, METHOD_NEAR
+    c = _chain
+    alt = "b" + "".join(" and b" if i % 2 == 0 else " or b" for i in range(n))
+    cmp_mixed = "x" + "".join(" <= y" if i % 2 == 0 else " <= x" for i in range(n))
+    mod_head = 'vs = [1, "a"]\nx = 1\ny = 1.0\ns = "a"\nb = True\nv = vs[0]\n'
+    mod_exprs = [c("x", " + x", n), c("y", " * y", n), c("s", " + s", n), c("x", " <= x", n), c("b", " and b", n),
+                 c("v", " + v", n), c("s", ".upper()", m), c("x", " | x", n)]
+    return {
+        "chain_arith": _chain_fn([c("x", " + x", n), c("x", " - x", n), c("x", " * x", n), c("x", " // x", n),
+                                  c("x", " % x", n), c("x", " / x", n), c("y", " + y", n), c("y", " * y", n),
+                                  c("y", " - y", n), c("s", " + s", n), c("s", " * 1", n), c("y", " + x", n)]),
+        "chain_bits": _chain_fn([c("x", " | x", n), c("x", " & x", n), c("x", " ^ x", n), c("x", " << 0", n),
+                                 c("x", " >> 0", n)]),
+        "chain_logic": _chain_fn([c("b", " and b", n), c("b", " or b", n), c("x", " and x", n),
+                                  c("(x - 1)", " or (x - 1)", n, " or x"), alt, c("not b or ", "not b or ", n - 1, "b"),
+                                  c("v", " and v", n), c("v", " or v", n)]),
+        "chain_compare": _chain_fn([c("x", " <= x", n), c("x", " < x", n), c("x", " == x", n), c("s", " == s", n),
+                                    cmp_mixed, c("v", " <= v", n), c("v", " < v", n)]),
+        "chain_value": _chain_fn([c("v", " + v", n), c("v", " * v", n), c("v", " - v", n), c("v", " | v", n)]),
+        "chain_trailers": _chain_fn([c("s", ".upper()", m), c("s", "[0]", n), c("s", "[0:1]", n)]),
+        "chain_ternary": _chain_fn([c("x if b else ", "x if b else ", 2099, "x"),
+                                    c("x if not b else ", "x if not b else ", 2099, "y"),
+                                    c("y if x > 5 > 4 else ", "y if x > 5 > 4 else ", 2099, "x")]),
+        "chain_module_level": mod_head + "".join(f"print({e})\n" for e in mod_exprs),
+        "chain_edge": "x = 1\nprint(" + c("x", " + x", CHAIN_EDGE) + ")\n",
+        "chain_edge_return": "def f(x: int) -> int:\n    return " + c("x", " + x", CHAIN_EDGE) + "\n\n\nprint(f(1))\n",
+    }
+
+
+def chain_runtime_programs() -> dict[str, str]:
+    """Chains that CPython's own parser refuses (it recurses once per unary operator and per conditional) but that
+    canopy accepts up to the limit; the expected output is worked out by hand."""
+    n, odd = CHAIN_NEAR, CHAIN_NEAR - 1  # n is even
+    mix = "".join("x if b else " if i % 2 == 0 else "y if b else " for i in range(n))
+    cases = [
+        ("- " * n + "x", "1"), ("- " * odd + "x", "-1"), ("~ " * n + "x", "1"), ("~ " * odd + "x", "-2"),
+        ("+ " * n + "x", "1"), ("not " * n + "b", "True"), ("not " * odd + "b", "False"),
+        ("x if b else " * n + "x", "1"), ("x if not b else " * n + "y", "1.0"), (mix + "x", "1"),
+        ("y if x > 5 > 4 else " * n + "x", "1"), ("- " * n + "v", "1"), ("- " * odd + "v", "-1"),
+        ("not " * n + "v", "True"), ("v if not b else " * n + "vs[1]", "a"),
+    ]
+    head = "".join(f"# expect-stdout: {out}\n" for _, out in cases)
+    return {"chain_unary_ternary": head + _chain_fn([e for e, _ in cases])}
+
+
+def chain_reject_programs() -> dict[str, str]:
+    """One level above the limit: a clear compile error, not a crash of canopy or of the C compiler."""
+    c = _chain
+    pre = '# expect-error: nested too deeply\nvs = [1, "a"]\nx = 1\ny = 1.0\ns = "a"\nb = True\nv = vs[0]\n'
+    cases = {
+        "add_edge_plus_one": c("x", " + x", CHAIN_EDGE + 1), "add": c("x", " + x", CHAIN_OVER),
+        "mul_float": c("y", " * y", CHAIN_OVER), "concat": c("s", " + s", CHAIN_OVER),
+        "bit_or": c("x", " | x", CHAIN_OVER), "and": c("b", " and b", CHAIN_OVER),
+        "or_value": c("v", " or v", CHAIN_OVER), "not": "not " * CHAIN_OVER + "b",
+        "neg": "- " * CHAIN_OVER + "x", "ternary": "x if b else " * CHAIN_OVER + "x",
+        "subscript": c("s", "[0]", CHAIN_OVER), "method": c("s", ".upper()", METHOD_NEAR + 10),
+        "sub_value": c("v", " - v", CHAIN_OVER),
+    }
+    return {f"nest_over_{name}": f"{pre}print({expr})\n" for name, expr in cases.items()}
+
+
+INLINE_REJECT.update(chain_reject_programs())
+
+
+def write_inline_chains(directory: Path) -> tuple[list[Path], list[Path]]:
+    """Write the chain programs; returns (programs compared with python3, programs with an expected output)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    written: list[list[Path]] = []
+    for programs in (chain_run_programs(), chain_runtime_programs()):
+        paths = []
+        for name, src in programs.items():
+            p = directory / f"{name}.py"
+            p.write_text(src, encoding="utf-8")
+            paths.append(p)
+        written.append(paths)
+    return written[0], written[1]
+
+
+class Result(NamedTuple):
+    group: str
+    name: str
+    status: str  # pass | fail | skip
+    detail: str = ""
+
+
+class Proc(NamedTuple):
+    rc: int | None  # None: a limit was reached (see `limit`); negative: killed by a signal; -1000: could not start
+    out: bytes
+    err: bytes
+    limit: str = ""  # "" or one of limits.LABELS
+
+
+class Ctx:
+    def __init__(self, args: argparse.Namespace, work: Path) -> None:
+        self.canopy = Path(args.canopy).resolve()
+        self.cc: str = args.cc
+        self.python: str = args.python
+        self.runtime = (ROOT / args.runtime).resolve()
+        self.timeout: float = args.timeout
+        self.work = work
+        self.rt_obj = work / "rt.o"
+
+
+def sh(argv: list[str], timeout: float, cwd: Path | None = None, max_rss: int | None = None) -> Proc:
+    """Run a child under the time, memory and output limits (tests/limits.py)."""
+    r = limits.run_limited(argv, timeout, cwd=cwd, max_rss=max_rss or LIMITS["rss"], max_out=LIMITS["out"])
+    return Proc(r.rc, r.out, r.err, r.limit)
+
+
+def text(b: bytes) -> str:
+    return b.decode("utf-8", "backslashreplace")
+
+
+def tail(b: bytes, n: int = 8) -> str:
+    lines = text(b).rstrip().split("\n")
+    return "\n".join(lines[-n:])
+
+
+def describe_rc(p: Proc) -> str:
+    if p.limit:
+        return f"[{p.limit}] reached, the child process group was killed"
+    if p.rc is None:
+        return "no exit code"
+    if p.rc < 0:
+        return f"killed by signal {-p.rc}" if p.rc > -1000 else "could not start"
+    return f"exit {p.rc}"
+
+
+def read_args(path: Path) -> list[str]:
+    """The `# args: ...` lines of the leading comment block of a test program (shlex syntax), else []."""
+    found: list[str] = []
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("#"):
+                break
+            m = ARGS_LINE.match(line.rstrip("\r\n"))
+            if m:
+                found += shlex.split(m.group("args"))
+    return found
+
+
+def read_run_limits(path: Path) -> tuple[int | None, float | None]:
+    """(max memory MB, max seconds) of the binary from the `# max-mem-mb: N` / `# max-seconds: S` lines of the leading
+    comment block of a test program; None for a cap the file does not set (the harness default applies)."""
+    mem: int | None = None
+    seconds: float | None = None
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("#"):
+                break
+            m = LIMIT_LINE.match(line.rstrip("\r\n"))
+            if m and m.group("key") == "max-mem-mb":
+                mem = int(float(m.group("val")))
+            elif m:
+                seconds = float(m.group("val"))
+    return mem, seconds
+
+
+def run_cpython(ctx: Ctx, path: Path, wd: Path, args: list[str] | None = None) -> Proc:
+    # PYTHONHASHSEED=0: canopy's str hash is CPython's siphash13 with a zero key, so a set of strings iterates in
+    # the same order only when python3 runs with the hash seed 0 (ints, floats, bools, None and tuples of them
+    # hash the same under any seed). `-I` would ignore the variable, so it is never used for this oracle run.
+    env_py = ["env", "PYTHONHASHSEED=0", ctx.python, "-X", "utf8", "-B", str(path), *(args or [])]
+    return sh(env_py, ctx.timeout, cwd=wd)
+
+
+def diff_outputs(exp: bytes, got: bytes, limit: int = 40) -> str:
+    a = text(exp).splitlines(keepends=True)
+    b = text(got).splitlines(keepends=True)
+    d = [ln.rstrip("\n") for ln in difflib.unified_diff(a, b, "python3 stdout", "binary stdout", n=2)]
+    if not d and exp != got:
+        d = ["(the outputs differ only in bytes that do not show up in lines, e.g. a missing final newline)"]
+    if len(d) > limit:
+        d = d[:limit] + [f"... {len(d) - limit} more diff lines"]
+    return "\n".join(d)
+
+TRACEBACK_HEAD = b"Traceback (most recent call last)"
+
+# The one legitimate difference: `RecursionError: Stack overflow (used N kB) while ...` of a walk over containers nested
+# beyond the C stack. N is the C stack in use at that moment, which depends on the machine and on the build, so only the
+# number is replaced; the class and the text around it must still be equal.
+STACK_USED = re.compile(r"^(RecursionError: Stack overflow )\(used \d+ kB\)")
+
+
+def final_error_line(err: bytes, need_traceback: bool) -> str:
+    """The `Type: message` line that ends the report of an uncaught exception on stderr. With need_traceback the
+    stderr must hold a CPython traceback ('' otherwise); without it the last non-empty line is returned as it is."""
+    if need_traceback and TRACEBACK_HEAD not in err:
+        return ""
+    lines = [ln for ln in text(err).splitlines() if ln.strip()]
+    return STACK_USED.sub(r"\1(used N kB)", lines[-1]) if lines else ""
+
+def stderr_problem(exp_rc: int | None, exp_err: bytes, got_err: bytes) -> str:
+    """'' unless python3 died with an uncaught exception and the binary's last stderr line is not python3's."""
+    want = final_error_line(exp_err, True) if exp_rc else ""
+    if not want:
+        return ""
+    have = final_error_line(got_err, False)
+    if have == want:
+        return ""
+    return f"uncaught exception text differs:\n  python3: {want}\n  binary:  {have}"
+
+
+def compare_runs(exp: Proc, got: Proc) -> str:
+    """'' when the binary behaved like CPython, else a report with a diff."""
+    problems = [f"{who}: {describe_rc(pr)}" for who, pr in (("python3", exp), ("the binary", got)) if pr.limit]
+    if problems:
+        return "\n".join(problems)
+    if got.rc != exp.rc:
+        problems.append(f"exit code: python3 gave {describe_rc(exp)}, the binary gave {describe_rc(got)}")
+    if got.out != exp.out:
+        problems.append("stdout differs:\n" + diff_outputs(exp.out, got.out))
+    stderr_report = stderr_problem(exp.rc, exp.err, got.err)
+    if stderr_report:
+        problems.append(stderr_report)
+    if problems:
+        if got.err.strip():
+            problems.append("binary stderr (last lines):\n" + tail(got.err))
+        return "\n".join(problems)
+    return ""
+
+
+def build_rt(ctx: Ctx) -> str:
+    """Compile the runtime once; returns an error message or ''."""
+    src = ctx.runtime / "rt.c"
+    if not src.is_file():
+        return f"{src} does not exist"
+    p = sh([ctx.cc, *CFLAGS, f"-I{ctx.runtime}", "-c", str(src), "-o", str(ctx.rt_obj)], 120)
+    if p.rc != 0:
+        return f"runtime/rt.c failed to compile with {' '.join(CFLAGS)} ({describe_rc(p)}):\n{text(p.err)}"
+    return ""
+
+
+def compile_with_canopy(ctx: Ctx, path: Path, wd: Path, flags: list[str] | None = None) -> tuple[Path | None, str, list[tuple[int, str]]]:
+    """canopy --emit-c (with optional warning flags), then the harness's own cc call.
+    Returns (exe, error, warnings); warnings is [(line, message)] from this source file."""
+    csrc = wd / "out.c"
+    exe = wd / "out.bin"
+    p = sh([str(ctx.canopy), str(path), "--emit-c", str(csrc), *(flags or [])], ctx.timeout)
+    if p.rc != 0:
+        return None, (f"canopy --emit-c failed ({describe_rc(p)}); it must accept this program:\n"
+                      f"{text(p.err + p.out).strip()}"), []
+    if not csrc.is_file():
+        return None, "canopy exited 0 but wrote no C file", []
+    banned = banned_in_c(csrc.read_text(encoding="utf-8", errors="replace"))
+    if banned:
+        return None, "the generated C contains a compiler extension:\n" + "\n".join(f"  line {n}: {s}" for n, s in banned[:10]), []
+    warnings = parse_warnings(p, path)
+    cc = sh([ctx.cc, *CFLAGS, f"-I{ctx.runtime}", str(csrc), str(ctx.rt_obj), "-lm", "-o", str(exe)], 120)
+    if cc.rc != 0:
+        return None, (f"generated C failed to compile with {' '.join(CFLAGS)} ({describe_rc(cc)}):\n"
+                      f"{tail(cc.err, 25)}"), []
+    if os.environ.get("CANOPY_TEST_SPLIT"):
+        split_exe, split_err = split_build(ctx, path, wd, flags)
+        if split_exe is None:
+            return None, split_err, []
+        return split_exe, "", warnings
+    return exe, "", warnings
+
+def split_build(ctx: Ctx, path: Path, wd: Path, flags: list[str] | None) -> tuple[Path | None, str]:
+    """CANOPY_TEST_SPLIT=1: build the program with the real driver (`canopy file.py -o exe`), which compiles one C file
+    per Python module in parallel and uses the object cache, with the warning flags of CFLAGS forced through a
+    wrapper C compiler and CANOPY_SPLIT_STRICT set so that a fallback to one file is an error. The binary that
+    results is the one the test then runs. The cache folder is private to the harness run."""
+    wrapper = ctx.work / "split_cc.sh"
+    if not wrapper.exists():
+        tmp = ctx.work / f"split_cc.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+        tmp.write_text("#!/bin/sh\nexec " + " ".join([ctx.cc, "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]) + ' "$@"\n')
+        tmp.chmod(0o755)
+        os.replace(tmp, wrapper)
+    exe = wd / "out.split.bin"
+    env = dict(os.environ, CANOPY_SPLIT_STRICT="1", CANOPY_CACHE_DIR=str(ctx.work / "split_cache"))
+    env.pop("CANOPY_RUNTIME", None)
+    p = subprocess.run([str(ctx.canopy), str(path), "-o", str(exe), "--cc", str(wrapper), *(flags or [])],
+                       capture_output=True, env=env, timeout=max(300.0, ctx.timeout * 2))
+    if p.returncode != 0 or not exe.is_file():
+        return None, f"split build (canopy -o) failed (rc {p.returncode}):\n{text(p.stderr + p.stdout)[-3000:]}"
+    return exe, ""
+
+
+def workdir(ctx: Ctx, group: str, name: str) -> Path:
+    wd = ctx.work / group / re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+    wd.mkdir(parents=True, exist_ok=True)
+    return wd
+
+
+# ---------------------------------------------------------------- run / smoke
+
+def test_run(ctx: Ctx, path: Path, group: str = "run") -> Result:
+    name = f"{group}/{path.name}"
+    wd = workdir(ctx, group, path.name)
+    args = read_args(path)
+    hdrs = read_run_headers(path)
+    exp = run_cpython(ctx, path, wd, args)
+    if exp.rc is None or exp.rc < 0:
+        return Result(group, name, "fail", f"the test program itself is broken: python3 {describe_rc(exp)}")
+    exe, err, warnings = compile_with_canopy(ctx, path, wd, hdrs.flags)
+    if exe is None:
+        return Result(group, name, "fail", err)
+    warn_problems: list[str] = []
+    if group == "run":
+        if hdrs.warnings:
+            warn_problems.append("tests/run programs must not expect warnings (the invariant is that every "
+                                 "program in tests/run is mypy --strict clean and warns in no default mode)")
+        if warnings:
+            warn_problems.append("unexpected warning(s) in a tests/run program:\n  " +
+                                 "\n  ".join(f"{ln}:{col}: {msg}" for ln, col, msg in warnings))
+    elif hdrs.warnings:
+        warn_problems += compare_warnings(hdrs.warnings, warnings)
+    # tests/dynamic and tests/codon_gap may warn: without `# warning:` headers their warnings are ignored.
+    if warn_problems:
+        return Result(group, name, "fail", "\n".join(warn_problems))
+    max_mb, max_seconds = read_run_limits(path)
+    got = sh([str(exe), *args], max_seconds or ctx.timeout, cwd=wd, max_rss=(max_mb << 20) if max_mb else None)
+    report = compare_runs(exp, got)
+    return Result(group, name, "fail" if report else "pass", report)
+
+
+def banned_in_c(src: str) -> list[tuple[int, str]]:
+    """(line number, spelling) of every banned spelling in the C text `src`, comments included."""
+    found: list[tuple[int, str]] = []
+    for n, line in enumerate(src.split("\n"), 1):
+        m = BANNED_C.search(C_LITERAL.sub('""', line))
+        if m:
+            found.append((n, m.group(0)))
+    return found
+
+
+def test_portable_file(path: Path) -> Result:
+    found = banned_in_c(path.read_text(encoding="utf-8"))
+    name = f"portable/{path.name}"
+    if found:
+        return Result("portable", name, "fail", "compiler extension(s) in the runtime:\n" + "\n".join(f"  line {n}: {s}" for n, s in found[:20]))
+    return Result("portable", name, "pass")
+
+
+PORTABLE_BAD = [
+    "if (__builtin_add_overflow(a, b, &r)) f();", "unsigned __int128 x = 1;", "static __attribute__((unused)) int f(void);",
+    "__typeof__(x) y;", "typeof(x) y;", "__asm__(\"nop\");", "asm volatile(\"nop\");", "__extension__ typedef int t;", "#if __has_warning(\"-Wx\")",
+    "#ifdef __GNUC__", "#if defined(__clang__)", "int v = ({ 1; });", "case 1 ... 3: break;", "x = a ?: b;", "int b = 0b101;", "__auto_type z = 1;",
+    "uintptr_t t = (uintptr_t)__builtin_frame_address(0);", "static __inline__ int f(void);",
+]
+PORTABLE_GOOD = [
+    'const char *s = "__builtins__ __int128 __attribute__ ({ ?:";', "rt_int py___builtin_x = a ? b : c;", "/* CPython's __doc__ */", "int x = 0xB1;",
+    "double d = 1e3; char c = '\\'';", "typeof_x = 1; asm_y = 2;", "switch (x) { case 1: break; }", "int a = (1) ? 2 : 3;",
+]
+
+
+def test_portable_selftest() -> Result:
+    """The scan must catch every banned spelling and pass ordinary C: a check that finds nothing proves nothing."""
+    problems = [f"not caught: {s}" for s in PORTABLE_BAD if not banned_in_c(s)]
+    problems += [f"false alarm: {s}" for s in PORTABLE_GOOD if banned_in_c(s)]
+    return Result("portable", "portable/checker-self-test", "fail" if problems else "pass", "\n".join(problems))
+
+
+def test_edge_check(ctx: Ctx) -> Result:
+    p = sh([ctx.python, "-I", str(HERE / "edge_check.py"), "--cc", ctx.cc], 300)
+    out = text(p.out + p.err).strip()
+    name = "portable/edge-differential (tests/edge_check.py)"
+    if p.rc != 0:
+        return Result("portable", name, "fail", f"{describe_rc(p)}:\n{tail((p.out + p.err), 30)}")
+    return Result("portable", name, "pass", out.split("\n")[0])
+
+
+class RunHeaders(NamedTuple):
+    warnings: list[tuple[int, str]]
+    warning_cols: list[tuple[int, int]]
+    flags: list[str]
+    expect_error: str
+
+
+def test_multi(ctx: Ctx, path: Path) -> Result:
+    """A directory test: main.py plus sibling modules, compared with python3 main.py run in that directory.
+    `# expect-error:` makes the main file a compile-rejection test (no C file written)."""
+    dirname = path.parent.name
+    name = f"multi/{dirname}/main.py"
+    wd = workdir(ctx, "multi", dirname)
+    hdrs = read_run_headers(path)
+    if hdrs.expect_error:
+        csrc = wd / "out.c"
+        p = sh([str(ctx.canopy), str(path), "--emit-c", str(csrc)], ctx.timeout)
+        out = text(p.err + p.out).strip()
+        if p.rc != 1:
+            return Result("multi", name, "fail", f"expected exit 1, got {describe_rc(p)}:\n{out}")
+        if csrc.exists():
+            return Result("multi", name, "fail", "the compiler wrote the C file although the program must be rejected")
+        errors = list(ERROR_LINE.finditer(text(p.err)))
+        if not any(hdrs.expect_error in mm.group("msg") for mm in errors):
+            return Result("multi", name, "fail", f"no error line contains {hdrs.expect_error!r}:\n{out}")
+        return Result("multi", name, "pass")
+    args = read_args(path)
+    exp = run_cpython(ctx, path, path.parent, args)
+    if exp.rc is None or exp.rc < 0:
+        return Result("multi", name, "fail", f"the test program itself is broken: python3 {describe_rc(exp)}")
+    exe, err, warnings = compile_with_canopy(ctx, path, wd, hdrs.flags)
+    if exe is None:
+        return Result("multi", name, "fail", err)
+    if warnings:
+        return Result("multi", name, "fail", "unexpected warning(s) in a multi-file program:\n  " +
+                      "\n  ".join(f"{ln}:{col}: {msg}" for ln, col, msg in warnings))
+    max_mb, max_seconds = read_run_limits(path)
+    got = sh([str(exe), *args], max_seconds or ctx.timeout, cwd=wd, max_rss=(max_mb << 20) if max_mb else None)
+    report = compare_runs(exp, got)
+    return Result("multi", name, "fail" if report else "pass", report)
+
+
+def read_run_headers(path: Path) -> RunHeaders:
+    """Leading comment block headers for warning tests:
+        # warning: <line>: <substring>   (repeatable; exact set must match, in any order)
+        # warning-col: <line>: <col>     (repeatable; a warning must be reported at that column)
+        # flag: <arg>                    (repeatable; extra canopy flags, shlex syntax)
+        # expect-error: <substring>      (the build must exit 1 with no C file)
+    """
+    warnings: list[tuple[int, str]] = []
+    warning_cols: list[tuple[int, int]] = []
+    flags: list[str] = []
+    expect_error = ""
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("#"):
+                break
+            s = line.rstrip("\r\n")
+            m = WARN_HEADER.match(s)
+            if m:
+                warnings.append((int(m.group("line")), m.group("text")))
+                continue
+            m = WARN_COL_HEADER.match(s)
+            if m:
+                warning_cols.append((int(m.group("line")), int(m.group("col"))))
+                continue
+            m = FLAG_HEADER.match(s)
+            if m:
+                flags += shlex.split(m.group("args"))
+                continue
+            m = EXPECT_ERROR.match(s)
+            if m:
+                expect_error = m.group("sub")
+    return RunHeaders(warnings, warning_cols, flags, expect_error)
+
+
+def parse_warnings(p: Proc, path: Path) -> list[tuple[int, int, str]]:
+    """`file:line:col: warning: message` lines in the compiler's stderr for this source file."""
+    found: list[tuple[int, int, str]] = []
+    for m in WARN_LINE.finditer(text(p.err)):
+        if Path(m.group("file")).name == path.name:
+            found.append((int(m.group("line")), int(m.group("col")), m.group("msg")))
+    return found
+
+
+def compare_warnings(expected: list[tuple[int, str]], actual: list[tuple[int, int, str]]) -> list[str]:
+    """Exact set comparison: every expected (line, substring) must match one warning on that line, and
+    no warning may be unexpected."""
+    used = [False] * len(actual)
+    missing: list[str] = []
+    for ln, sub in expected:
+        hit = -1
+        for i, (al, _ac, am) in enumerate(actual):
+            if not used[i] and al == ln and sub in am:
+                hit = i
+                break
+        if hit < 0:
+            missing.append(f"{ln}: {sub}")
+        else:
+            used[hit] = True
+    unexpected = [f"{al}:{ac}: {am}" for i, (al, ac, am) in enumerate(actual) if not used[i]]
+    problems: list[str] = []
+    if missing:
+        problems.append("missing expected warning(s):\n  " + "\n  ".join(missing))
+    if unexpected:
+        problems.append("unexpected warning(s):\n  " + "\n  ".join(unexpected))
+    return problems
+
+
+def test_warnings(ctx: Ctx, path: Path) -> Result:
+    """tests/warnings programs: check the exact warning set, then compile and compare with python3.
+    `# expect-error:` programs must fail to emit C (exit 1, no output file)."""
+    name = f"warnings/{path.name}"
+    wd = workdir(ctx, "warnings", path.name)
+    hdrs = read_run_headers(path)
+    csrc = wd / "out.c"
+    exe = wd / "out.bin"
+    p = sh([str(ctx.canopy), str(path), "--emit-c", str(csrc), *hdrs.flags], ctx.timeout)
+    out = text(p.err + p.out).strip()
+    if hdrs.expect_error:
+        report = ""
+        if p.rc != 1:
+            report = f"expected exit 1, got {describe_rc(p)}:\n{out}"
+        elif csrc.exists():
+            report = "the compiler wrote the C file although warnings were errors"
+        else:
+            nlines = len(path.read_text(encoding="utf-8").split("\n"))
+            errors = list(ERROR_LINE.finditer(text(p.err)))
+            ok = any(hdrs.expect_error in mm.group("msg") and Path(mm.group("file")).name == path.name
+                     and 1 <= int(mm.group("line")) <= nlines for mm in errors)
+            if not ok:
+                report = f"no error line for {path.name} contains {hdrs.expect_error!r}:\n{out}"
+        return Result("warnings", name, "fail" if report else "pass", report)
+    if p.rc != 0:
+        return Result("warnings", name, "fail",
+                      f"canopy --emit-c failed ({describe_rc(p)}); it must accept this program:\n{out}")
+    if not csrc.is_file():
+        return Result("warnings", name, "fail", "canopy exited 0 but wrote no C file")
+    actual = parse_warnings(p, path)
+    problems = compare_warnings(hdrs.warnings, actual)
+    for ln, col in hdrs.warning_cols:
+        if not any(al == ln and ac == col for al, ac, _am in actual):
+            got = ", ".join(f"{al}:{ac}" for al, ac, _am in actual if al == ln)
+            problems.append(f"expected a warning at {ln}:{col}; warnings on line {ln}: {got or 'none'}")
+    if problems:
+        return Result("warnings", name, "fail", "\n".join(problems))
+    cc = sh([ctx.cc, *CFLAGS, f"-I{ctx.runtime}", str(csrc), str(ctx.rt_obj), "-lm", "-o", str(exe)], 120)
+    if cc.rc != 0:
+        return Result("warnings", name, "fail",
+                      f"generated C failed to compile with {' '.join(CFLAGS)} ({describe_rc(cc)}):\n{tail(cc.err, 25)}")
+    args = read_args(path)
+    exp = run_cpython(ctx, path, wd, args)
+    if exp.rc is None or exp.rc < 0:
+        return Result("warnings", name, "fail", f"the test program itself is broken: python3 {describe_rc(exp)}")
+    got = sh([str(exe), *args], ctx.timeout, cwd=wd)
+    report = compare_runs(exp, got)
+    return Result("warnings", name, "fail" if report else "pass", report)
+
+
+def test_warning_error_driver(ctx: Ctx, path: Path) -> Result:
+    """The real driver with -Werror must exit non-zero and leave no binary behind."""
+    name = f"warnings/error-driver {path.name} (-Werror writes no binary)"
+    wd = workdir(ctx, "warnings", "error-driver-" + path.name)
+    exe = wd / "out.bin"
+    p = sh([str(ctx.canopy), str(path), "-o", str(exe), "-Werror", "--cc", ctx.cc], 180, cwd=wd)
+    out = text(p.err + p.out).strip()
+    report = ""
+    if p.rc == 0:
+        report = "expected a non-zero exit code with -Werror"
+    elif exe.exists():
+        report = "the binary was written although -Werror was given"
+    elif ": error: " not in text(p.err) or "Person.age is int" not in text(p.err):
+        report = f"expected an error diagnostic naming Person.age:\n{out}"
+    return Result("warnings", name, "fail" if report else "pass", report)
+
+
+def test_copied_binary(ctx: Ctx, path: Path) -> Result:
+    """The canopy executable alone, copied into an empty directory (no runtime/ near it) with no
+    CANOPY_RUNTIME set, must build a program that behaves like CPython: the runtime is embedded."""
+    name = f"smoke/copied-binary {path.name} (canopy copied alone, no CANOPY_RUNTIME)"
+    wd = workdir(ctx, "smoke", "copied-binary-" + path.name)
+    exp = run_cpython(ctx, path, wd)
+    exe = wd / "driver.bin"
+    lonely = wd / "bin"
+    lonely.mkdir(exist_ok=True)
+    copy = lonely / "canopy"
+    shutil.copy2(ctx.canopy, copy)
+    p = sh(["env", "-u", "CANOPY_RUNTIME", str(copy), str(path), "-o", str(exe), "--cc", ctx.cc], 180, cwd=wd)
+    if p.rc != 0 or not exe.is_file():
+        return Result("smoke", name, "fail", f"build failed ({describe_rc(p)}):\n{text(p.err + p.out).strip()}")
+    got = sh([str(exe)], ctx.timeout, cwd=wd)
+    report = compare_runs(exp, got)
+    return Result("smoke", name, "fail" if report else "pass", report)
+
+def test_default_output(ctx: Ctx, path: Path) -> Result:
+    """`canopy prog.py` with no -o builds ./prog in the working directory; an input without an extension is
+    refused (the default name would be the source itself) and left untouched."""
+    name = f"smoke/default-output {path.name} (canopy prog.py, no -o)"
+    wd = workdir(ctx, "smoke", "default-output-" + path.name)
+    work = wd / "cwd"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir()
+    src = work / "prog.py"
+    shutil.copy2(path, src)
+    exp = run_cpython(ctx, src, wd)
+    p = sh([str(ctx.canopy), "prog.py", "--cc", ctx.cc], 180, cwd=work)
+    exe = work / "prog"
+    if p.rc != 0 or not exe.is_file():
+        return Result("smoke", name, "fail", f"canopy prog.py built no ./prog ({describe_rc(p)}):\n{text(p.err + p.out).strip()}")
+    got = sh([str(exe)], ctx.timeout, cwd=work)
+    report = compare_runs(exp, got)
+    if report:
+        return Result("smoke", name, "fail", report)
+    bare = work / "noext"
+    shutil.copy2(path, bare)
+    before = bare.read_bytes()
+    p = sh([str(ctx.canopy), "noext", "--cc", ctx.cc], 60, cwd=work)
+    if p.rc == 0 or "-o" not in text(p.err):
+        return Result("smoke", name, "fail", f"canopy noext must refuse and ask for -o, got {describe_rc(p)}:\n{text(p.err + p.out).strip()}")
+    if bare.read_bytes() != before:
+        return Result("smoke", name, "fail", "canopy noext modified the source file")
+    return Result("smoke", name, "pass", "")
+
+
+def test_smoke(ctx: Ctx, path: Path) -> Result:
+    name = f"smoke/{path.name} (canopy file.py -o out)"
+    wd = workdir(ctx, "smoke", path.name)
+    exp = run_cpython(ctx, path, wd)
+    exe = wd / "driver.bin"
+    p = sh([str(ctx.canopy), str(path), "-o", str(exe), "--cc", ctx.cc], 180)
+    if p.rc != 0 or not exe.is_file():
+        return Result("smoke", name, "fail", f"driver build failed ({describe_rc(p)}):\n{text(p.err + p.out).strip()}")
+    got = sh([str(exe)], ctx.timeout, cwd=wd)
+    report = compare_runs(exp, got)
+    return Result("smoke", name, "fail" if report else "pass", report)
+
+
+def test_strip_and_no_strip(ctx: Ctx, path: Path) -> Result:
+    """Default builds strip symbols; --no-strip keeps them; both match CPython."""
+    name = f"smoke/strip-and-no-strip {path.name}"
+    wd = workdir(ctx, "smoke", "strip-" + path.name)
+    exp = run_cpython(ctx, path, wd)
+    stripped = wd / "stripped.bin"
+    unstripped = wd / "nostrip.bin"
+    p1 = sh([str(ctx.canopy), str(path), "-o", str(stripped), "--cc", ctx.cc], 180)
+    if p1.rc != 0 or not stripped.is_file():
+        return Result("smoke", name, "fail", f"default stripped build failed ({describe_rc(p1)}):\n{text(p1.err + p1.out).strip()}")
+    p2 = sh([str(ctx.canopy), str(path), "-o", str(unstripped), "--no-strip", "--cc", ctx.cc], 180)
+    if p2.rc != 0 or not unstripped.is_file():
+        return Result("smoke", name, "fail", f"--no-strip build failed ({describe_rc(p2)}):\n{text(p2.err + p2.out).strip()}")
+    for label, exe in (("stripped", stripped), ("--no-strip", unstripped)):
+        got = sh([str(exe)], ctx.timeout, cwd=wd)
+        report = compare_runs(exp, got)
+        if report:
+            return Result("smoke", name, "fail", f"{label} run differed:\n{report}")
+    if stripped.stat().st_size >= unstripped.stat().st_size:
+        return Result("smoke", name, "fail", f"expected stripped ({stripped.stat().st_size} B) < --no-strip ({unstripped.stat().st_size} B)")
+    if shutil.which("nm"):
+        nm1 = sh(["nm", str(stripped)], 30)
+        nm2 = sh(["nm", str(unstripped)], 30)
+        c1 = len([l for l in text(nm1.out).splitlines() if l.strip()])
+        c2 = len([l for l in text(nm2.out).splitlines() if l.strip()])
+        if c1 >= c2:
+            return Result("smoke", name, "fail", f"expected fewer symbols in stripped ({c1}) than --no-strip ({c2})")
+    return Result("smoke", name, "pass", "")
+
+
+def test_split_runtime_cache(ctx: Ctx, path: Path) -> Result:
+    """Per-subsystem runtime cache populates one rt-*.o per TU, hits on warm rebuild, and recompiles only 1 TU on 1-subsystem edit."""
+    name = f"smoke/split-runtime-cache {path.name}"
+    wd = workdir(ctx, "smoke", "rtcache-" + path.name)
+    exp = run_cpython(ctx, path, wd)
+    cache = wd / "cache"
+    cache.mkdir(exist_ok=True)
+    rt_copy = wd / "rt"
+    shutil.copytree(ctx.runtime, rt_copy)
+    expected_units = len(list(rt_copy.glob("rt_*.c")))
+    exe = wd / "out.bin"
+    cmd = ["env", f"CANOPY_CACHE_DIR={cache}", f"CANOPY_RUNTIME={rt_copy}", str(ctx.canopy), str(path), "-o", str(exe), "--cc", ctx.cc]
+    # Cold build: compiles all split runtime TUs into cache.
+    p1 = sh(cmd, 180)
+    if p1.rc != 0 or not exe.is_file():
+        return Result("smoke", name, "fail", f"cold build failed ({describe_rc(p1)}):\n{text(p1.err + p1.out).strip()}")
+    rt_cold = {f.name for f in cache.glob("rt-*.o")}
+    if len(rt_cold) != expected_units:
+        return Result("smoke", name, "fail", f"expected {expected_units} rt-*.o cache entries after cold build, got {len(rt_cold)}")
+    report = compare_runs(exp, sh([str(exe)], ctx.timeout, cwd=wd))
+    if report:
+        return Result("smoke", name, "fail", f"cold run differed:\n{report}")
+    # Warm build: must reuse every cached runtime object with zero new rt-*.o files.
+    p2 = sh(cmd, 180)
+    if p2.rc != 0:
+        return Result("smoke", name, "fail", f"warm build failed ({describe_rc(p2)}):\n{text(p2.err + p2.out).strip()}")
+    rt_warm = {f.name for f in cache.glob("rt-*.o")}
+    if rt_warm != rt_cold:
+        return Result("smoke", name, "fail", f"warm build changed rt cache entries: {len(rt_warm - rt_cold)} added")
+    # Edit one runtime subsystem and rebuild: only that one TU should produce a new rt-*.o entry.
+    target_inc = rt_copy / "rt_core_random.inc"
+    target_inc.write_text(target_inc.read_text(encoding="utf-8") + "\n/* incremental cache test */\n", encoding="utf-8")
+    p3 = sh(cmd, 180)
+    if p3.rc != 0:
+        return Result("smoke", name, "fail", f"incremental rebuild failed ({describe_rc(p3)}):\n{text(p3.err + p3.out).strip()}")
+    rt_inc = {f.name for f in cache.glob("rt-*.o")}
+    added = rt_inc - rt_cold
+    if len(added) != 1:
+        return Result("smoke", name, "fail", f"expected exactly 1 new rt-*.o after editing rt_core_random.inc, got {len(added)}")
+    report = compare_runs(exp, sh([str(exe)], ctx.timeout, cwd=wd))
+    return Result("smoke", name, "fail" if report else "pass", report)
+
+
+# -------------------------------------------------------------------- reject
+
+def read_header(path: Path) -> str:
+    with path.open(encoding="utf-8") as f:
+        return f.readline().rstrip("\r\n")
+
+
+def test_reject(ctx: Ctx, path: Path) -> Result:
+    name = f"reject/{path.name}"
+    m = EXPECT_ERROR.match(read_header(path))
+    if not m or not m.group("sub"):
+        return Result("reject", name, "fail", "first line must be `# expect-error: <substring>`")
+    sub = m.group("sub")
+    wd = workdir(ctx, "reject", path.name)
+    nlines = len(path.read_text(encoding="utf-8").split("\n"))
+    p = sh([str(ctx.canopy), str(path), "--emit-c", str(wd / "out.c")], ctx.timeout)
+    shown = text(p.err + p.out).strip()
+    if p.rc == 0:
+        return Result("reject", name, "fail", f"compiler accepted the program (expected a compile error containing {sub!r})")
+    if p.rc != 1:
+        return Result("reject", name, "fail", f"expected exit 1, got {describe_rc(p)}:\n{shown}")
+    errors = [mm for mm in ERROR_LINE.finditer(text(p.err + p.out))]
+    if not errors:
+        return Result("reject", name, "fail", f"exit 1 but no `file:line:col: error: message` line in the output:\n{shown}")
+    for mm in errors:
+        if sub in mm.group("msg") and Path(mm.group("file")).name == path.name \
+                and 1 <= int(mm.group("line")) <= nlines:
+            return Result("reject", name, "pass")
+    return Result("reject", name, "fail",
+                  f"no error line for {path.name} (line 1..{nlines}) has a message containing {sub!r}.\n"
+                  f"compiler output:\n{shown}")
+
+
+# ----------------------------------------------------------- runtime errors
+
+def parse_runtime_header(path: Path) -> tuple[int, list[str], list[str]]:
+    exit_code, stdout, stderr = 0, [], []
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        if not line.startswith("# expect-"):
+            break
+        key, _, val = line[2:].partition(":")
+        val = val[1:] if val.startswith(" ") else val
+        if key == "expect-exit":
+            exit_code = int(val)
+        elif key == "expect-stdout":
+            stdout.append(val)
+        elif key == "expect-stderr":
+            stderr.append(val)
+        else:
+            raise ValueError(f"unknown header {key!r}")
+    return exit_code, stdout, stderr
+
+
+def test_runtime(ctx: Ctx, path: Path) -> Result:
+    name = f"runtime/{path.name}"
+    try:
+        exit_code, out_lines, err_subs = parse_runtime_header(path)
+    except ValueError as exc:
+        return Result("runtime", name, "fail", f"bad header: {exc}")
+    wd = workdir(ctx, "runtime", path.name)
+    exe, err, _ = compile_with_canopy(ctx, path, wd)
+    if exe is None:
+        return Result("runtime", name, "fail", err)
+    got = sh([str(exe)], ctx.timeout, cwd=wd)
+    expected = Proc(exit_code, ("\n".join(out_lines) + "\n").encode() if out_lines else b"", b"")
+    report = compare_runs(expected, got)
+    stderr_text = text(got.err)
+    for sub in err_subs:
+        if sub not in stderr_text:
+            report += ("\n" if report else "") + f"stderr does not contain {sub!r}; it was:\n{tail(got.err)}"
+    return Result("runtime", name, "fail" if report else "pass", report)
+
+
+# --------------------------------------------------------------------- mypy
+
+def find_mypy(spec: str | None) -> list[str] | None:
+    candidates: list[list[str]] = []
+    if spec:
+        candidates.append(shlex.split(spec))
+    else:
+        if shutil.which("mypy"):
+            candidates.append(["mypy"])
+        candidates.append([sys.executable, "-m", "mypy"])
+    for cand in candidates:
+        p = sh([*cand, "--version"], 60)
+        if p.rc == 0 and b"mypy" in p.out:
+            return cand
+    return None
+
+
+def run_mypy(cmd: list[str], files: list[Path], cache: Path) -> list[Result]:
+    p = sh([*cmd, "--strict", "--no-color-output", "--no-error-summary", "--cache-dir", str(cache),
+            *map(str, files)], 900, max_rss=6 << 30)
+    output = text(p.out + p.err)
+    if p.rc not in (0, 1):
+        return [Result("mypy", f"mypy/{f.parent.name}/{f.name}", "fail", f"mypy crashed ({describe_rc(p)}):\n{output}")
+                for f in files]
+    per_file: dict[str, list[str]] = {}
+    for line in output.splitlines():
+        m = re.match(r"^(.*?):\d+(?::\d+)?: (error|note): ", line)
+        if m:
+            per_file.setdefault(str(Path(m.group(1)).resolve()), []).append(line)
+    results = []
+    for f in files:
+        lines = per_file.get(str(f.resolve()), [])
+        bad = any(": error: " in ln for ln in lines)
+        results.append(Result("mypy", f"mypy/{f.parent.name}/{f.name}", "fail" if bad else "pass", "\n".join(lines)))
+    return results
+
+
+# ---------------------------------------------------------------- self-check
+
+def self_check(args: argparse.Namespace) -> int:
+    """Validate the test files with CPython alone; no compiler involved."""
+    problems: list[str] = []
+    run_files = sorted((HERE / "run").glob("*.py"))
+    warn_files = sorted((HERE / "warnings").glob("*.py"))
+    reject_files = sorted((HERE / "reject").glob("*.py"))
+    rt_files = sorted((HERE / "runtime_errors").glob("*.py"))
+    print(f"tests/run: {len(run_files)} programs (minimum {MIN_RUN})")
+    print(f"tests/warnings: {len(warn_files)} programs")
+    print(f"tests/reject: {len(reject_files)} programs (minimum {MIN_REJECT})")
+    print(f"tests/runtime_errors: {len(rt_files)} programs")
+    if len(run_files) < MIN_RUN:
+        problems.append(f"only {len(run_files)} programs in tests/run")
+    if len(reject_files) < MIN_REJECT:
+        problems.append(f"only {len(reject_files)} programs in tests/reject")
+
+    ctx = Ctx(args, Path(tempfile.mkdtemp(prefix="canopy-selfcheck-")))
+    lock = threading.Lock()
+
+    def check_run(path: Path, fails_on_purpose: bool) -> None:
+        p = run_cpython(ctx, path, ctx.work, read_args(path))
+        msg = ""
+        last = tail(p.err, 1)
+        if p.rc is None:
+            msg = "python3 timed out"
+        elif fails_on_purpose and not (p.rc == 1 and re.match(r"^\w*Error\b", last)):
+            msg = f"err*-named program must exit 1 with a ...Error on stderr; got {describe_rc(p)}: {last}"
+        elif not fails_on_purpose and p.rc != 0:
+            msg = f"python3 exited {p.rc}: {last}"
+        first = path.read_text(encoding="utf-8").split("\n", 1)[0]
+        if not first.startswith("#") or first.startswith("# expect"):
+            msg = msg or "first line must be a descriptive comment (not `# expect...`)"
+        if not path.read_bytes().endswith(b"\n"):
+            msg = msg or "file does not end with a newline"
+        if msg:
+            with lock:
+                problems.append(f"{path.relative_to(ROOT)}: {msg}")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        futs = [ex.submit(check_run, f, f.name.startswith("err")) for f in run_files]
+        for f in rt_files:
+            futs.append(ex.submit(check_runtime_py, ctx, f, problems, lock))
+        for fut in futs:
+            fut.result()
+
+    inline = write_inline_reject(ctx.work / "inline_reject")
+    print(f"tests/reject inline (harness-written, not valid Python): {len(inline)} programs")
+    for f in reject_files + inline:
+        is_inline = f in inline
+        label = f.name if is_inline else str(f.relative_to(ROOT))
+        m = EXPECT_ERROR.match(read_header(f))
+        if not m or not m.group("sub"):
+            problems.append(f"{label}: first line is not `# expect-error: <substring>`")
+        try:
+            compile(f.read_text(encoding="utf-8"), str(f), "exec")
+            valid = True
+        except (SyntaxError, MemoryError, RecursionError):  # CPython 3.15 refuses the 8000-deep chains with MemoryError("Parser stack overflowed")
+            valid = False
+        if is_inline and valid and not f.name.startswith("nest_over_"):  # chain_reject_programs(): valid Python that is too long to check in
+            problems.append(f"{label}: inline reject case is valid Python; move it to tests/reject/")
+        if not is_inline and not valid:
+            problems.append(f"{label}: not valid Python; add it to INLINE_REJECT in run_tests.py")
+    for f in rt_files:
+        try:
+            parse_runtime_header(f)
+        except ValueError as exc:
+            problems.append(f"{f.relative_to(ROOT)}: {exc}")
+
+    lp = sh([sys.executable, str(HERE / "lexer_test.py"), "--self-check"], 300)
+    sys.stdout.write(text(lp.out + lp.err))
+    rc = lp.rc
+    if rc != 0:
+        problems.append("lexer self-check failed")
+
+    mypy = find_mypy(args.mypy)
+    if mypy is None:
+        print("mypy: NOT AVAILABLE (type check skipped)")
+        if args.require_mypy:
+            problems.append("mypy required but not available")
+    else:
+        print(f"mypy: using `{' '.join(mypy)}`")
+        res = run_mypy(mypy, run_files + rt_files, ctx.work / "mypy-cache")
+        bad = [r for r in res if r.status == "fail"]
+        print(f"mypy --strict: {len(res) - len(bad)} clean, {len(bad)} with errors")
+        problems.extend(f"{r.name}:\n{r.detail}" for r in bad)
+    shutil.rmtree(ctx.work, ignore_errors=True)
+    for pr in problems:
+        print(f"PROBLEM {pr}")
+    print(f"self-check: {'OK' if not problems else str(len(problems)) + ' problem(s)'}")
+    return 1 if problems else 0
+
+
+def check_runtime_py(ctx: Ctx, path: Path, problems: list[str], lock: threading.Lock) -> None:
+    """runtime_errors programs are valid Python too and only differ from CPython at the
+    overflow: the expected stdout must be exactly the first lines CPython prints."""
+    msg = ""
+    try:
+        exit_code, expected, _ = parse_runtime_header(path)
+        p = run_cpython(ctx, path, ctx.work)
+        if p.rc is None:
+            msg = "python3 timed out"
+        else:
+            actual = text(p.out).split("\n")[:-1]
+            if actual[:len(expected)] != expected:
+                msg = f"expected stdout is not the start of CPython's output: {expected!r} vs {actual[:len(expected) + 1]!r}"
+            elif exit_code == 1 and p.rc == 0 and len(actual) <= len(expected) and not expected:
+                msg = "CPython prints nothing, so this program may not reach the overflow"
+    except (ValueError, SyntaxError) as exc:
+        msg = str(exc)
+    if msg:
+        with lock:
+            problems.append(f"{path.relative_to(ROOT)}: {msg}")
+
+
+# ---------------------------------------------------------------------- main
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="canopy test harness (see the module docstring)")
+    ap.add_argument("--canopy", default=os.environ.get("CANOPY", str(ROOT / "canopy")))
+    ap.add_argument("--cc", default=os.environ.get("CC", "cc"))
+    ap.add_argument("--python", default=sys.executable, help="the CPython that serves as the oracle")
+    ap.add_argument("--runtime", default="runtime", help="runtime directory relative to the repository root")
+    ap.add_argument("--mypy", default=os.environ.get("MYPY"))
+    ap.add_argument("--require-mypy", action="store_true")
+    ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--max-mem-mb", type=int, default=2048,
+                    help="memory cap per child process group (macOS: physical footprint, counts compressed and swapped pages)")
+    ap.add_argument("--max-out-mb", type=int, default=16, help="captured output cap per child stream")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("-k", action="append", default=[], metavar="SUBSTR")
+    ap.add_argument("--only", action="append", choices=GROUPS, default=[])
+    ap.add_argument("--keep", metavar="DIR")
+    ap.add_argument("--self-check", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    LIMITS["rss"] = args.max_mem_mb << 20
+    LIMITS["out"] = args.max_out_mb << 20
+    if args.self_check:
+        return self_check(args)
+
+    canopy = Path(args.canopy)
+    if not canopy.is_file() or not os.access(canopy, os.X_OK):
+        print(f"error: compiler not found or not executable: {canopy}\n"
+              f"       build it first (odin build ...), or pass --canopy PATH / set CANOPY.")
+        return 2
+    if shutil.which(args.cc) is None:
+        print(f"error: C compiler {args.cc!r} not found (use --cc)")
+        return 2
+    wanted = set(args.only) or set(GROUPS)
+    work = Path(args.keep).resolve() if args.keep else Path(tempfile.mkdtemp(prefix="canopy-tests-"))
+    work.mkdir(parents=True, exist_ok=True)
+    ctx = Ctx(args, work)
+    err = build_rt(ctx)
+    if err:
+        print(f"error: cannot build the runtime: {err}")
+        return 2
+
+    def selected(name: str) -> bool:
+        return not args.k or any(k in name for k in args.k)
+
+    jobs: list[tuple[str, str, Callable[[], Result]]] = []
+    run_files = sorted((HERE / "run").glob("*.py"))
+    multi_files = sorted((HERE / "multi").glob("*/main.py"))
+    warn_files = sorted((HERE / "warnings").glob("*.py"))
+    reject_files = sorted((HERE / "reject").glob("*.py"))
+    rt_files = sorted((HERE / "runtime_errors").glob("*.py"))
+    reject_files += write_inline_reject(work / "inline_reject")
+    chain_run_files, chain_rt_files = write_inline_chains(work / "inline_chains")
+    if "run" in wanted:
+        jobs += [("run", f"run/{f.name}", (lambda f=f: test_run(ctx, f))) for f in run_files]
+    if "multi" in wanted:
+        jobs += [("multi", f"multi/{f.parent.name}/main.py", (lambda f=f: test_multi(ctx, f))) for f in multi_files]
+    if "warnings" in wanted:
+        jobs += [("warnings", f"warnings/{f.name}", (lambda f=f: test_warnings(ctx, f))) for f in warn_files]
+        if warn_files:
+            target = next((f for f in warn_files if f.name == "example_person.py"), warn_files[0])
+            jobs.append(("warnings", f"warnings/error-driver {target.name}", (lambda f=target: test_warning_error_driver(ctx, f))))
+    for grp, folder in (("dynamic", "dynamic"), ("gap", "codon_gap")):
+        if grp in wanted:
+            jobs += [(grp, f"{grp}/{f.name}", (lambda f=f, grp=grp: test_run(ctx, f, grp)))
+                     for f in sorted((HERE / folder).glob("*.py"))]
+    if "dynamic" in wanted:
+        jobs += [("dynamic", f"dynamic/{f.name}", (lambda f=f: test_run(ctx, f, "dynamic"))) for f in chain_run_files]
+    if "runtime" in wanted:
+        jobs += [("runtime", f"runtime/{f.name}", (lambda f=f: test_runtime(ctx, f))) for f in chain_rt_files]
+    if "reject" in wanted:
+        jobs += [("reject", f"reject/{f.name}", (lambda f=f: test_reject(ctx, f))) for f in reject_files]
+    if "runtime" in wanted:
+        jobs += [("runtime", f"runtime/{f.name}", (lambda f=f: test_runtime(ctx, f))) for f in rt_files]
+    if "smoke" in wanted and run_files:
+        names = {f.name: f for f in run_files}
+        smoke = [names[n] for n in SMOKE_PREFERRED if n in names] or run_files[:2]
+        jobs += [("smoke", f"smoke/{f.name}", (lambda f=f: test_smoke(ctx, f))) for f in smoke]
+        jobs.append(("smoke", f"smoke/copied-binary {smoke[0].name} (canopy copied alone, no CANOPY_RUNTIME)",
+                     (lambda f=smoke[0]: test_copied_binary(ctx, f))))
+        jobs.append(("smoke", f"smoke/default-output {smoke[0].name} (canopy prog.py, no -o)",
+                     (lambda f=smoke[0]: test_default_output(ctx, f))))
+        jobs.append(("smoke", f"smoke/strip-and-no-strip {smoke[0].name}",
+                     (lambda f=smoke[0]: test_strip_and_no_strip(ctx, f))))
+        jobs.append(("smoke", f"smoke/split-runtime-cache {smoke[0].name}",
+                     (lambda f=smoke[0]: test_split_runtime_cache(ctx, f))))
+    if "lexer" in wanted:
+        for case in lexer_test.collect_cases(ROOT):
+            def lex(case: lexer_test.Case = case) -> Result:
+                status, detail = lexer_test.check_case(ctx.canopy, case, ctx.work / "lexer", ctx.timeout)
+                return Result("lexer", case.name, status, detail)
+            jobs.append(("lexer", case.name, lex))
+    mypy_note = ""
+    if "mypy" in wanted:
+        cmd = find_mypy(args.mypy)
+        if cmd is None:
+            mypy_note = "mypy is NOT installed: `mypy --strict` on tests/run was SKIPPED"
+            if args.require_mypy:
+                jobs.append(("mypy", "mypy", lambda: Result("mypy", "mypy", "fail", "mypy required but not available")))
+        else:
+            mypy_files = [f for f in run_files + rt_files if selected(f"mypy/{f.name}")]
+            if mypy_files:
+                pre = run_mypy(cmd, mypy_files, work / "mypy-cache")
+                jobs += [("mypy", r.name, (lambda r=r: r)) for r in pre]
+    if "limits" in wanted and selected("limits"):
+        jobs += [("limits", n, (lambda r=Result("limits", n, "fail" if e else "pass", e): r))
+                 for n, e in limits.check_limits()]
+    if "portable" in wanted:
+        jobs += [("portable", f"portable/{f.name}", (lambda f=f: test_portable_file(f)))
+                 for f in sorted(ctx.runtime.iterdir()) if f.suffix in (".c", ".h", ".inc")]
+        jobs.append(("portable", "portable/checker-self-test", test_portable_selftest))
+        jobs.append(("portable", "portable/edge-differential (tests/edge_check.py)", (lambda: test_edge_check(ctx))))
+    jobs = [j for j in jobs if selected(j[1])]
+
+    counts = {g: [0, 0, 0] for g in GROUPS}  # pass, fail, skip
+    failures: list[Result] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
+        futures = {ex.submit(fn): (g, n) for g, n, fn in jobs}
+        for fut in concurrent.futures.as_completed(futures):
+            g, n = futures[fut]
+            try:
+                r = fut.result()
+            except Exception as exc:  # a harness bug must not look like a pass
+                r = Result(g, n, "fail", f"harness error: {exc!r}")
+            idx = {"pass": 0, "fail": 1, "skip": 2}[r.status]
+            counts[g][idx] += 1
+            if r.status == "fail":
+                failures.append(r)
+                tags = "".join(f"[{lab}] " for lab in limits.LABELS if f"[{lab}]" in r.detail)
+                print(f"FAIL {tags}{r.name}\n{indent(r.detail)}\n", flush=True)
+            elif r.status == "pass" and args.verbose:
+                print(f"pass {r.name}", flush=True)
+            elif r.status == "pass" and r.detail and args.verbose:
+                print(indent(r.detail))
+    if not args.keep:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print("=" * 60)
+    if mypy_note:
+        print(f"NOTE: {mypy_note}")
+    total_p = total_f = 0
+    for g in GROUPS:
+        p, f, s = counts[g]
+        if p + f + s:
+            extra = f", {s} skipped" if s else ""
+            print(f"{g:8} {p} passed, {f} failed{extra}")
+        total_p += p
+        total_f += f
+    hits = {lab: sum(1 for r in failures if f"[{lab}]" in r.detail) for lab in limits.LABELS}
+    print("limit failures: " + ", ".join(f"{lab} {n}" for lab, n in hits.items()))
+    print(f"TOTAL    {total_p} passed, {total_f} failed")
+    if total_p + total_f == 0:
+        print("no tests were selected")
+        return 2
+    return 1 if total_f else 0
+
+
+def indent(s: str) -> str:
+    return "\n".join("    " + ln for ln in s.split("\n"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,347 @@
+/* canopy runtime: single-threaded native core `_thread` (C in CPython: Modules/_threadmodule.c). Included by rt.c after rt_core_time.inc.
+ *
+ * Supplies the single-threaded primitives CPython 3.15's reprlib, collections, functools, weakref, and pathlib need:
+ *   allocate_lock, allocate, LockType, lock, RLock, get_ident, get_native_id, _get_main_thread_ident, _count,
+ *   error (= RuntimeError), _local, TIMEOUT_MAX, stack_size, exit, exit_thread, daemon_threads_allowed.
+ * Spawning OS threads (start_new_thread / start_new / start_joinable_thread) is not supported in single-threaded canopy and raises
+ * NotImplementedError (docs/GAPS.md). */
+
+#define THR_TIMEOUT_MAX 9223372036.0
+#define THR_MAIN_IDENT 1
+
+typedef struct rt_lock_obj {
+    rt_obj hdr;
+    int locked;
+} rt_lock_obj;
+
+typedef struct rt_rlock_obj {
+    rt_obj hdr;
+    int64_t count;
+} rt_rlock_obj;
+
+static rt_class thr_lock_class;
+static rt_class thr_rlock_class;
+rt_class rt_nc_thread_local;
+static int thr_classes_ready;
+
+static void thr_check_acquire_args(rt_val blocking_v, rt_val timeout_v, int *blocking_out, double *timeout_out)
+{
+    int blocking = rt_val_truthy(blocking_v) ? 1 : 0;
+    double timeout = -1.0;
+    if (timeout_v.tag == RT_T_INT || timeout_v.tag == RT_T_BOOL) timeout = (double)timeout_v.v.i;
+    else if (timeout_v.tag == RT_T_FLOAT) timeout = timeout_v.v.f;
+    else if (timeout_v.tag == RT_T_BIG) timeout = rt_big_to_double(timeout_v);
+    else rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(timeout_v));
+    if (isnan(timeout)) rt_fail("ValueError", "timeout value must be positive");
+    if (!blocking && timeout != -1.0) rt_fail("ValueError", "can't specify a timeout for a non-blocking call");
+    if (timeout < 0.0 && timeout != -1.0) rt_fail("ValueError", "timeout value must be positive");
+    if (timeout > THR_TIMEOUT_MAX) rt_fail("OverflowError", "timeout value is too large");
+    *blocking_out = blocking;
+    *timeout_out = timeout;
+}
+
+/* ---------- LockType / lock ---------- */
+
+static rt_lock_obj *lock_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_lock_class))
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a '_thread.lock' object", meth);
+    return (rt_lock_obj *)a[0].v.o;
+}
+
+static rt_val lock_acquire(rt_val *a, int64_t n)
+{
+    rt_lock_obj *lk = lock_self(a, n, "acquire");
+    int blocking;
+    double timeout;
+    thr_check_acquire_args(a[1], a[2], &blocking, &timeout);
+    if (!lk->locked) {
+        lk->locked = 1;
+        return rt_val_bool(1);
+    }
+    if (!blocking) return rt_val_bool(0);
+    if (timeout >= 0.0) {
+        if (timeout > 0.0) {
+            rt_val sarg = rt_val_float(timeout);
+            (void)tm_sleep(&sarg, 1);
+        }
+        return rt_val_bool(0);
+    }
+    rt_fail("RuntimeError", "cannot acquire already-locked _thread.lock in single-threaded canopy");
+}
+
+static rt_val lock_release(rt_val *a, int64_t n)
+{
+    rt_lock_obj *lk = lock_self(a, n, "release");
+    if (n != 1) rt_fail_fmt("TypeError", "release() takes no arguments (%lld given)", (long long)(n - 1));
+    if (!lk->locked) rt_fail("RuntimeError", "release unlocked lock");
+    lk->locked = 0;
+    return rt_val_none();
+}
+
+static rt_val lock_locked(rt_val *a, int64_t n)
+{
+    rt_lock_obj *lk = lock_self(a, n, "locked");
+    if (n != 1) rt_fail_fmt("TypeError", "locked() takes no arguments (%lld given)", (long long)(n - 1));
+    return rt_val_bool(lk->locked);
+}
+
+static rt_val lock_enter(rt_val *a, int64_t n)
+{
+    rt_val args[3] = { a[0], rt_val_bool(1), rt_val_float(-1.0) };
+    (void)n;
+    return lock_acquire(args, 3);
+}
+
+static rt_val lock_exit(rt_val *a, int64_t n)
+{
+    (void)n;
+    return lock_release(a, 1);
+}
+
+static rt_val lock_repr(rt_val *a, int64_t n)
+{
+    rt_lock_obj *lk = lock_self(a, n, "__repr__");
+    char buf[96];
+    int len = snprintf(buf, sizeof buf, "<%s _thread.lock object at %p>", lk->locked ? "locked" : "unlocked", (void *)lk);
+    return rt_val_str(make_str(buf, (size_t)len));
+}
+
+/* ---------- RLock ---------- */
+
+static rt_rlock_obj *rlock_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_rlock_class))
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a '_thread.RLock' object", meth);
+    return (rt_rlock_obj *)a[0].v.o;
+}
+
+static rt_val rlock_init(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "__init__");
+    if (n != 1) rt_fail_fmt("TypeError", "RLock() takes no arguments (%lld given)", (long long)(n - 1));
+    rk->count = 0;
+    return rt_val_none();
+}
+
+static rt_val rlock_acquire(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "acquire");
+    int blocking;
+    double timeout;
+    thr_check_acquire_args(a[1], a[2], &blocking, &timeout);
+    rk->count++;
+    return rt_val_bool(1);
+}
+
+static rt_val rlock_release(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "release");
+    if (n != 1) rt_fail_fmt("TypeError", "release() takes no arguments (%lld given)", (long long)(n - 1));
+    if (rk->count <= 0) rt_fail("RuntimeError", "cannot release un-acquired lock");
+    rk->count--;
+    return rt_val_none();
+}
+
+static rt_val rlock_is_owned(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "_is_owned");
+    if (n != 1) rt_fail_fmt("TypeError", "_is_owned() takes no arguments (%lld given)", (long long)(n - 1));
+    return rt_val_bool(rk->count > 0);
+}
+
+static rt_val rlock_release_save(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "_release_save");
+    if (rk->count <= 0) rt_fail("RuntimeError", "cannot release un-acquired lock");
+    rt_tuple *t = rt_tuple_new(2);
+    t->items[0] = rt_val_int(rk->count);
+    t->items[1] = rt_val_int(THR_MAIN_IDENT);
+    rk->count = 0;
+    return rt_val_tuple(t);
+}
+
+static rt_val rlock_acquire_restore(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "_acquire_restore");
+    if (n != 2 || a[1].tag != RT_T_TUPLE || a[1].v.t->len != 2) rt_fail("TypeError", "expected a 2-tuple");
+    rk->count = tm_int_arg(a[1].v.t->items[0]);
+    return rt_val_none();
+}
+
+static rt_val rlock_enter(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "__enter__");
+    (void)n;
+    rk->count++;
+    return rt_val_bool(1);
+}
+
+static rt_val rlock_exit(rt_val *a, int64_t n)
+{
+    (void)n;
+    return rlock_release(a, 1);
+}
+
+static rt_val rlock_repr(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "__repr__");
+    char buf[128];
+    int len = snprintf(buf, sizeof buf, "<%s _thread.RLock object owner=%d count=%lld at %p>",
+        rk->count > 0 ? "locked" : "unlocked", rk->count > 0 ? THR_MAIN_IDENT : 0, (long long)rk->count, (void *)rk);
+    return rt_val_str(make_str(buf, (size_t)len));
+}
+
+/* ---------- Module functions ---------- */
+
+static void thr_init_classes(void);
+
+static rt_val thr_allocate_lock(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "allocate_lock() takes no arguments (%lld given)", (long long)n);
+    thr_init_classes();
+    rt_lock_obj *lk = (rt_lock_obj *)rt_obj_new(&thr_lock_class, sizeof *lk);
+    lk->locked = 0;
+    return rt_val_obj(&lk->hdr);
+}
+
+static rt_val thr_get_ident(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "get_ident() takes no arguments (%lld given)", (long long)n);
+    return rt_val_int(THR_MAIN_IDENT);
+}
+
+static rt_val thr_count(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "_count() takes no arguments (%lld given)", (long long)n);
+    return rt_val_int(0);
+}
+
+static rt_val thr_stack_size(rt_val *a, int64_t n)
+{
+    if (n > 1) rt_fail_fmt("TypeError", "stack_size expected at most 1 argument, got %lld", (long long)n);
+    if (n == 1) {
+        int64_t sz = tm_int_arg(a[0]);
+        if (sz < 0) rt_fail("ValueError", "size must be 0 or a positive value");
+    }
+    return rt_val_int(0);
+}
+
+static rt_val thr_exit(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "exit() takes no arguments (%lld given)", (long long)n);
+    rt_fail("SystemExit", "");
+}
+
+static rt_val thr_start_unsupported(rt_val *a, int64_t n)
+{
+    (void)a;
+    (void)n;
+    rt_fail("NotImplementedError", "canopy is single-threaded: spawning OS threads via _thread.start_new_thread() is not supported");
+}
+
+static rt_val thr_interrupt_main(rt_val *a, int64_t n)
+{
+    (void)a;
+    (void)n;
+    rt_fail("KeyboardInterrupt", "");
+}
+
+static const char *const lock_acq_pnames[] = { "self", "blocking", "timeout" };
+static rt_val lock_acq_defaults[2];
+static rt_func thrf_lock_acq = { .fn = lock_acquire, .name = "lock.acquire", .nparams = 3, .ndefaults = 2, .defaults = lock_acq_defaults, .pnames = lock_acq_pnames };
+static rt_func thrf_rlock_acq = { .fn = rlock_acquire, .name = "RLock.acquire", .nparams = 3, .ndefaults = 2, .defaults = lock_acq_defaults, .pnames = lock_acq_pnames };
+
+SYS_FUNC(thrf_lock_rel, lock_release, "lock.release");
+SYS_FUNC(thrf_lock_locked, lock_locked, "lock.locked");
+SYS_FUNC(thrf_lock_enter, lock_enter, "lock.__enter__");
+SYS_FUNC(thrf_lock_exit, lock_exit, "lock.__exit__");
+SYS_FUNC(thrf_lock_repr, lock_repr, "lock.__repr__");
+
+SYS_FUNC(thrf_rlock_init, rlock_init, "RLock.__init__");
+SYS_FUNC(thrf_rlock_rel, rlock_release, "RLock.release");
+SYS_FUNC(thrf_rlock_owned, rlock_is_owned, "RLock._is_owned");
+SYS_FUNC(thrf_rlock_relsave, rlock_release_save, "RLock._release_save");
+SYS_FUNC(thrf_rlock_acqrest, rlock_acquire_restore, "RLock._acquire_restore");
+SYS_FUNC(thrf_rlock_enter, rlock_enter, "RLock.__enter__");
+SYS_FUNC(thrf_rlock_exit, rlock_exit, "RLock.__exit__");
+SYS_FUNC(thrf_rlock_repr, rlock_repr, "RLock.__repr__");
+
+SYS_FUNC(thrf_alloc_lock, thr_allocate_lock, "allocate_lock");
+SYS_FUNC(thrf_get_ident, thr_get_ident, "get_ident");
+SYS_FUNC(thrf_count, thr_count, "_count");
+SYS_FUNC(thrf_stack_size, thr_stack_size, "stack_size");
+SYS_FUNC(thrf_exit, thr_exit, "exit");
+SYS_FUNC(thrf_start_unsup, thr_start_unsupported, "start_new_thread");
+SYS_FUNC(thrf_interrupt, thr_interrupt_main, "interrupt_main");
+
+static rt_slot thr_lock_slots[] = {
+    IOS("acquire", thrf_lock_acq), IOS("acquire_lock", thrf_lock_acq),
+    IOS("release", thrf_lock_rel), IOS("release_lock", thrf_lock_rel),
+    IOS("locked", thrf_lock_locked), IOS("locked_lock", thrf_lock_locked),
+    IOS("__enter__", thrf_lock_enter), IOS("__exit__", thrf_lock_exit), IOS("__repr__", thrf_lock_repr),
+};
+
+static rt_slot thr_rlock_slots[] = {
+    IOS("__init__", thrf_rlock_init), IOS("acquire", thrf_rlock_acq), IOS("release", thrf_rlock_rel),
+    IOS("_is_owned", thrf_rlock_owned), IOS("_release_save", thrf_rlock_relsave), IOS("_acquire_restore", thrf_rlock_acqrest),
+    IOS("__enter__", thrf_rlock_enter), IOS("__exit__", thrf_rlock_exit), IOS("__repr__", thrf_rlock_repr),
+};
+
+static rt_class thr_lock_class = {
+    .name = "lock",
+    .slots = thr_lock_slots,
+    .nslots = (int32_t)(sizeof thr_lock_slots / sizeof thr_lock_slots[0]),
+    .size = sizeof(rt_lock_obj),
+};
+
+static rt_class thr_rlock_class = {
+    .name = "RLock",
+    .slots = thr_rlock_slots,
+    .nslots = (int32_t)(sizeof thr_rlock_slots / sizeof thr_rlock_slots[0]),
+    .size = sizeof(rt_rlock_obj),
+};
+
+rt_class rt_nc_thread_local = { .name = "_local", .size = sizeof(rt_obj) };
+
+static void thr_init_classes(void)
+{
+    if (thr_classes_ready) return;
+    thr_classes_ready = 1;
+    lock_acq_defaults[0] = rt_val_bool(1);
+    lock_acq_defaults[1] = rt_val_float(-1.0);
+    rt_class_init(&thr_lock_class);
+    rt_class_init(&thr_rlock_class);
+    rt_class_init(&rt_nc_thread_local);
+}
+
+static void nm_build_thread(rt_obj *m)
+{
+    thr_init_classes();
+    nm_set(m, "error", rt_val_class(&rt_exc_RuntimeError));
+    nm_set(m, "LockType", rt_val_class(&thr_lock_class));
+    nm_set(m, "lock", rt_val_class(&thr_lock_class));
+    nm_set(m, "RLock", rt_val_class(&thr_rlock_class));
+    nm_set(m, "_local", rt_val_class(&rt_nc_thread_local));
+    nm_set(m, "TIMEOUT_MAX", rt_val_float(THR_TIMEOUT_MAX));
+    nm_set(m, "daemon_threads_allowed", rt_val_bool(1));
+    nm_set(m, "allocate_lock", sys_func_val(&thrf_alloc_lock));
+    nm_set(m, "allocate", sys_func_val(&thrf_alloc_lock));
+    nm_set(m, "get_ident", sys_func_val(&thrf_get_ident));
+    nm_set(m, "get_native_id", sys_func_val(&thrf_get_ident));
+    nm_set(m, "_get_main_thread_ident", sys_func_val(&thrf_get_ident));
+    nm_set(m, "_count", sys_func_val(&thrf_count));
+    nm_set(m, "stack_size", sys_func_val(&thrf_stack_size));
+    nm_set(m, "exit", sys_func_val(&thrf_exit));
+    nm_set(m, "exit_thread", sys_func_val(&thrf_exit));
+    nm_set(m, "start_new_thread", sys_func_val(&thrf_start_unsup));
+    nm_set(m, "start_new", sys_func_val(&thrf_start_unsup));
+    nm_set(m, "start_joinable_thread", sys_func_val(&thrf_start_unsup));
+    nm_set(m, "interrupt_main", sys_func_val(&thrf_interrupt));
+}
+
+void rt_reg_mod__thread(void) { rt_native_register("_thread", nm_build_thread); }

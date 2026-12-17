@@ -1,0 +1,4 @@
+# TypeError: ord() expected a character, but string of length 2 found
+print(ord("a"))
+s = "ab"
+print(ord(s))

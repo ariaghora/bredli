@@ -1,0 +1,807 @@
+/* canopy runtime, part 3: list, tuple, dict, iterators. Included by rt.c after rt_str.inc. */
+
+/* ---------- list ---------- */
+
+rt_list *rt_list_new_cap(int64_t cap)
+{
+    rt_list *l = rt_alloc(sizeof *l);
+    l->len = 0;
+    l->cap = cap > 0 ? cap : 0;
+    if (l->cap > RT_MAX_ELEMS) rt_fail("MemoryError", "");
+    if (l->cap > 0) {
+        l->kind = RT_LIST_VAL;
+        l->u.v = rt_alloc((size_t)l->cap * sizeof(rt_val));
+    } else {
+        l->kind = RT_LIST_EMPTY;
+        l->u.v = NULL;
+    }
+    return l;
+}
+
+rt_list *rt_list_new_int_cap(int64_t cap)
+{
+    rt_list *l = rt_alloc(sizeof *l);
+    l->len = 0;
+    l->cap = cap > 0 ? cap : 0;
+    if (l->cap > RT_MAX_ELEMS) rt_fail("MemoryError", "");
+    if (l->cap > 0) {
+        l->kind = RT_LIST_INT;
+        l->u.i = rt_alloc_atomic((size_t)l->cap * sizeof(rt_int));
+    } else {
+        l->kind = RT_LIST_EMPTY;
+        l->u.v = NULL;
+    }
+    return l;
+}
+
+rt_list *rt_list_new(void) { return rt_list_new_cap(0); }
+
+void rt_list_box(rt_list *l)
+{
+    if (l->kind == RT_LIST_VAL) return;
+    int64_t n = l->len, cap = l->cap;
+    rt_val *nv = cap ? rt_alloc((size_t)cap * sizeof(rt_val)) : NULL;
+    if (l->kind == RT_LIST_INT) {
+        const rt_int *src = l->u.i;
+        for (int64_t k = 0; k < n; k++) nv[k] = rt_val_int(src[k]);
+    }
+    l->u.v = nv;
+    l->kind = RT_LIST_VAL;
+}
+
+static void list_reserve_int(rt_list *l, int64_t need)
+{
+    if (l->kind == RT_LIST_INT && need <= l->cap) return;
+    if (need > RT_MAX_ELEMS) rt_fail("MemoryError", "");
+    int64_t nc = l->cap < 4 ? 4 : l->cap + l->cap / 2 + 1;
+    if (nc < need) nc = need;
+    rt_int *ni = rt_alloc_atomic((size_t)nc * sizeof(rt_int));
+    if (l->kind == RT_LIST_INT && l->len > 0) memcpy(ni, l->u.i, (size_t)l->len * sizeof(rt_int));
+    l->u.i = ni;
+    l->cap = nc;
+    l->kind = RT_LIST_INT;
+}
+
+static void list_reserve_val(rt_list *l, int64_t need)
+{
+    if (l->kind != RT_LIST_VAL) rt_list_box(l);
+    if (need <= l->cap) return;
+    if (need > RT_MAX_ELEMS) rt_fail("MemoryError", "");
+    int64_t nc = l->cap < 4 ? 4 : l->cap + l->cap / 2 + 1;
+    if (nc < need) nc = need;
+    rt_val *ni = rt_alloc((size_t)nc * sizeof(rt_val));
+    if (l->len > 0) memcpy(ni, l->u.v, (size_t)l->len * sizeof(rt_val));
+    l->u.v = ni;
+    l->cap = nc;
+}
+
+rt_list *rt_list_from(int64_t n, const rt_val *items)
+{
+    if (n <= 0) return rt_list_new();
+    bool all_int = true;
+    for (int64_t k = 0; k < n; k++) {
+        if (items[k].tag != RT_T_INT) { all_int = false; break; }
+    }
+    if (all_int) {
+        rt_list *l = rt_list_new_int_cap(n);
+        for (int64_t k = 0; k < n; k++) l->u.i[k] = items[k].v.i;
+        l->len = n;
+        return l;
+    }
+    rt_list *l = rt_list_new_cap(n);
+    memcpy(l->u.v, items, (size_t)n * sizeof(rt_val));
+    l->len = n;
+    return l;
+}
+
+rt_list *rt_list_from_i64(int64_t n, const rt_int *items)
+{
+    if (n <= 0) return rt_list_new();
+    rt_list *l = rt_list_new_int_cap(n);
+    memcpy(l->u.i, items, (size_t)n * sizeof(rt_int));
+    l->len = n;
+    return l;
+}
+
+rt_list *rt_list_copy(const rt_list *l)
+{
+    if (l->len <= 0) return rt_list_new();
+    if (l->kind == RT_LIST_INT) {
+        rt_list *r = rt_list_new_int_cap(l->len);
+        memcpy(r->u.i, l->u.i, (size_t)l->len * sizeof(rt_int));
+        r->len = l->len;
+        return r;
+    }
+    rt_list *r = rt_list_new_cap(l->len);
+    memcpy(r->u.v, l->u.v, (size_t)l->len * sizeof(rt_val));
+    r->len = l->len;
+    return r;
+}
+
+void rt_list_append_slow(rt_list *l, rt_val v)
+{
+    if (l->kind == RT_LIST_EMPTY) {
+        if (v.tag == RT_T_INT) { list_reserve_int(l, 1); l->u.i[l->len++] = v.v.i; return; }
+        list_reserve_val(l, 1);
+        l->u.v[l->len++] = v;
+        return;
+    }
+    if (l->kind == RT_LIST_INT) {
+        if (v.tag == RT_T_INT) { list_reserve_int(l, l->len + 1); l->u.i[l->len++] = v.v.i; return; }
+        rt_list_box(l);
+    }
+    if (l->len == l->cap) list_reserve_val(l, l->len + 1);
+    l->u.v[l->len++] = v;
+}
+
+rt_val rt_list_get_slow(rt_list *l, rt_int i)
+{
+    if (!index_ok(&i, l->len)) rt_fail("IndexError", "list index out of range");
+    return rt_list_item(l, i);
+}
+
+void rt_list_set_slow(rt_list *l, rt_int i, rt_val v)
+{
+    if (!index_ok(&i, l->len)) rt_fail("IndexError", "list assignment index out of range");
+    if (l->kind == RT_LIST_INT) {
+        if (v.tag == RT_T_INT) { l->u.i[i] = v.v.i; return; }
+        rt_list_box(l);
+    }
+    l->u.v[i] = v;
+}
+
+
+
+
+void rt_list_delete(rt_list *l, rt_int i)
+{
+    if (!index_ok(&i, l->len)) rt_fail("IndexError", "list assignment index out of range");
+    if (i + 1 < l->len) {
+        if (l->kind == RT_LIST_INT) memmove(l->u.i + i, l->u.i + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_int));
+        else memmove(l->u.v + i, l->u.v + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_val));
+    }
+    l->len--;
+}
+
+rt_list *rt_list_slice(rt_list *l, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_bool hc, rt_int c)
+{
+    int64_t start, step;
+    int64_t cnt = slice_adjust(l->len, ha, a, hb, b, hc, c, &start, &step);
+    if (cnt <= 0) return rt_list_new();
+    if (l->kind == RT_LIST_INT) {
+        rt_list *r = rt_list_new_int_cap(cnt);
+        for (int64_t k = 0; k < cnt; k++) r->u.i[k] = l->u.i[start + k * step];
+        r->len = cnt;
+        return r;
+    }
+    rt_list *r = rt_list_new_cap(cnt);
+    for (int64_t k = 0; k < cnt; k++) r->u.v[k] = l->u.v[start + k * step];
+    r->len = cnt;
+    return r;
+}
+
+rt_list *rt_list_concat(rt_list *a, rt_list *b)
+{
+    if (a->len == 0) return rt_list_copy(b);
+    if (b->len == 0) return rt_list_copy(a);
+    if (a->kind == RT_LIST_INT && b->kind == RT_LIST_INT) {
+        rt_list *r = rt_list_new_int_cap(a->len + b->len);
+        memcpy(r->u.i, a->u.i, (size_t)a->len * sizeof(rt_int));
+        memcpy(r->u.i + a->len, b->u.i, (size_t)b->len * sizeof(rt_int));
+        r->len = a->len + b->len;
+        return r;
+    }
+    rt_list *r = rt_list_new_cap(a->len + b->len);
+    if (a->kind == RT_LIST_INT) {
+        for (int64_t k = 0; k < a->len; k++) r->u.v[k] = rt_val_int(a->u.i[k]);
+    } else {
+        memcpy(r->u.v, a->u.v, (size_t)a->len * sizeof(rt_val));
+    }
+    if (b->kind == RT_LIST_INT) {
+        for (int64_t k = 0; k < b->len; k++) r->u.v[a->len + k] = rt_val_int(b->u.i[k]);
+    } else {
+        memcpy(r->u.v + a->len, b->u.v, (size_t)b->len * sizeof(rt_val));
+    }
+    r->len = a->len + b->len;
+    return r;
+}
+
+static void repeat_into(rt_val *dst, const rt_val *src, int64_t len, int64_t n)
+{
+    for (int64_t k = 0; k < n; k++) memcpy(dst + k * len, src, (size_t)len * sizeof(rt_val));
+}
+
+rt_list *rt_list_repeat(rt_list *l, rt_int n)
+{
+    if (n <= 0 || l->len == 0) return rt_list_new();
+    int64_t total;
+    if ((uint64_t)n > (uint64_t)RT_MAX_ELEMS / (uint64_t)l->len) rt_fail("MemoryError", "");   /* l->len * n > RT_MAX_ELEMS (n > 1 and len > 0 here) */
+    total = l->len * n;
+    if (l->kind == RT_LIST_INT) {
+        rt_list *r = rt_list_new_int_cap(total);
+        if (l->len == 1) {
+            rt_int v = l->u.i[0];
+            for (int64_t k = 0; k < total; k++) r->u.i[k] = v;
+        } else {
+            for (int64_t k = 0; k < n; k++) memcpy(r->u.i + k * l->len, l->u.i, (size_t)l->len * sizeof(rt_int));
+        }
+        r->len = total;
+        return r;
+    }
+    rt_list *r = rt_list_new_cap(total);
+    repeat_into(r->u.v, l->u.v, l->len, n);
+    r->len = total;
+    return r;
+}
+
+void rt_list_extend(rt_list *l, rt_val iterable)
+{
+    list_hint_check(iterable);
+    if (iterable.tag == RT_T_LIST) {
+        rt_list *s = iterable.v.l;
+        int64_t n = s->len;
+        if (n == 0) return;
+        if ((l->kind == RT_LIST_EMPTY || l->kind == RT_LIST_INT) && s->kind == RT_LIST_INT) {
+            list_reserve_int(l, l->len + n);              /* l.extend(l): read source after reserve, n is old len */
+            memmove(l->u.i + l->len, s->u.i, (size_t)n * sizeof(rt_int));
+            l->len += n;
+            return;
+        }
+        list_reserve_val(l, l->len + n);                  /* boxes l if needed; if s == l both are now RT_LIST_VAL */
+        if (s->kind == RT_LIST_INT) {
+            for (int64_t k = 0; k < n; k++) l->u.v[l->len + k] = rt_val_int(s->u.i[k]);
+        } else {
+            memmove(l->u.v + l->len, s->u.v, (size_t)n * sizeof(rt_val));
+        }
+        l->len += n;
+        return;
+    }
+    if (iterable.tag == RT_T_TUPLE) {
+        rt_tuple *t = iterable.v.t;
+        int64_t n = t->len;
+        if (n == 0) return;
+        if (l->kind == RT_LIST_EMPTY || l->kind == RT_LIST_INT) {
+            bool all_int = true;
+            for (int64_t k = 0; k < n; k++) if (t->items[k].tag != RT_T_INT) { all_int = false; break; }
+            if (all_int) {
+                list_reserve_int(l, l->len + n);
+                for (int64_t k = 0; k < n; k++) l->u.i[l->len + k] = t->items[k].v.i;
+                l->len += n;
+                return;
+            }
+        }
+        list_reserve_val(l, l->len + n);
+        memcpy(l->u.v + l->len, t->items, (size_t)n * sizeof(rt_val));
+        l->len += n;
+        return;
+    }
+    rt_iter it = rt_val_iter(iterable);
+    rt_val v;
+    while (rt_iter_next(&it, &v)) rt_list_append(l, v);
+}
+
+/* l[start:stop] = src's items, for 0 <= start <= stop <= len; src is a private list (CPython's list_ass_slice) */
+void rt_list_splice(rt_list *l, int64_t start, int64_t stop, rt_list *src)
+{
+    int64_t n = src->len, d = n - (stop - start);
+    if ((l->kind == RT_LIST_EMPTY || l->kind == RT_LIST_INT) && (src->kind == RT_LIST_EMPTY || src->kind == RT_LIST_INT)) {
+        if (n == 0 && d == 0) return;
+        if (d > 0) list_reserve_int(l, l->len + d);
+        if (d != 0 && l->len > stop) memmove(l->u.i + stop + d, l->u.i + stop, (size_t)(l->len - stop) * sizeof(rt_int));
+        if (n > 0) memcpy(l->u.i + start, src->u.i, (size_t)n * sizeof(rt_int));
+        l->len += d;
+        return;
+    }
+    if (l->kind != RT_LIST_VAL) rt_list_box(l);
+    if (d > 0) list_reserve_val(l, l->len + d);
+    if (d != 0 && l->len > stop) memmove(l->u.v + stop + d, l->u.v + stop, (size_t)(l->len - stop) * sizeof(rt_val));
+    for (int64_t k = 0; k < n; k++) l->u.v[start + k] = rt_list_item(src, k);
+    l->len += d;
+}
+
+/* del l[start], l[start + step], ... (cnt items, all inside the list; step may be negative) */
+void rt_list_delslice(rt_list *l, int64_t start, int64_t step, int64_t cnt)
+{
+    if (cnt <= 0) return;
+    if (step < 0) {
+        start += (cnt - 1) * step;
+        step = -step;
+    }
+    int64_t w = start;
+    if (l->kind == RT_LIST_INT) {
+        for (int64_t k = 0; k < cnt; k++) {
+            int64_t cur = start + k * step;
+            int64_t next = k + 1 < cnt ? cur + step : l->len;
+            for (int64_t j = cur + 1; j < next; j++) l->u.i[w++] = l->u.i[j];
+        }
+    } else {
+        for (int64_t k = 0; k < cnt; k++) {
+            int64_t cur = start + k * step;
+            int64_t next = k + 1 < cnt ? cur + step : l->len;
+            for (int64_t j = cur + 1; j < next; j++) l->u.v[w++] = l->u.v[j];
+        }
+    }
+    l->len -= cnt;
+}
+
+rt_bool rt_list_contains(rt_list *l, rt_val x)
+{
+    if (l->kind == RT_LIST_INT && (x.tag == RT_T_INT || x.tag == RT_T_BOOL)) {
+        rt_int t = x.v.i;
+        for (int64_t i = 0; i < l->len; i++) if (l->u.i[i] == t) return true;
+        return false;
+    }
+    for (int64_t i = 0; i < l->len; i++) if (rt_val_eq(rt_list_item(l, i), x)) return true;
+    return false;
+}
+
+/* ---------- tuple ---------- */
+
+rt_tuple *rt_tuple_new(int64_t n)
+{
+    if (n < 0 || n > RT_MAX_ELEMS) rt_fail("MemoryError", "");
+    rt_tuple *t = rt_alloc(sizeof(rt_tuple) + (size_t)n * sizeof(rt_val));
+    t->len = n;
+    for (int64_t i = 0; i < n; i++) t->items[i] = rt_val_none();
+    return t;
+}
+
+rt_tuple *rt_tuple_from(int64_t n, const rt_val *items)
+{
+    rt_tuple *t = rt_tuple_new(n);
+    if (n > 0) memcpy(t->items, items, (size_t)n * sizeof(rt_val));
+    return t;
+}
+
+rt_tuple *rt_tuple_from_list(const rt_list *l)
+{
+    if (l->len <= 0) return rt_tuple_empty();
+    rt_tuple *t = rt_tuple_new(l->len);
+    if (l->kind == RT_LIST_INT) {
+        for (int64_t k = 0; k < l->len; k++) t->items[k] = rt_val_int(l->u.i[k]);
+    } else {
+        memcpy(t->items, l->u.v, (size_t)l->len * sizeof(rt_val));
+    }
+    return t;
+}
+
+static rt_tuple *rt_empty_tuple;
+
+rt_tuple *rt_tuple_empty(void)
+{
+    if (!rt_empty_tuple) {
+        rt_empty_tuple = rt_tuple_new(0);
+        rt_gc_add_root(&rt_empty_tuple, sizeof rt_empty_tuple);
+    }
+    return rt_empty_tuple;
+}
+
+rt_val rt_tuple_get(rt_tuple *t, rt_int i)
+{
+    if (!index_ok(&i, t->len)) rt_fail("IndexError", "tuple index out of range");
+    return t->items[i];
+}
+
+rt_tuple *rt_tuple_slice(rt_tuple *t, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_bool hc, rt_int c)
+{
+    int64_t start, step;
+    int64_t cnt = slice_adjust(t->len, ha, a, hb, b, hc, c, &start, &step);
+    rt_tuple *r = rt_tuple_new(cnt > 0 ? cnt : 0);
+    for (int64_t k = 0; k < cnt; k++) r->items[k] = t->items[start + k * step];
+    return r;
+}
+
+rt_tuple *rt_tuple_concat(rt_tuple *a, rt_tuple *b)
+{
+    rt_tuple *r = rt_tuple_new(a->len + b->len);
+    if (a->len) memcpy(r->items, a->items, (size_t)a->len * sizeof(rt_val));
+    if (b->len) memcpy(r->items + a->len, b->items, (size_t)b->len * sizeof(rt_val));
+    return r;
+}
+
+rt_tuple *rt_tuple_repeat(rt_tuple *t, rt_int n)
+{
+    if (n <= 0 || t->len == 0) return rt_tuple_empty();
+    int64_t total;
+    if ((uint64_t)n > (uint64_t)RT_MAX_ELEMS / (uint64_t)t->len) rt_fail("MemoryError", "");   /* t->len * n > RT_MAX_ELEMS */
+    total = t->len * n;
+    rt_tuple *r = rt_tuple_new(total);
+    repeat_into(r->items, t->items, t->len, n);
+    return r;
+}
+
+rt_bool rt_tuple_contains(rt_tuple *t, rt_val x)
+{
+    for (int64_t i = 0; i < t->len; i++) if (rt_val_eq(t->items[i], x)) return true;
+    return false;
+}
+
+/* ---------- hashing (consistent with equality: 1 == 1.0 == True) ---------- */
+
+int64_t mix64(uint64_t x)
+{
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return (int64_t)x;
+}
+
+uint64_t val_ident(rt_val v)                           /* the identity payload of a value: a pointer or the scalar bits */
+{
+    uint64_t u;
+    memcpy(&u, &v.v, sizeof u);
+    return u;
+}
+
+int64_t val_hash(rt_val v, const char **bad)          /* *bad = type name of an unhashable (sub)object */
+{
+    switch (v.tag) {
+    case RT_T_INT: case RT_T_BOOL: return mix64((uint64_t)v.v.i);
+    case RT_T_BIG: return mix64((uint64_t)rt_big_hash(v));
+    case RT_T_FLOAT: {
+        double f = v.v.f;
+        if (f == floor(f) && f >= -9223372036854775808.0 && f < 9223372036854775808.0) return mix64((uint64_t)(int64_t)f);
+        if (f == floor(f) && isfinite(f)) return mix64((uint64_t)float_py_hash(f));   /* equals a big int: it must hash like one */
+        uint64_t u;
+        memcpy(&u, &f, sizeof u);
+        return mix64(u ^ 0x5bd1e995u);
+    }
+    case RT_T_NONE: return 0x3243F6A8885A308DLL;
+    case RT_T_STR: {
+        uint64_t h = 1469598103934665603ULL;
+        for (int64_t i = 0; i < v.v.s->len; i++) h = (h ^ (unsigned char)v.v.s->p[i]) * 1099511628211ULL;
+        return mix64(h);
+    }
+    case RT_T_TUPLE: {
+        uint64_t h = 0x345678;
+        rt_enter();
+        for (int64_t i = 0; i < v.v.t->len; i++) {
+            int64_t x = val_hash(v.v.t->items[i], bad);
+            if (*bad) { rt_leave(); return 0; }
+            h = (uint64_t)mix64(h ^ (uint64_t)x) + 0x9E3779B97F4A7C15ULL;
+        }
+        rt_leave();
+        return mix64(h ^ (uint64_t)v.v.t->len);
+    }
+    case RT_T_OBJ: return rt_obj_hash(v, bad);
+    case RT_T_BYTES: return mix64((uint64_t)rt_bytes_ops->hash(v));
+    case RT_T_MEMVIEW:
+        if (!v.v.by->ro) { *bad = "memoryview"; return 0; }
+        return mix64((uint64_t)rt_bytes_ops->hash(v));
+    case RT_T_CLASS: return mix64((uint64_t)(uintptr_t)v.v.c);
+    case RT_T_FUNC: return mix64((uint64_t)(uintptr_t)v.v.fn);
+    case RT_T_SET:
+        if (!v.v.st->frozen) { *bad = tag_name(v); return 0; }
+        return mix64((uint64_t)rt_set_ops->frozen_hash(v.v.st));
+    case RT_T_BOUND: return mix64(val_ident(v.v.m->self) * 31 + val_ident(v.v.m->fn));
+    case RT_T_RANGE: {
+        const rt_range *r = v.v.r;
+        if (r->big) {                                           /* the true length, start and step, so that equal ranges hash alike */
+            rt_pint st, sp, stp;
+            range_bounds(r, &st, &sp, &stp);
+            rt_pint len = range_len_pint(r);
+            return mix64(pint_hash64(len) * 31 + (rt_itruth(len) ? pint_hash64(st) : 0) * 17 + (rt_igt(len, rt_pi(1)) ? pint_hash64(stp) : 0));
+        }
+        return mix64((uint64_t)r->len * 31 + (r->len ? (uint64_t)r->start : 0) * 17 + (r->len > 1 ? (uint64_t)r->step : 0));
+    }
+    default: *bad = tag_name(v); return 0;
+    }
+}
+
+int64_t rt_val_hash(rt_val v)
+{
+    const char *bad = NULL;
+    int64_t h = val_hash(v, &bad);
+    if (bad) rt_fail_fmt("TypeError", "unhashable type: '%s'", bad);
+    return h;
+}
+
+static int64_t dict_key_hash(rt_val key)
+{
+    const char *bad = NULL;
+    int64_t h = val_hash(key, &bad);
+    if (bad) rt_fail_fmt("TypeError", "cannot use '%s' as a dict key (unhashable type: '%s')", tag_name(key), bad);
+    return h;
+}
+
+/* ---------- dict: dense entries (insertion order) + open addressing index, like CPython 3.7+ ---------- */
+
+void dict_alloc(rt_dict *d, int64_t sz)                  /* sz: power of two >= 8; len is kept by the caller */
+{
+    if (sz > ((int64_t)1 << 30)) rt_fail("MemoryError", "");
+    d->mask = sz - 1;
+    d->cap = sz * 2 / 3;
+    d->ent = rt_alloc((size_t)d->cap * sizeof(rt_dict_entry));
+    d->idx = rt_alloc_atomic((size_t)sz * sizeof(int32_t));
+    memset(d->idx, 0xFF, (size_t)sz * sizeof(int32_t));        /* -1: empty */
+    d->nent = 0;
+}
+
+rt_dict *rt_dict_new_cap(int64_t n)
+{
+    rt_dict *d = rt_alloc(sizeof *d);
+    int64_t sz = 8;
+    while (sz * 2 / 3 < n) sz <<= 1;
+    d->len = 0;
+    d->keykind = 0;
+    d->proxy = 0;
+    dict_alloc(d, sz);
+    return d;
+}
+
+rt_dict *rt_dict_new(void) { return rt_dict_new_cap(0); }
+
+static void dict_place_raw(rt_dict *d, rt_val key, int64_t h, rt_val value)
+{
+    uint64_t perturb = (uint64_t)h, i = perturb & (uint64_t)d->mask;
+    while (d->idx[i] >= 0) { perturb >>= 5; i = (i * 5 + perturb + 1) & (uint64_t)d->mask; }
+    d->idx[i] = (int32_t)d->nent;
+    rt_dict_entry *e = &d->ent[d->nent++];
+    e->key = key; e->value = value; e->hash = h;
+}
+
+static void dict_resize(rt_dict *d, int64_t used)
+{
+    int64_t sz = 8;
+    while (sz < used * 3) sz <<= 1;
+    rt_dict_entry *old = d->ent;
+    int64_t n = d->nent;
+    dict_alloc(d, sz);
+    for (int64_t i = 0; i < n; i++) if (old[i].key.tag != RT_T_DUMMY) dict_place_raw(d, old[i].key, old[i].hash, old[i].value);
+}
+
+int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot)   /* entry index or -1 */
+{
+    uint64_t perturb = (uint64_t)h, i = perturb & (uint64_t)d->mask;
+    for (;;) {
+        int32_t ix = d->idx[i];
+        if (ix == -1) return -1;
+        if (ix >= 0) {
+            rt_dict_entry *e = &d->ent[ix];
+            if (e->hash == h && rt_val_eq(e->key, key)) { if (pslot) *pslot = (int64_t)i; return ix; }
+        }
+        perturb >>= 5;
+        i = (i * 5 + perturb + 1) & (uint64_t)d->mask;
+    }
+}
+
+rt_bool rt_dict_lookup(rt_dict *d, rt_val key, rt_val *out)
+{
+    int64_t ix = dict_find(d, key, dict_key_hash(key), NULL);
+    if (ix < 0) return false;
+    *out = d->ent[ix].value;
+    return true;
+}
+
+rt_bool rt_dict_has(rt_dict *d, rt_val key) { return dict_find(d, key, dict_key_hash(key), NULL) >= 0; }
+
+static _Noreturn void key_error(rt_val key) { rt_fail_key(key); }
+
+rt_val rt_dict_get(rt_dict *d, rt_val key)
+{
+    rt_val v;
+    if (!rt_dict_lookup(d, key, &v)) key_error(key);
+    return v;
+}
+
+void dict_set_raw(rt_dict *d, rt_val key, rt_val v)
+{
+    int64_t h = dict_key_hash(key);
+    int kk = key.tag == RT_T_STR ? 1 : 2;
+    if (d->keykind == 0) d->keykind = kk;
+    else if (d->keykind == 1 && kk == 2) { dict_resize(d, d->len); d->keykind = 2; }   /* CPython converts a str-keyed dict on the first other key, growing it to used*3 */
+    int64_t ix = dict_find(d, key, h, NULL);
+    if (ix >= 0) { d->ent[ix].value = v; return; }
+    if (d->nent >= d->cap) dict_resize(d, d->len);                  /* CPython: GROWTH_RATE(d) = used * 3 */
+    dict_place_raw(d, key, h, v);
+    d->len++;
+}
+
+void dict_delete_raw(rt_dict *d, rt_val key)
+{
+    int64_t slot = 0;
+    int64_t ix = dict_find(d, key, dict_key_hash(key), &slot);
+    if (ix < 0) key_error(key);
+    d->idx[slot] = -2;                                           /* dummy: probing continues over it */
+    d->ent[ix].key.tag = RT_T_DUMMY;
+    d->ent[ix].key.v.i = 0;
+    d->ent[ix].value = rt_val_none();
+    d->len--;
+}
+
+void rt_dict_set(rt_dict *d, rt_val key, rt_val v)
+{
+    if (d->proxy) rt_fail("TypeError", "'mappingproxy' object does not support item assignment");
+    dict_set_raw(d, key, v);
+}
+
+void rt_dict_delete(rt_dict *d, rt_val key)
+{
+    if (d->proxy) rt_fail("TypeError", "'mappingproxy' object does not support item deletion");
+    dict_delete_raw(d, key);
+}
+
+static rt_val make_view(rt_dict *d, int kind)
+{
+    rt_view *w = rt_alloc(sizeof *w);
+    w->d = d;
+    w->kind = kind;
+    rt_val v;
+    v.tag = RT_T_VIEW;
+    v.v.w = w;
+    return v;
+}
+
+rt_val rt_dict_keys(rt_dict *d) { return make_view(d, RT_VIEW_KEYS); }
+rt_val rt_dict_values(rt_dict *d) { return make_view(d, RT_VIEW_VALUES); }
+rt_val rt_dict_items(rt_dict *d) { return make_view(d, RT_VIEW_ITEMS); }
+
+/* ---------- range value ---------- */
+
+rt_val rt_val_range(rt_int start, rt_int stop, rt_int step)
+{
+    uint64_t len = rt_range_len(start, stop, step);
+    if (len > (uint64_t)INT64_MAX) return rt_val_range_lazy(rt_pi(start), rt_pi(stop), rt_pi(step));      /* range(-2**63, 2**63 - 1) has 2**64 - 1 items: a value in CPython, only len() fails */
+    rt_range *r = rt_alloc(sizeof *r);
+    r->start = start; r->stop = stop; r->step = step; r->big = NULL;
+    r->len = len;
+    rt_val v;
+    v.tag = RT_T_RANGE;
+    v.v.r = r;
+    return v;
+}
+
+/* ---------- iteration ---------- */
+
+rt_iter iter_blank(int kind)
+{
+    rt_iter it;
+    memset(&it, 0, sizeof it);
+    it.kind = kind;
+    return it;
+}
+
+rt_iter rt_list_iter(rt_list *l) { rt_iter it = iter_blank(RT_IT_LIST); it.u.l = l; return it; }
+rt_iter rt_tuple_iter(rt_tuple *t) { rt_iter it = iter_blank(RT_IT_TUPLE); it.u.t = t; return it; }
+rt_iter rt_str_iter(rt_str s) { rt_iter it = iter_blank(RT_IT_STR); it.u.s = s; return it; }
+
+static rt_iter dict_iter_kind(rt_dict *d, int kind)
+{
+    rt_iter it = iter_blank(kind);
+    it.u.d = d;
+    it.used = d->len;
+    it.n = d->len;                                               /* items still expected */
+    return it;
+}
+
+rt_iter rt_dict_iter(rt_dict *d) { return dict_iter_kind(d, RT_IT_KEYS); }
+
+/* ---------- range with ints of any size (docs/DESIGN.md, "Big ints") ---------- */
+
+
+rt_pint rt_range_arg(rt_val v)                                           /* a range() argument held in a Value or a Num */
+{
+    if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);      /* an instance of an int subclass counts as its value (__index__) */
+    if (v.tag == RT_T_INT || v.tag == RT_T_BIG) return v;
+    if (v.tag == RT_T_BOOL) return rt_val_int(v.v.i);
+    rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
+}
+
+rt_val rt_val_range_lazy(rt_pint start, rt_pint stop, rt_pint step)
+{
+    rt_range *r = rt_alloc(sizeof *r);
+    r->start = 0; r->stop = 0; r->step = 1;
+    r->len = rt_pint_sat_u64(rt_range_len_big(start, stop, step));
+    r->big = rt_alloc(3 * sizeof(rt_val));
+    r->big[0] = start; r->big[1] = stop; r->big[2] = step;
+    rt_val v;
+    v.tag = RT_T_RANGE;
+    v.v.r = r;
+    return v;
+}
+
+rt_val rt_val_range_big(rt_pint start, rt_pint stop, rt_pint step)
+{
+    return rt_val_range_lazy(start, stop, step);
+}
+
+static rt_iter range_iter_pints(rt_pint start, rt_pint step, uint64_t n)    /* n items start + k * step */
+{
+    rt_iter it = iter_blank(RT_IT_RANGE_BIG);
+    it.u.bs = rt_alloc(2 * sizeof(rt_val));
+    it.u.bs[0] = start; it.u.bs[1] = step;
+    it.n = n > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)n;
+    return it;
+}
+
+rt_iter rt_range_iter_big(rt_pint start, rt_pint stop, rt_pint step)
+{
+    return range_iter_pints(start, step, rt_pint_sat_u64(rt_range_len_big(start, stop, step)));
+}
+
+rt_iter rt_iter_reversed_range_big(rt_pint start, rt_pint stop, rt_pint step)
+{
+    rt_pint len = rt_range_len_big(start, stop, step);
+    rt_pint last = rt_iadd(start, rt_imul(rt_isub(len, rt_pi(1)), step));      /* the last item (len 0 never reads it) */
+    return range_iter_pints(last, rt_ineg(step), rt_pint_sat_u64(len));
+}
+
+rt_iter rt_range_iter(rt_int start, rt_int stop, rt_int step)
+{
+    rt_iter it = iter_blank(RT_IT_RANGE);
+    uint64_t n = rt_range_len(start, stop, step);
+    it.start = start; it.step = step;
+    it.n = n > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)n;
+    return it;
+}
+
+rt_iter rt_val_iter(rt_val x)
+{
+    switch (x.tag) {
+    case RT_T_LIST: return rt_list_iter(x.v.l);
+    case RT_T_TUPLE: return rt_tuple_iter(x.v.t);
+    case RT_T_STR: return rt_str_iter(*x.v.s);
+    case RT_T_DICT: return rt_dict_iter(x.v.d);
+    case RT_T_SET: return rt_set_ops->iter(x.v.st);
+    case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: return rt_bytes_ops->iter(x);
+    case RT_T_VIEW:
+        return dict_iter_kind(x.v.w->d, x.v.w->kind == RT_VIEW_KEYS ? RT_IT_KEYS : x.v.w->kind == RT_VIEW_VALUES ? RT_IT_VALUES : RT_IT_ITEMS);
+    case RT_T_RANGE: {
+        rt_iter it = iter_blank(RT_IT_RANGE);
+        if (x.v.r->big) return rt_range_iter_big(x.v.r->big[0], x.v.r->big[1], x.v.r->big[2]);
+        it.start = x.v.r->start; it.step = x.v.r->step; it.n = (int64_t)x.v.r->len;
+        return it;
+    }
+    default:
+        if (x.tag == RT_T_OBJ || x.tag == RT_T_CLASS) return rt_obj_iter(x);
+        if (rt_unpack_mode) rt_fail_fmt("TypeError", "cannot unpack non-iterable %s object", tag_name(x));
+        rt_fail_fmt("TypeError", "'%s' object is not iterable", tag_name(x));
+    }
+}
+
+rt_bool rt_iter_next(rt_iter *it, rt_val *out)
+{
+    switch (it->kind) {
+    case RT_IT_LIST:
+        if (it->pos < it->u.l->len) { *out = rt_list_item(it->u.l, it->pos++); return true; }
+        it->kind = RT_IT_DONE;
+        return false;
+    case RT_IT_TUPLE:
+        if (it->pos < it->u.t->len) { *out = it->u.t->items[it->pos++]; return true; }
+        it->kind = RT_IT_DONE;
+        return false;
+    case RT_IT_STR: {
+        rt_str ch;
+        int64_t pos = it->pos;
+        if (rt_str_next(it->u.s, &pos, &ch)) { it->pos = pos; *out = rt_val_str(ch); return true; }
+        it->kind = RT_IT_DONE;
+        return false;
+    }
+    case RT_IT_KEYS: case RT_IT_VALUES: case RT_IT_ITEMS: {
+        rt_dict *d = it->u.d;
+        if (it->used != d->len) rt_fail("RuntimeError", "dictionary changed size during iteration");
+        while (it->pos < d->nent && d->ent[it->pos].key.tag == RT_T_DUMMY) it->pos++;
+        if (it->pos >= d->nent) { it->kind = RT_IT_DONE; return false; }
+        if (it->n == 0) rt_fail("RuntimeError", "dictionary keys changed during iteration");
+        it->n--;
+        const rt_dict_entry *e = &d->ent[it->pos++];
+        if (it->kind == RT_IT_KEYS) *out = e->key;
+        else if (it->kind == RT_IT_VALUES) *out = e->value;
+        else {
+            rt_tuple *t = rt_tuple_new(2);
+            t->items[0] = e->key;
+            t->items[1] = e->value;
+            *out = rt_val_tuple(t);
+        }
+        return true;
+    }
+    case RT_IT_RANGE:
+        if (it->pos < it->n) { *out = rt_val_int(rt_range_at(it->start, it->step, (uint64_t)it->pos)); it->pos++; return true; }
+        it->kind = RT_IT_DONE;
+        return false;
+    case RT_IT_SET:
+        return rt_set_ops->iter_next(it, out);
+    default:
+        return rt_iter_next_ext(it, out);
+    }
+}

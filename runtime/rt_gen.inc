@@ -1,0 +1,679 @@
+/* canopy runtime, F9: generator objects (docs/DESIGN.md "Generators"). Included by rt.c after rt_core_itertools.inc.
+ *
+ * A generator function is compiled to two C functions: the factory (the function the program calls: it allocates the heap frame, a `struct
+ * gf_N` whose first member is the rt_gen below, and returns the generator object) and the resume function, which holds the body and jumps
+ * to the point where the frame was suspended (a `switch` on rt_gen.pc whose case labels are inside the body: plain C11). The local
+ * variables of the function live in the frame, so a yield only stores pc and returns. A generator is an instance of the native class
+ * `generator`, so `for`, list(), sum(), zip() and every other consumer drive it through __iter__ / __next__ (rt_obj_iter).
+ *
+ * state: CREATED -> SUSPENDED <-> RUNNING -> DONE. An exception that leaves the body, a return and close() end it. The exception state
+ * (`rt_handled`, what a bare `raise` re-raises) belongs to the generator while it runs, as CPython's gi_exc_state does. */
+
+#define GEN_CREATED 0
+#define GEN_SUSPENDED 1
+#define GEN_RUNNING 2
+#define GEN_DONE 3
+
+static const rt_name *gen_value_name(void)
+{
+    static const rt_name *n;
+    if (!n) n = rt_name_c("value");
+    return n;
+}
+
+/* StopIteration(value): the value is `args[0]` and the attribute `.value` */
+static rt_val gen_stop_exc(rt_val value)
+{
+    rt_val args[1];
+    args[0] = value;
+    rt_val e = rt_exc_make(&rt_exc_StopIteration, value.tag == RT_T_NONE ? 0 : 1, args);
+    ntab_put((ntab **)&e.v.o->extra, gen_value_name(), value);
+    return e;
+}
+
+static _Noreturn void gen_raise_stop(rt_val value) { rt_raise_val(gen_stop_exc(value)); }
+
+/* the value a StopIteration carries: .value, else args[0], else None */
+static rt_val gen_stop_value(rt_val exc)
+{
+    const ntab_ent *x = ntab_find((const ntab *)exc.v.o->extra, gen_value_name());
+    if (x) return x->v;
+    rt_val args = ((struct rt_exc *)exc.v.o)->args;
+    if (args.tag == RT_T_TUPLE && args.v.t->len > 0) return args.v.t->items[0];
+    return rt_val_none();
+}
+
+static bool gen_is(const rt_class *c) { return c == &rt_gen_class || c == &rt_coro_class || c == &rt_agen_class; }
+
+/* what the messages call the object: generator, coroutine, async generator */
+static const char *gen_kind(const rt_gen *g)
+{
+    return g->base.cls == &rt_coro_class ? "coroutine" : g->base.cls == &rt_agen_class ? "async generator" : "generator";
+}
+
+static rt_gen *gen_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !gen_is(a[0].v.o->cls)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' for 'generator' objects doesn't apply to a '%s' object", meth, n < 1 ? "?" : tag_name(a[0]));
+    }
+    return (rt_gen *)a[0].v.o;
+}
+
+void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), const char *name)
+{
+    g->resume = resume;
+    g->pc = 0;
+    g->state = GEN_CREATED;
+    g->handled = rt_val_none();
+    g->name = name;
+}
+
+/* Raised at the point where a suspended generator resumes: throw(exc) raises exc there, close() raises GeneratorExit there. */
+void rt_gen_resume_check(int mode, rt_val sent)
+{
+    if (mode == RT_GEN_THROW) rt_raise_val(sent);
+    if (mode == RT_GEN_CLOSE) rt_raise_val(rt_val_class(&rt_exc_GeneratorExit));
+}
+
+/* Run the body until the next yield (true: *out is the yielded value) or until it ends (false: *out is the return value, None for none). */
+static bool gen_run(rt_gen *g, int mode, rt_val sent, rt_val *out)
+{
+    rt_val saved = rt_handled;
+    rt_handled = g->handled;
+    g->state = GEN_RUNNING;
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        int y = g->resume(g, mode, sent, out);
+        rt_try_pop(&t);
+        g->handled = rt_handled;
+        rt_handled = saved;
+        g->state = y ? GEN_SUSPENDED : GEN_DONE;
+        return y != 0;
+    }
+    rt_val exc = rt_try_caught(&t);
+    g->state = GEN_DONE;
+    g->handled = rt_val_none();
+    rt_handled = saved;
+    if (rt_exc_match(exc, &rt_exc_StopIteration)) {
+        /* PEP 479: a StopIteration that leaves the body is a RuntimeError caused by it */
+        rt_val args[1];
+        args[0] = rt_val_str(g->base.cls == &rt_coro_class ? RT_STR("coroutine raised StopIteration")
+                             : g->base.cls == &rt_agen_class ? RT_STR("async generator raised StopIteration") : RT_STR("generator raised StopIteration"));
+        rt_val re = rt_exc_make(&rt_exc_RuntimeError, 1, args);
+        rt_raise_from(re, exc);
+    }
+    rt_raise_again(exc);
+}
+
+/* One step with the state rules of CPython's gen_send_ex. Exhausted: (false, None). */
+static bool gen_step(rt_gen *g, int mode, rt_val sent, rt_val *out)
+{
+    *out = rt_val_none();
+    if (g->state == GEN_RUNNING) rt_fail_fmt("ValueError", "%s already executing", gen_kind(g));
+    if (g->state == GEN_DONE) {
+        if (mode == RT_GEN_THROW) rt_raise_val(sent);
+        return false;
+    }
+    if (g->state == GEN_CREATED) {
+        if (mode == RT_GEN_SEND && sent.tag != RT_T_NONE) rt_fail_fmt("TypeError", "can't send non-None value to a just-started %s", gen_kind(g));
+        if (mode != RT_GEN_SEND) {
+            g->state = GEN_DONE;
+            if (mode == RT_GEN_THROW) rt_raise_val(sent);
+            return false;
+        }
+    }
+    return gen_run(g, mode, sent, out);
+}
+
+/* close(): GeneratorExit at the suspension point; a body that yields again is a RuntimeError */
+static void gen_close_impl(rt_gen *g)
+{
+    rt_val out;
+    if (g->state == GEN_CREATED) {
+        g->state = GEN_DONE;
+        return;
+    }
+    if (g->state == GEN_DONE) return;
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        bool y = gen_step(g, RT_GEN_CLOSE, rt_val_none(), &out);
+        rt_try_pop(&t);
+        if (y) rt_fail_fmt("RuntimeError", "%s ignored GeneratorExit", gen_kind(g));
+        return;
+    }
+    rt_val exc = rt_try_caught(&t);
+    if (rt_exc_match(exc, &rt_exc_GeneratorExit) || rt_exc_match(exc, &rt_exc_StopIteration)) return;
+    rt_raise_again(exc);
+}
+
+static rt_val gen_next_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__next__");
+    rt_val out;
+    if (gen_step(g, RT_GEN_SEND, rt_val_none(), &out)) return out;
+    gen_raise_stop(out);
+}
+
+static rt_val gen_send_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "send");
+    if (n != 2) rt_fail_fmt("TypeError", "generator.send() takes exactly one argument (%d given)", (int)(n - 1));
+    rt_val out;
+    if (gen_step(g, RT_GEN_SEND, a[1], &out)) return out;
+    gen_raise_stop(out);
+}
+
+static rt_val gen_throw_exc(rt_val *a, int64_t n)
+{
+    rt_val e = a[1];
+    if (e.tag == RT_T_CLASS) {
+        rt_val args[1];
+        int64_t k = 0;
+        if (n >= 3 && a[2].tag != RT_T_NONE) {
+            if (a[2].tag == RT_T_TUPLE) return rt_val_call(e, a[2].v.t->items, a[2].v.t->len);
+            args[k++] = a[2];
+        }
+        return rt_val_call(e, args, k);
+    }
+    if (n >= 3 && a[2].tag != RT_T_NONE && a[2].tag != RT_T_OBJ) rt_fail("TypeError", "instance exception may not have a separate value");
+    return e;
+}
+
+static rt_val gen_throw_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "throw");
+    if (n < 2 || n > 4) rt_fail_fmt("TypeError", "throw expected at most 3 arguments, got %d", (int)(n - 1));
+    rt_val e = gen_throw_exc(a, n);
+    if (e.tag != RT_T_OBJ || !rt_class_is_subclass(e.v.o->cls, &rt_exc_BaseException)) {
+        rt_fail("TypeError", "exceptions must be classes or instances deriving from BaseException, not object");
+    }
+    rt_val out;
+    if (gen_step(g, RT_GEN_THROW, e, &out)) return out;
+    gen_raise_stop(out);
+}
+
+static rt_val gen_close_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "close");
+    gen_close_impl(g);
+    return rt_val_none();
+}
+
+static rt_val gen_iter_slot(rt_val *a, int64_t n)
+{
+    if (n != 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "__iter__() takes no arguments");
+    return a[0];
+}
+
+static rt_val gen_repr_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__repr__");
+    char buf[64];
+    snprintf(buf, sizeof buf, " at %p>", (void *)g);
+    size_t mark = g_sb.len;
+    sb_puts("<");
+    sb_puts(g->base.cls->name);
+    sb_puts(" object ");
+    sb_puts(g->name);
+    sb_puts(buf);
+    return rt_val_str(sb_take(mark));
+}
+
+/* `yield from`: one step of the delegation. `it` is the delegate (an iterator the generated code keeps in the frame), mode / sent say how
+ * the outer generator was resumed. true: the delegate produced *out, which the outer generator yields. false: the delegate is finished and
+ * *out is its return value (the value of the `yield from` expression). close() closes the delegate and then raises GeneratorExit here;
+ * throw() goes to the delegate's throw, or is raised here when it has none; send() of a non-None value goes to the delegate's send. */
+static bool gen_call_stop(rt_val recv, const char *meth, rt_val *args, int64_t n, rt_val *out)
+{
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val r = rt_obj_call_method(recv, rt_name_c(meth), args, n);
+        rt_try_pop(&t);
+        *out = r;
+        return true;
+    }
+    rt_val exc = rt_try_caught(&t);
+    if (rt_exc_match(exc, &rt_exc_StopIteration)) {
+        *out = gen_stop_value(exc);
+        return false;
+    }
+    rt_raise_again(exc);
+}
+
+bool rt_gen_yield_from(rt_iter *it, int mode, rt_val sent, rt_val *out)
+{
+    *out = rt_val_none();
+    bool is_obj = it->kind == RT_IT_OBJ;
+    rt_gen *g = (is_obj && gen_is(it->u.o->cls)) ? (rt_gen *)it->u.o : NULL;
+    rt_val recv = is_obj ? rt_val_obj(it->u.o) : rt_val_none();
+    if (mode == RT_GEN_CLOSE) {
+        if (g) {
+            gen_close_impl(g);
+        } else if (is_obj) {
+            rt_val f;
+            if (attr_lookup(recv, rt_name_c("close"), &f)) rt_val_call(f, NULL, 0);
+        }
+        rt_raise_val(rt_val_class(&rt_exc_GeneratorExit));
+    }
+    if (mode == RT_GEN_THROW) {
+        if (g) return gen_step(g, RT_GEN_THROW, sent, out);
+        rt_val f;
+        if (is_obj && attr_lookup(recv, rt_name_c("throw"), &f)) return gen_call_stop(recv, "throw", &sent, 1, out);
+        rt_raise_val(sent);
+    }
+    if (g) return gen_step(g, RT_GEN_SEND, sent, out);
+    if (is_obj) {
+        if (sent.tag == RT_T_NONE) return gen_call_stop(recv, "__next__", NULL, 0, out);
+        return gen_call_stop(recv, "send", &sent, 1, out);
+    }
+    if (sent.tag != RT_T_NONE) rt_fail_fmt("AttributeError", "'%s' object has no attribute 'send'", "iterator");
+    return rt_iter_next(it, out) != 0;
+}
+
+/* ---------- iter() and next() ---------- */
+
+/* iter(x) of a value that is not an iterator itself: an object that holds the rt_iter. The class name is CPython's (list_iterator, ...). */
+typedef struct rt_iterwrap {
+    rt_obj base;
+    rt_iter it;
+    rt_val callable, sentinel;   /* iter(callable, sentinel) */
+    int mode;                    /* 0 plain, 1 callable / sentinel, 2 finished */
+} rt_iterwrap;
+
+static rt_class iw_cls_list, iw_cls_tuple, iw_cls_str, iw_cls_dict, iw_cls_set, iw_cls_range, iw_cls_generic, iw_cls_call;
+static rt_class iw_cls_enum, iw_cls_zip, iw_cls_rev, iw_cls_longrange;
+
+static bool iw_is(const rt_class *c)
+{
+    return c == &iw_cls_list || c == &iw_cls_tuple || c == &iw_cls_str || c == &iw_cls_dict || c == &iw_cls_set || c == &iw_cls_range ||
+           c == &iw_cls_generic || c == &iw_cls_call || c == &iw_cls_enum || c == &iw_cls_zip || c == &iw_cls_rev || c == &iw_cls_longrange;
+}
+
+static rt_iterwrap *iw_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !iw_is(a[0].v.o->cls)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires an iterator object", meth);
+    }
+    return (rt_iterwrap *)a[0].v.o;
+}
+
+static rt_val iw_next(rt_val *a, int64_t n)
+{
+    rt_iterwrap *w = iw_self(a, n, "__next__");
+    rt_val out;
+    if (w->mode == 2) gen_raise_stop(rt_val_none());
+    if (w->mode == 1) {
+        rt_val r = rt_val_call(w->callable, NULL, 0);
+        if (rt_val_eq(r, w->sentinel)) {
+            w->mode = 2;
+            gen_raise_stop(rt_val_none());
+        }
+        return r;
+    }
+    if (rt_iter_next(&w->it, &out)) return out;
+    w->mode = 2;
+    gen_raise_stop(rt_val_none());
+}
+
+static rt_val iw_repr(rt_val *a, int64_t n)
+{
+    rt_iterwrap *w = iw_self(a, n, "__repr__");
+    char buf[64];
+    snprintf(buf, sizeof buf, " object at %p>", (void *)w);
+    size_t mark = g_sb.len;
+    sb_putc('<');
+    sb_puts(w->base.cls->name);
+    sb_puts(buf);
+    return rt_val_str(sb_take(mark));
+}
+
+static rt_func iwf_next = { .fn = iw_next, .name = "iterator.__next__", .nparams = -1 };
+static rt_func iwf_iter = { .fn = gen_iter_slot, .name = "iterator.__iter__", .nparams = -1 };
+static rt_func iwf_repr = { .fn = iw_repr, .name = "iterator.__repr__", .nparams = -1 };
+#define IW_SLOTS(var) static rt_slot var[] = { { .name = "__iter__", .fn = { RT_T_FUNC, { .fn = &iwf_iter } }, .set = 1 }, \
+    { .name = "__next__", .fn = { RT_T_FUNC, { .fn = &iwf_next } }, .set = 1 }, { .name = "__repr__", .fn = { RT_T_FUNC, { .fn = &iwf_repr } }, .set = 1 } }
+IW_SLOTS(iw_slots_list); IW_SLOTS(iw_slots_tuple); IW_SLOTS(iw_slots_str); IW_SLOTS(iw_slots_dict); IW_SLOTS(iw_slots_set);
+IW_SLOTS(iw_slots_range); IW_SLOTS(iw_slots_generic); IW_SLOTS(iw_slots_call);
+IW_SLOTS(iw_slots_enum); IW_SLOTS(iw_slots_zip); IW_SLOTS(iw_slots_rev);
+#define IW_CLASS(var, sl, label) var = (rt_class){ .name = label, .slots = sl, .nslots = 3, .size = sizeof(rt_iterwrap) }
+
+static void iw_init(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    IW_CLASS(iw_cls_list, iw_slots_list, "list_iterator");
+    IW_CLASS(iw_cls_tuple, iw_slots_tuple, "tuple_iterator");
+    IW_CLASS(iw_cls_str, iw_slots_str, "str_ascii_iterator");
+    IW_CLASS(iw_cls_dict, iw_slots_dict, "dict_keyiterator");
+    IW_CLASS(iw_cls_set, iw_slots_set, "set_iterator");
+    IW_CLASS(iw_cls_range, iw_slots_range, "range_iterator");
+    IW_CLASS(iw_cls_longrange, iw_slots_range, "longrange_iterator");
+    IW_CLASS(iw_cls_generic, iw_slots_generic, "iterator");
+    IW_CLASS(iw_cls_call, iw_slots_call, "callable_iterator");
+    IW_CLASS(iw_cls_enum, iw_slots_enum, "enumerate");
+    IW_CLASS(iw_cls_zip, iw_slots_zip, "zip");
+    IW_CLASS(iw_cls_rev, iw_slots_rev, "reversed");
+}
+
+/* iter(x): x.__iter__() of an object (it must return an iterator), an iterator object for a built-in container */
+rt_val rt_iter_builtin(rt_val x, int has_sentinel, rt_val sentinel)
+{
+    iw_init();
+    if (has_sentinel) {
+        rt_val f;
+        if (x.tag != RT_T_FUNC && x.tag != RT_T_BOUND && x.tag != RT_T_CLASS && !(x.tag == RT_T_OBJ && attr_lookup(x, rt_name_c("__call__"), &f))) rt_fail("TypeError", "iter(v, w): v must be callable");
+        rt_iterwrap *w = (rt_iterwrap *)rt_obj_new(&iw_cls_call, sizeof(rt_iterwrap));
+        w->callable = x;
+        w->sentinel = sentinel;
+        w->mode = 1;
+        return rt_val_obj(&w->base);
+    }
+    if (x.tag == RT_T_OBJ || x.tag == RT_T_CLASS) {
+        if (x.tag == RT_T_OBJ && (x.v.o->cls == &rt_gen_class || iw_is(x.v.o->cls))) return x;
+        rt_iter it = rt_obj_iter(x);
+        if (it.kind == RT_IT_OBJ) return rt_val_obj(it.u.o);
+        rt_iterwrap *pw = (rt_iterwrap *)rt_obj_new(&iw_cls_generic, sizeof(rt_iterwrap));      /* an instance of a class deriving from list, dict ...: its own value's iterator */
+        pw->it = it;
+        return rt_val_obj(&pw->base);
+    }
+    rt_class *c = &iw_cls_generic;
+    switch (x.tag) {
+    case RT_T_LIST: c = &iw_cls_list; break;
+    case RT_T_TUPLE: c = &iw_cls_tuple; break;
+    case RT_T_STR: c = &iw_cls_str; break;
+    case RT_T_DICT: c = &iw_cls_dict; break;
+    case RT_T_SET: c = &iw_cls_set; break;
+    case RT_T_RANGE: c = x.v.r->big ? &iw_cls_longrange : &iw_cls_range; break;
+    default: break;
+    }
+    rt_iter it = rt_val_iter(x);
+    rt_iterwrap *w = (rt_iterwrap *)rt_obj_new(c, sizeof(rt_iterwrap));
+    w->it = it;
+    return rt_val_obj(&w->base);
+}
+
+/* enumerate(...) / zip(...) / reversed(...) used as a value: the rt_iter the compiler built, in an object (kind 0 enumerate, 1 zip, 2 reversed) */
+rt_val rt_iter_wrap(rt_iter it, int kind)
+{
+    iw_init();
+    rt_iterwrap *w = (rt_iterwrap *)rt_obj_new(kind == 0 ? &iw_cls_enum : kind == 1 ? &iw_cls_zip : &iw_cls_rev, sizeof(rt_iterwrap));
+    w->it = it;
+    return rt_val_obj(&w->base);
+}
+
+/* the with statement: the parser's try/except/finally calls these three (docs/DESIGN.md "Generators", with) */
+rt_val rt_with_enter(rt_val mgr)
+{
+    rt_val f;
+    bool bind;
+    const rt_name *en = rt_name_c("__enter__");
+    const rt_name *xn = rt_name_c("__exit__");
+    bool has_e = mgr.tag == RT_T_OBJ && obj_find(mgr, en, &f, &bind);
+    bool has_x = mgr.tag == RT_T_OBJ && obj_find(mgr, xn, &f, &bind);
+    if (!has_x) rt_fail_fmt("TypeError", "'%s' object does not support the context manager protocol (missed __exit__ method)", tag_name(mgr));
+    if (!has_e) rt_fail_fmt("TypeError", "'%s' object does not support the context manager protocol (missed __enter__ method)", tag_name(mgr));
+    return rt_obj_call_method(mgr, en, NULL, 0);
+}
+
+rt_bool rt_with_exit(rt_val mgr, rt_val exc)
+{
+    rt_val a[3];
+    a[0] = rt_val_type(exc);
+    a[1] = exc;
+    a[2] = rt_val_none();
+    return rt_val_truthy(rt_obj_call_method(mgr, rt_name_c("__exit__"), a, 3));
+}
+
+rt_val rt_with_exit_none(rt_val mgr)
+{
+    rt_val a[3];
+    a[0] = rt_val_none();
+    a[1] = rt_val_none();
+    a[2] = rt_val_none();
+    (void)rt_obj_call_method(mgr, rt_name_c("__exit__"), a, 3);
+    return rt_val_none();
+}
+
+/* next(it) / next(it, default) */
+rt_val rt_next_builtin(rt_val it, int has_default, rt_val dflt)
+{
+    rt_val f;
+    if (it.tag != RT_T_OBJ || !mro_method(it.v.o->cls, rt_name_c("__next__"), &f)) {
+        rt_fail_fmt("TypeError", "'%s' object is not an iterator", tag_name(it));
+    }
+    rt_val out;
+    if (it.v.o->cls == &rt_gen_class) {
+        if (gen_step((rt_gen *)it.v.o, RT_GEN_SEND, rt_val_none(), &out)) return out;
+        if (has_default) return dflt;
+        gen_raise_stop(out);
+    }
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val r = call_self(f, it, NULL, 0);
+        rt_try_pop(&t);
+        return r;
+    }
+    rt_val exc = rt_try_caught(&t);
+    if (has_default && rt_exc_match(exc, &rt_exc_StopIteration)) return dflt;
+    rt_raise_again(exc);
+}
+
+/* ---------- coroutines (async def) and async generators ---------- */
+
+/* A coroutine is a generator frame of the class `coroutine`: no __iter__ / __next__, driven by send() / throw() / close() (by whatever event loop
+ * the program has), awaited with `await`, which delegates to it as `yield from` does. An async generator is a frame of the class
+ * `async_generator`: its `yield v` hands rt_agen_wrap(v) to the one that drives the frame, while an `await` passes the awaited object's own
+ * suspensions through, so __anext__() / asend() / athrow() / aclose() return an awaitable (rt_aw) that runs the frame until the next wrapped value. */
+typedef struct rt_aw {
+    rt_obj base;
+    rt_gen *g;
+    int kind;       /* 0 __anext__ / asend, 1 athrow, 2 aclose */
+    int started, done;
+    rt_val arg;
+} rt_aw;
+typedef struct rt_agen_wrapped {
+    rt_obj base;
+    rt_val v;
+} rt_agen_wrapped;
+
+static rt_class aw_class, agen_wrapped_class;
+
+rt_val rt_agen_wrap(rt_val v)
+{
+    rt_agen_wrapped *w = (rt_agen_wrapped *)rt_obj_new(&agen_wrapped_class, sizeof(rt_agen_wrapped));
+    w->v = v;
+    return rt_val_obj(&w->base);
+}
+
+static rt_val aw_make(rt_gen *g, int kind, rt_val arg)
+{
+    rt_aw *w = (rt_aw *)rt_obj_new(&aw_class, sizeof(rt_aw));
+    w->g = g;
+    w->kind = kind;
+    w->arg = arg;
+    return rt_val_obj(&w->base);
+}
+
+static rt_aw *aw_self(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &aw_class) rt_fail("TypeError", "descriptor requires an 'async_generator_asend' object");
+    return (rt_aw *)a[0].v.o;
+}
+
+static rt_val aw_step(rt_aw *w, int mode, rt_val sent)
+{
+    rt_val out;
+    if (w->done) rt_fail("RuntimeError", "cannot reuse already awaited __anext__()/asend()");
+    if (w->kind == 2) {
+        w->done = 1;
+        gen_close_impl(w->g);
+        gen_raise_stop(rt_val_none());
+    }
+    if (!w->started) {
+        w->started = 1;
+        if (mode == RT_GEN_SEND) {
+            if (w->kind == 1) mode = RT_GEN_THROW;
+            sent = w->arg;
+        }
+    }
+    if (!gen_step(w->g, mode, sent, &out)) {
+        w->done = 1;
+        rt_raise_val(rt_val_class(&rt_exc_StopAsyncIteration));
+    }
+    if (out.tag == RT_T_OBJ && out.v.o->cls == &agen_wrapped_class) {
+        w->done = 1;
+        gen_raise_stop(((rt_agen_wrapped *)out.v.o)->v);
+    }
+    return out;
+}
+
+static rt_val aw_next_slot(rt_val *a, int64_t n) { return aw_step(aw_self(a, n), RT_GEN_SEND, rt_val_none()); }
+static rt_val aw_send_slot(rt_val *a, int64_t n)
+{
+    rt_aw *w = aw_self(a, n);
+    if (n != 2) rt_fail("TypeError", "send() takes exactly one argument");
+    return aw_step(w, RT_GEN_SEND, a[1]);
+}
+static rt_val aw_throw_slot(rt_val *a, int64_t n)
+{
+    rt_aw *w = aw_self(a, n);
+    if (n < 2 || n > 4) rt_fail("TypeError", "throw expected at most 3 arguments");
+    return aw_step(w, RT_GEN_THROW, gen_throw_exc(a, n));
+}
+static rt_val aw_close_slot(rt_val *a, int64_t n)
+{
+    rt_aw *w = aw_self(a, n);
+    w->done = 1;
+    return rt_val_none();
+}
+
+static rt_val agen_anext_slot(rt_val *a, int64_t n) { return aw_make(gen_self(a, n, "__anext__"), 0, rt_val_none()); }
+static rt_val agen_asend_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "asend");
+    if (n != 2) rt_fail("TypeError", "asend() takes exactly one argument");
+    return aw_make(g, 0, a[1]);
+}
+static rt_val agen_athrow_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "athrow");
+    if (n < 2 || n > 4) rt_fail("TypeError", "athrow expected at most 3 arguments");
+    return aw_make(g, 1, gen_throw_exc(a, n));
+}
+static rt_val agen_aclose_slot(rt_val *a, int64_t n) { return aw_make(gen_self(a, n, "aclose"), 2, rt_val_none()); }
+
+/* await x: the iterator that `await` delegates to */
+rt_iter rt_await_iter(rt_val x)
+{
+    rt_iter it;
+    memset(&it, 0, sizeof it);
+    it.kind = RT_IT_OBJ;
+    if (x.tag == RT_T_OBJ) {
+        const rt_class *c = x.v.o->cls;
+        rt_val f;
+        bool bind;
+        if (c == &rt_coro_class || c == &aw_class) {
+            it.u.o = x.v.o;
+            return it;
+        }
+        if (obj_find(x, rt_name_c("__await__"), &f, &bind)) {
+            rt_val r = rt_obj_call_method(x, rt_name_c("__await__"), NULL, 0);
+            if (r.tag != RT_T_OBJ || !mro_method(r.v.o->cls, rt_name_c("__next__"), &f)) {
+                rt_fail_fmt("TypeError", "__await__() returned non-iterator of type '%s'", tag_name(r));
+            }
+            it.u.o = r.v.o;
+            return it;
+        }
+    }
+    rt_fail_fmt("TypeError", "'%s' object can't be used in 'await' expression", tag_name(x));
+}
+
+/* async with: the awaitables of __aenter__ / __aexit__ (the compiled code awaits them) */
+rt_val rt_with_aenter(rt_val mgr)
+{
+    rt_val f;
+    bool bind;
+    const rt_name *en = rt_name_c("__aenter__");
+    bool has_e = mgr.tag == RT_T_OBJ && obj_find(mgr, en, &f, &bind);
+    bool has_x = mgr.tag == RT_T_OBJ && obj_find(mgr, rt_name_c("__aexit__"), &f, &bind);
+    if (!has_x) rt_fail_fmt("TypeError", "'%s' object does not support the asynchronous context manager protocol (missed __aexit__ method)", tag_name(mgr));
+    if (!has_e) rt_fail_fmt("TypeError", "'%s' object does not support the asynchronous context manager protocol (missed __aenter__ method)", tag_name(mgr));
+    return rt_obj_call_method(mgr, en, NULL, 0);
+}
+
+rt_val rt_with_aexit(rt_val mgr, rt_val exc)
+{
+    rt_val a[3];
+    a[0] = rt_val_type(exc);
+    a[1] = exc;
+    a[2] = rt_val_none();
+    return rt_obj_call_method(mgr, rt_name_c("__aexit__"), a, 3);
+}
+
+rt_val rt_with_aexit_none(rt_val mgr)
+{
+    rt_val a[3];
+    a[0] = rt_val_none();
+    a[1] = rt_val_none();
+    a[2] = rt_val_none();
+    return rt_obj_call_method(mgr, rt_name_c("__aexit__"), a, 3);
+}
+
+/* async for: aiter(x) and the awaitable of anext(it) */
+rt_val rt_aiter(rt_val x)
+{
+    rt_val f;
+    bool bind;
+    if (x.tag != RT_T_OBJ || !obj_find(x, rt_name_c("__aiter__"), &f, &bind)) {
+        rt_fail_fmt("TypeError", "'async for' requires an object with __aiter__ method, got %s", tag_name(x));
+    }
+    rt_val r = rt_obj_call_method(x, rt_name_c("__aiter__"), NULL, 0);
+    if (r.tag != RT_T_OBJ || !obj_find(r, rt_name_c("__anext__"), &f, &bind)) {
+        rt_fail_fmt("TypeError", "'async for' received an object from __aiter__ that does not implement __anext__: %s", tag_name(r));
+    }
+    return r;
+}
+
+rt_val rt_anext(rt_val it)
+{
+    return rt_obj_call_method(it, rt_name_c("__anext__"), NULL, 0);
+}
+
+#define GEN_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
+GEN_FUNC(gnf_next, gen_next_slot, "generator.__next__");
+GEN_FUNC(gnf_send, gen_send_slot, "generator.send");
+GEN_FUNC(gnf_throw, gen_throw_slot, "generator.throw");
+GEN_FUNC(gnf_close, gen_close_slot, "generator.close");
+GEN_FUNC(gnf_iter, gen_iter_slot, "generator.__iter__");
+GEN_FUNC(gnf_repr, gen_repr_slot, "generator.__repr__");
+#define GEN_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+static rt_slot gen_slots[] = { GEN_SLOT("__iter__", gnf_iter), GEN_SLOT("__next__", gnf_next), GEN_SLOT("send", gnf_send),
+                               GEN_SLOT("throw", gnf_throw), GEN_SLOT("close", gnf_close), GEN_SLOT("__repr__", gnf_repr) };
+rt_class rt_gen_class = { .name = "generator", .slots = gen_slots, .nslots = 6, .size = sizeof(rt_gen) };
+
+GEN_FUNC(cof_wrapped_repr, gen_repr_slot, "async_generator_wrapped_value.__repr__");
+static rt_slot wrapped_slots[] = { GEN_SLOT("__repr__", cof_wrapped_repr) };
+GEN_FUNC(cof_aiter, gen_iter_slot, "async_generator.__aiter__");
+GEN_FUNC(cof_anext, agen_anext_slot, "async_generator.__anext__");
+GEN_FUNC(cof_asend, agen_asend_slot, "async_generator.asend");
+GEN_FUNC(cof_athrow, agen_athrow_slot, "async_generator.athrow");
+GEN_FUNC(cof_aclose, agen_aclose_slot, "async_generator.aclose");
+GEN_FUNC(cof_awnext, aw_next_slot, "async_generator_asend.__next__");
+GEN_FUNC(cof_awsend, aw_send_slot, "async_generator_asend.send");
+GEN_FUNC(cof_awthrow, aw_throw_slot, "async_generator_asend.throw");
+GEN_FUNC(cof_awclose, aw_close_slot, "async_generator_asend.close");
+GEN_FUNC(cof_awiter, gen_iter_slot, "async_generator_asend.__iter__");
+static rt_slot coro_slots[] = { GEN_SLOT("send", gnf_send), GEN_SLOT("throw", gnf_throw), GEN_SLOT("close", gnf_close), GEN_SLOT("__repr__", gnf_repr) };
+static rt_slot agen_slots[] = { GEN_SLOT("__aiter__", cof_aiter), GEN_SLOT("__anext__", cof_anext), GEN_SLOT("asend", cof_asend),
+                                GEN_SLOT("athrow", cof_athrow), GEN_SLOT("aclose", cof_aclose), GEN_SLOT("__repr__", gnf_repr) };
+static rt_slot aw_slots[] = { GEN_SLOT("__await__", cof_awiter), GEN_SLOT("__iter__", cof_awiter), GEN_SLOT("__next__", cof_awnext),
+                              GEN_SLOT("send", cof_awsend), GEN_SLOT("throw", cof_awthrow), GEN_SLOT("close", cof_awclose) };
+rt_class rt_coro_class = { .name = "coroutine", .slots = coro_slots, .nslots = 4, .size = sizeof(rt_gen) };
+rt_class rt_agen_class = { .name = "async_generator", .slots = agen_slots, .nslots = 6, .size = sizeof(rt_gen) };
+static rt_class aw_class = { .name = "async_generator_asend", .slots = aw_slots, .nslots = 6, .size = sizeof(rt_aw) };
+static rt_class agen_wrapped_class = { .name = "async_generator_wrapped_value", .slots = wrapped_slots, .nslots = 1, .size = sizeof(rt_agen_wrapped) };
