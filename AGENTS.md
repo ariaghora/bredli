@@ -9,7 +9,7 @@ Canopy is an ahead-of-time Python-to-C11 compiler written in Odin targeting CPyt
 - `tests/` — Differential test harness (`run_tests.py`), strict C11 portability checker (`portable_native.py`), and test suites (`run/`, `dynamic/`, `multi/`, `warnings/`, `codon_gap/`, `reject/`, `runtime_errors/`).
 - `bench/` — Benchmark programs and comparison scripts (`compare.py`).
 - `tools/` — Runtime table generators (`gen_attr_names.py`, `gen_codec_tables.py`, `gen_unicode_tables.py`) and resource-limited runner (`run_limited.py`).
-- `docs/` — Architecture and compiler contract (`DESIGN.md`), gap register (`GAPS.md`), status notes (`STATUS.md`), stdlib survey (`STDLIB_SURVEY.md`), and compiler comparisons.
+- `docs/` — Architecture and compiler contract (`DESIGN.md`) and gap register (`GAPS.md`).
 
 ## Build & test
 
