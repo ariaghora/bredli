@@ -34,7 +34,6 @@ canopy prog.py -Werror    # makes warnings errors (exit 1, no binary written)
 
 Without `-o` (and without `--emit-c`, `--dump-tokens` or `--dump-ast`) the executable is named after the source file without its extension. canopy refuses to run when that name would be the source file itself (an input with no extension, such as `canopy prog`); give `-o` then. Windows is only a naming convention so far: canopy has not been built or tested there.
 
-<!-- dowel:claim key=pep604-annotations-readme kind=derived_fact supports=entity-0dfa0627f0a2b958,entity-6e2f5465f00f73b5,entity-1312ff059d1928c1,entity-2bb7e46ab3327812,entity-309c30d2a692ad35,entity-1c63874209a68bd6,entity-e1e0917ad41c6622 -->
 Annotations accept `int`, `float`, `bool`, `str`, `None`, `list`, `list[X]`, `dict[K, V]`, `tuple[...]`,
 `set[T]`, `bytes`, `bytearray`, `memoryview`, `Union[...]`, `Optional[X]`, a class name, and the PEP 604 spellings `X | Y` and `X | None` (any
 number of members, duplicates allowed, no `typing` import needed; `X | None` and `None | X` mean
