@@ -1,25 +1,51 @@
 # AGENTS.md
 
-## Check before verdict
+Canopy is an ahead-of-time Python-to-C11 compiler written in Odin targeting CPython 3.15 semantics.
 
-This rule applies to every agent, including task agents and the planner (Peg).
+## Repository layout
 
-Every verdict, table row, count, benchmark number, "passes" or "fails", "works" or "doesn't work", or "same as python3" claim must come from a check you ran in this same turn. Run the check on the exact code or binary the claim is about: repository head, a named revision, or the installed `canopy`, and say which one. Show the exact command you ran and quote its real output.
+- `src/` — Odin compiler stages (lexer, parser, checker, emitter, module loader, C build driver, runtime unit cache).
+- `runtime/` — ISO C11 runtime library (`rt.h`, `rt.c`, split `rt_*.c`/`.inc` units, and native stdlib cores `rt_core_*.c`/`.inc`). Embedded into the `canopy` binary at build time via `#load_directory("../runtime")`.
+- `tests/` — Differential test harness (`run_tests.py`), strict C11 portability checker (`portable_native.py`), and test suites (`run/`, `dynamic/`, `multi/`, `warnings/`, `codon_gap/`, `reject/`, `runtime_errors/`).
+- `bench/` — Benchmark programs and comparison scripts (`compare.py`).
+- `tools/` — Runtime table generators (`gen_attr_names.py`, `gen_codec_tables.py`, `gen_unicode_tables.py`) and resource-limited runner (`run_limited.py`).
+- `docs/` — Architecture and compiler contract (`DESIGN.md`), gap register (`GAPS.md`), status notes (`STATUS.md`), stdlib survey (`STDLIB_SURVEY.md`), and compiler comparisons.
 
-A claim taken from another agent's report, an earlier turn, docs, or memory is not a fact. Re-run it before you present it. If you cannot re-run it, label it "not checked" and say where it came from.
+## Build & test
 
-Show comparisons as expected vs observed, side by side, one row per case, with the real observed output.
+```sh
+# Build the compiler (produces ./canopy)
+odin build src -out:canopy -vet -strict-style
 
-Check before you write. Never present a result and correct it later in the same answer. Write it once, after checking.
+# Build and install to /usr/local/bin/canopy (use --prefix DIR for a custom prefix)
+sh install.sh
 
-If you can check a claim with the tools and time you have, check it before you report. Run a build that exists, compile the program, run `python3`, read the file, grep. Skipping a possible check is not allowed, and "not checked" is not an acceptable label for it. This includes re-running a cheap check that another agent reported, when your answer depends on it.
+# Run targeted differential tests by substring or group
+# Groups: run, multi, warnings, dynamic, gap, reject, runtime, smoke, lexer, mypy, limits, portable
+python3 tests/run_tests.py -k <substr>
+python3 tests/run_tests.py --only run -k <substr>
 
-Report what you cannot check, not what you did not check. "Not checked" is only for what cannot be checked, and it says why it cannot: it needs the person's sudo, another platform such as Linux, hardware that is not present, or a process another task holds. "I didn't have time", "I didn't run it this turn" and "out of scope of my run" are not reasons. Say "not checked" plainly for what cannot be checked, so it is not implied to work.
+# Run the full differential test suite against python3
+python3 tests/run_tests.py
 
-## Keep the gap list current
+# Run strict ISO C11 portability checks (-std=c11 -pedantic-errors -Wall -Wextra -Werror -O2)
+python3 tests/portable_native.py
+python3 tests/portable_native.py -k <substr>
+```
 
-Every agent, task agents and the planner (Peg) alike, keeps `docs/GAPS.md` current. When work finds a gap, rejects a construct, or the person names something to implement later, add a line to `docs/GAPS.md` in the same change. When work closes a gap, remove its line in the same change. Do not leave gaps only in a milestone section or a report.
+Because `canopy` embeds `runtime/` at build time, rebuild `canopy` after editing files in `runtime/` (or set `CANOPY_RUNTIME=runtime` while iterating locally).
 
-A gap line never says or implies that the person approved it unless the person decided it. Every line in `docs/GAPS.md` ends with who decided it: **"Decided by the person"** plus a few words quoting their recorded decision, used only when the line matches a decision the person recorded; otherwise **"Not decided: agent's choice, open"**. Never write "(decided)", "accepted", "approved", "agreed" or anything like them on a line the person did not choose, and never turn silence or a missing objection into approval. Group headings say what canopy does (compiles but differs, compile error, ...), not that the gap was accepted. The groups where canopy compiles a program but its stdout or exit code can differ from `python3` come first in the file, because they are the most dangerous.
+## Engineering invariants
 
-Reports and replies to the person follow the same wording. When you list a gap, or a choice you made where nothing settled it, say it is your choice and still open, and do not describe it as accepted by or agreed with the person. If the person's decision is not in the record, say you could not find it instead of calling the line decided.
+- **Correctness over coverage:** Every accepted program must match `python3`'s stdout and exit code. Rejecting an unsupported construct with a compile error is always preferable to a silent behavioral difference.
+- **CPython 3.15 parity:** Standard-library behavior comes from compiling CPython's own `Lib/` `.py` files alongside native C cores for C-backed modules. Never hand-port `.py` stdlib modules into C.
+- **Portable ISO C11:** Both `runtime/` and generated C must compile cleanly under `-std=c11 -pedantic-errors -Wall -Wextra -Werror` with no GCC or Clang extensions.
+- **Modular runtime:** Keep native stdlib cores in isolated runtime translation units (`runtime/rt_core_*.c`/`.inc`, registered in `src/cache.odin`) so programs that do not import them pay zero binary-size cost.
+
+## Verification & docs hygiene
+
+- **Verify against the current build:** Back every pass/fail result, count, or benchmark claim with a check run on the exact binary or revision being reported, citing the command and observed output.
+- **No unverified carry-over:** Re-run checks instead of repeating figures from docs, memory, or earlier runs. Show behavioral comparisons as expected vs. observed side by side using real captured output.
+- **Scope checks honestly:** Run every applicable check available in the environment. Label an item "not checked" only when it genuinely cannot run locally (e.g., Linux-only checks on macOS or `sudo`-gated installs), and state why.
+- **Keep `docs/GAPS.md` current:** Update `docs/GAPS.md` in the same change whenever a gap is discovered, introduced, or closed. Keep silent behavioral differences (compiles cleanly but differs from `python3`) listed first.
+- **Mark open choices explicitly:** Record unapproved design choices and gap entries as open rather than decided or accepted unless explicitly decided by the maintainer.
