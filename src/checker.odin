@@ -863,7 +863,7 @@ ck_activate :: proc(idx: int) {
 // long as the function never calls that name: a call `str(x)` would mean the builtin to this compiler and the parameter to CPython.
 ck_lib_shadow_ok :: proc(fnode: u32, pname: u32) -> bool {
 	nd := nodes[fnode]
-	if !source_is_combined || !ld_in_lib(path_at(nd.pos)) {
+	if !ld_pos_is_lib_or_tp(nd.pos) {
 		return false
 	}
 	unit := unit_of_pos(nd.pos)
@@ -1865,7 +1865,7 @@ ck_dynamic_call :: proc(n: u32) -> Type_Id {
 		ck_expr(kws[k], false)
 	}
 	if ct != TY_INVALID && ct != TY_VALUE && types[ct].kind != .Class_Obj {
-		if types[ct].kind == .None && source_is_combined && ld_in_lib(path_at(nd.pos)) {
+		if types[ct].kind == .None && ld_pos_is_lib_or_tp(nd.pos) {
 			return TY_VALUE
 		}
 		return ck_terr(nd.pos, "'%s' object is not callable", ck_pyname(ct))
@@ -2913,7 +2913,7 @@ ck_check_calls :: proc() {
 					if fi == root {
 						fatal(site.pos, "function '%s' is called before its definition has executed (a module-level call runs the body at that point)", root_name)
 					}
-					if source_is_combined && ld_in_lib(path_at(nodes[fn.node].pos)) {
+					if ld_pos_is_lib_or_tp(nodes[fn.node].pos) {
 						continue
 					}
 					fatal(site.pos, "call to '%s' runs '%s' (reachable through calls), which is defined later in the file than this call", root_name, fn_name)
@@ -2927,7 +2927,7 @@ ck_check_calls :: proc() {
 						if fi == root {
 							fatal(site.pos, "call to '%s' reads the module variable '%s', which is not definitely assigned at this point", root_name, var_name)
 						}
-						if source_is_combined && ld_in_lib(path_at(nodes[fn.node].pos)) {
+						if ld_pos_is_lib_or_tp(nodes[fn.node].pos) {
 							continue // a function of a Lib module: the analysis follows every function that is ever a value, which CPython's run does not
 						}
 						if root < 0 {
@@ -3105,7 +3105,7 @@ ck_check_assigned :: proc(n: u32, sym: u32) {
 	nodes[n].flags -= {.Maybe_Unbound}
 	if ck_flow.dead || ck_bits_has(ck_flow.must[:], sym) {
 		if symbols[sym].type == TY_INVALID && ck_strict {
-			if source_is_combined && ld_in_lib(path_at(nd.pos)) {
+			if ld_pos_is_lib_or_tp(nd.pos) {
 				ck_widen(sym, TY_VALUE)
 				return
 			}
@@ -3115,7 +3115,7 @@ ck_check_assigned :: proc(n: u32, sym: u32) {
 	}
 	if ck_bits_has(ck_flow.may[:], sym) {
 		if symbols[sym].type == TY_INVALID && ck_strict {
-			if source_is_combined && ld_in_lib(path_at(nd.pos)) {
+			if ld_pos_is_lib_or_tp(nd.pos) {
 				ck_widen(sym, TY_VALUE)
 				nodes[n].flags += {.Maybe_Unbound}
 				return
@@ -3215,12 +3215,12 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 			return TY_FLOAT
 		}
 		if s.builtin == .Math_Fn {
-			if source_is_combined && ld_in_lib(path_at(nd.pos)) && ck_math_value_lambda(n, Math_Fn(s.node)) {
+			if ld_pos_is_lib_or_tp(nd.pos) && ck_math_value_lambda(n, Math_Fn(s.node)) {
 				return ck_lambda(n)
 			}
 			fatal(nd.pos, "module function '%s' cannot be used as a value: call it directly", intern_get(nd.a))
 		}
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) && ck_builtin_value_lambda(n) {
+		if ld_pos_is_lib_or_tp(nd.pos) && ck_builtin_value_lambda(n) {
 			return ck_lambda(n)
 		}
 		if s.builtin != .None {
@@ -3307,7 +3307,7 @@ ck_target :: proc(target: u32) -> u32 {
 // unannotated one takes the join of all its values.
 ck_assign :: proc(target: u32, vt: Type_Id, assigned: bool) {
 	sym := ck_target(target)
-	vtype := TY_VALUE if vt == TY_VIEW && source_is_combined && ld_in_lib(path_at(nodes[target].pos)) else vt
+	vtype := TY_VALUE if vt == TY_VIEW && ld_pos_is_lib_or_tp(nodes[target].pos) else vt
 	if ck_declared[sym] {
 		if vtype == TY_VIEW {
 			ck_unsupported(nodes[target].pos, "a dict view can only be assigned to an unannotated variable that holds nothing but dict views (a view that ends up in a declared or mixed-type variable would reach the set operators of a Value, which canopy does not have)")
@@ -3860,7 +3860,7 @@ ck_aug_binary_type :: proc(op: Op, lt, rt: Type_Id, lhs, rhs: u32, pos: u32) -> 
 		if rt == lt || rk == .Int || rk == .Float || rk == .Bool || rk == .None {
 			return lt // `d |= x` is `d.update(x)` in place; a dict of the same type merges, a non-iterable raises TypeError at run time
 		}
-		if ((types[lt].a == TY_VALUE || types[lt].a == 0) && (types[lt].b == TY_VALUE || types[lt].b == 0) && rt == TY_VALUE) || (source_is_combined && ld_in_lib(path_at(pos))) {
+		if ((types[lt].a == TY_VALUE || types[lt].a == 0) && (types[lt].b == TY_VALUE || types[lt].b == 0) && rt == TY_VALUE) || ld_pos_is_lib_or_tp(pos) {
 			return lt
 		}
 		fatal(pos, "|= on a dict needs a dict of the same type on the right (or a number, bool or None, which raises TypeError at run time): the compiler cannot check that another mapping or iterable of pairs holds keys and values of this dict's types")
@@ -4106,7 +4106,7 @@ ck_binary_type :: proc(op: Op, lt, rt: Type_Id, lhs, rhs: u32, pos: u32) -> Type
 		}
 	}
 	if ck_is_dyn(lt) || ck_is_dyn(rt) {
-		if op == .Pow && (lt == TY_VALUE || rt == TY_VALUE) && lt != TY_COMPLEX && rt != TY_COMPLEX && !ck_dyn_pow_ok(rt, lhs, rhs) && !(source_is_combined && ld_in_lib(path_at(pos))) {
+		if op == .Pow && (lt == TY_VALUE || rt == TY_VALUE) && lt != TY_COMPLEX && rt != TY_COMPLEX && !ck_dyn_pow_ok(rt, lhs, rhs) && !ld_pos_is_lib_or_tp(pos) {
 			return ck_unsupported(pos, "** with a Value operand needs a non-negative literal base, an int exponent or a constant whole-number exponent (a negative base with a fractional float exponent is a complex number in Python)")
 		}
 		return ck_dyn_binary(op, lt, rt, pos)
@@ -4180,7 +4180,7 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 	case .Unary:
 		ty = ck_unary(nd)
 	case .Binary:
-		if nd.op == .Bit_Or && ck_pep604_type_expr(nd.a) && ck_pep604_type_expr(nd.b) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+		if nd.op == .Bit_Or && ck_pep604_type_expr(nd.a) && ck_pep604_type_expr(nd.b) && !ld_pos_is_lib_or_tp(nd.pos) {
 			fatal(nd.pos, "PEP 604 union types ('X | Y') are only supported in annotations; canopy has no types.UnionType at run time")
 		}
 		lt := ck_expr(nd.a, false)
@@ -4259,7 +4259,7 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 		fatal(nd.pos, "internal error: statement node in expression position")
 	}
 	if ty == TY_VIEW && !view_ok {
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) {
+		if ld_pos_is_lib_or_tp(nd.pos) {
 			ty = TY_VALUE
 		} else {
 			ty = ck_unsupported(nd.pos, "a dict view (keys(), values(), items()) may only be iterated, passed to len/list/tuple/sum/min/max/str/repr/bool/print, tested with 'in' or ==, or assigned to a plain variable: set operators and ordering comparisons on views are not supported (canopy has no set type), and a view cannot be stored in a container, field or declared variable, passed to a function, returned or used in any other operator")
@@ -4715,7 +4715,7 @@ ck_identity_check :: proc(left: u32, lt: Type_Id, right: u32, rt: Type_Id) {
 		return
 	}
 	// CPython's own library code compares identities of objects it holds (`cls is Hashable`, `v is value`): it compiles as it is, with `rt_val_is`
-	if source_is_combined && ld_in_lib(path_at(nodes[left].pos)) {
+	if ld_pos_is_lib_or_tp(nodes[left].pos) {
 		return
 	}
 	if ck_identity_kinds(lt) & ck_identity_kinds(rt) == 0 {
@@ -5030,7 +5030,7 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 	case .Value:
 		is_view := method == .Dict_Keys || method == .Dict_Values || method == .Dict_Items
 		if ck_is_user_name(callee.b) {
-			if ck_unimpl_name(callee.b) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+			if ck_unimpl_name(callee.b) && !ld_pos_is_lib_or_tp(nd.pos) {
 				fatal(nd.pos, "method '%s' of a builtin type is not supported: a value of unknown type could hold a str, float or dict view whose '%s' is not implemented, even though a class of this program also defines '%s'", text, text, text)
 			}
 			user_result := ck_user_name_call(n)
@@ -5062,7 +5062,7 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 		}
 	}
 	if !ok {
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) {
+		if ld_pos_is_lib_or_tp(nd.pos) {
 			return ck_user_name_call(n)
 		}
 		if ck_spec && ck_strict && (method != .None || tm_known_elsewhere(text)) {
@@ -5533,7 +5533,7 @@ ck_collect_method :: proc(cid: int, stmt: u32) {
 	nd := nodes[stmt]
 	mname := intern_get(nd.a)
 	is_init := nd.a == ck_init_name
-	if !is_init && ck_is_dunder(nd.a) && !ck_is_special(nd.a) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+	if !is_init && ck_is_dunder(nd.a) && !ck_is_special(nd.a) && !ld_pos_is_lib_or_tp(nd.pos) {
 		fatal(nd.pos, "special method '%s' is not supported", mname)
 	}
 	for existing in cls.methods {
@@ -5808,7 +5808,7 @@ ck_scan_method_fields :: proc(cid: int, mi: u32) {
 ck_add_field :: proc(cid: int, name: u32) {
 	cls := &classes[cid]
 	if ck_is_dunder(name) {
-		if source_is_combined && ld_in_lib(path_at(nodes[cls.node].pos)) {
+		if ld_pos_is_lib_or_tp(nodes[cls.node].pos) {
 			return
 		}
 		fatal(nodes[cls.node].pos, "dunder attributes are not supported: '%s'", intern_get(name))
@@ -6055,7 +6055,7 @@ ck_dunder_class_store_ok :: proc(target: u32) -> bool {
 	if tn.kind != .Attribute {
 		return false
 	}
-	if source_is_combined && ld_in_lib(path_at(tn.pos)) {
+	if ld_pos_is_lib_or_tp(tn.pos) {
 		return true
 	}
 	name := intern_get(tn.b)
@@ -6064,11 +6064,11 @@ ck_dunder_class_store_ok :: proc(target: u32) -> bool {
 
 // A statement of the program may reach a dunder store target before the value is evaluated.
 ck_check_dunder_targets :: proc(nd: Node) {
-	if nodes[nd.a].kind == .Attribute && ck_is_dunder(nodes[nd.a].b) && !ck_dunder_class_store_ok(nd.a) && !(source_is_combined && ld_in_lib(path_at(nodes[nd.a].pos))) {
+	if nodes[nd.a].kind == .Attribute && ck_is_dunder(nodes[nd.a].b) && !ck_dunder_class_store_ok(nd.a) && !ld_pos_is_lib_or_tp(nodes[nd.a].pos) {
 		fatal(nodes[nd.a].pos, "dunder attributes are not supported: '.%s'", intern_get(nodes[nd.a].b))
 	}
 	for extra_target in list_get(nd.c) {
-		if nodes[extra_target].kind == .Attribute && ck_is_dunder(nodes[extra_target].b) && !(source_is_combined && ld_in_lib(path_at(nodes[extra_target].pos))) {
+		if nodes[extra_target].kind == .Attribute && ck_is_dunder(nodes[extra_target].b) && !ld_pos_is_lib_or_tp(nodes[extra_target].pos) {
 			fatal(nodes[extra_target].pos, "dunder attributes are not supported: '.%s'", intern_get(nodes[extra_target].b))
 		}
 	}
@@ -6341,7 +6341,7 @@ ck_instance_call :: proc(n: u32, rt: Type_Id) -> Type_Id {
 	nd := nodes[n]
 	name := nodes[nd.a].b
 	cid := int(types[rt].a)
-	if ck_is_dunder(name) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+	if ck_is_dunder(name) && !ld_pos_is_lib_or_tp(nd.pos) {
 		fatal(nd.pos, "dunder attributes are not supported: '.%s'", intern_get(name))
 	}
 	args := list_get(nd.b)
@@ -6369,7 +6369,7 @@ ck_instance_call :: proc(n: u32, rt: Type_Id) -> Type_Id {
 ck_user_name_call :: proc(n: u32) -> Type_Id {
 	nd := nodes[n]
 	name := nodes[nd.a].b
-	lib_dunder_call := source_is_combined && ld_in_lib(path_at(nd.pos))
+	lib_dunder_call := ld_pos_is_lib_or_tp(nd.pos)
 	if ck_is_dunder(name) && !ck_is_special(name) && intern_get(name) != "__new__" && intern_get(name) != "__prepare__" && intern_get(name) != "__mro_entries__" && !lib_dunder_call {
 		fatal(nd.pos, "dunder attributes are not supported: '.%s'", intern_get(name))
 	}
@@ -6412,7 +6412,7 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 	if nodes[nd.a].kind == .Super {
 		return ck_super_attr(n, mode)
 	}
-	lib_next_ok := source_is_combined && ld_in_lib(path_at(nd.pos))
+	lib_next_ok := ld_pos_is_lib_or_tp(nd.pos)
 	if ck_is_dunder(name) && !(mode == .Load && ck_is_loadable_dunder(name)) && !lib_next_ok && text != "__wrapped__" && !(mode == .Store && ck_dunder_class_store_ok(n)) { // `__wrapped__`: what functools.wraps / update_wrapper set on a wrapper function
 		fatal(nd.pos, "dunder attributes are not supported: '.%s'", text)
 	}
@@ -6428,7 +6428,7 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 	}
 	if nodes[nd.a].kind == .Name && symbols[ck_lookup(nodes[nd.a].a, nodes[nd.a].pos)].kind == .Func {
 		// posixpath.py: `splitext.__doc__ = genericpath._splitext.__doc__`; a function keeps the attributes set on it in a table (func_attrs)
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) {
+		if ld_pos_is_lib_or_tp(nd.pos) {
 			nodes[n].d = ATTR_DYNAMIC
 			ck_expr(nd.a, false)
 			return TY_VALUE
@@ -6453,7 +6453,7 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 			nodes[n].d = ATTR_DYNAMIC
 			return TY_FLOAT
 		}
-		if mode == .Load && (ck_py_only_name(name) || ck_unimpl_name(name)) && !(tm_bound_name(text) && !ck_unimpl_name(name)) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+		if mode == .Load && (ck_py_only_name(name) || ck_unimpl_name(name)) && !(tm_bound_name(text) && !ck_unimpl_name(name)) && !ld_pos_is_lib_or_tp(nd.pos) {
 			fatal(nd.pos, "attribute '.%s' of a builtin type is not supported: a value of unknown type could hold an int, str, list or dict, whose '%s' is not implemented", text, text)
 		}
 		nodes[n].d = ATTR_DYNAMIC
@@ -6480,7 +6480,7 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 			}
 		}
 		// A file of the Lib may keep a bound method in a variable (heapq.merge: `h_append = h.append`): the run time binds it (BM_NAMES)
-		if mode == .Load && (text == "__new__" || ((n == ck_method_value_node || (source_is_combined && ld_in_lib(path_at(nd.pos)))) && tm_bound_name(text))) {
+		if mode == .Load && (text == "__new__" || ((n == ck_method_value_node || ld_pos_is_lib_or_tp(nd.pos)) && tm_bound_name(text))) {
 			nodes[n].d = ATTR_DYNAMIC
 			return TY_VALUE
 		}
@@ -6638,7 +6638,7 @@ ck_attr_builtin :: proc(n: u32, b: Builtin, fname: string) -> Type_Id {
 		// a special method name (`__add__`, `__pow__` ...) may be tested with hasattr (exact) and read in a CPython Lib file; in the program's own files a
 		// read of one from a builtin value ends in the abort of builtin_attr (or in the complex result of `**` of a float subclass), so only the
 		// dunders that a load may read are accepted there
-		in_lib := source_is_combined && ld_in_lib(path_at(nd.pos))
+		in_lib := ld_pos_is_lib_or_tp(nd.pos)
 		special_read_ok := b == .Hasattr || in_lib
 		if ck_is_dunder(cname) && !in_lib && !((b == .Hasattr || b == .Getattr) && (ck_is_loadable_dunder(cname) || (ck_is_special(cname) && special_read_ok))) {
 			fatal(nodes[args[1]].pos, "dunder attributes are not supported: '%s'", intern_get(cname))
@@ -7546,7 +7546,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		return TY_VALUE
 	case .Vars:
-		if !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+		if !ld_pos_is_lib_or_tp(nd.pos) {
 			fatal(nd.pos, "the builtin 'vars' is not supported yet")
 		}
 		args := ck_args(nd, name, 1, 1)
@@ -7648,7 +7648,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 				return TY_FLOAT
 			}
 			if types[arg_type].kind == .Value {
-				if source_is_combined && ld_in_lib(path_at(nodes[args[0]].pos)) {
+				if ld_pos_is_lib_or_tp(nodes[args[0]].pos) {
 					return TY_VALUE
 				}
 				// CPython runs abs() of a number held in a Value: unsupported, also in a specialised copy (not a run-time TypeError)
@@ -7708,7 +7708,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		arg_type := ck_expr(args[0], false)
 		if arg_type != TY_INVALID {
 			if arg_type == TY_STR {
-				if !ck_ascii_literal(args[0]) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
+				if !ck_ascii_literal(args[0]) && !ld_pos_is_lib_or_tp(nd.pos) {
 					ck_unsupported(nodes[args[0]].pos, "%s() of a str is only supported for an ASCII string literal (not a variable or expression)", name)
 				}
 			} else if !ck_is_num(arg_type) {
@@ -7967,7 +7967,7 @@ ck_print :: proc(nd: Node) -> Type_Id {
 			fatal(nodes[value].pos, "print() does not support the keyword argument '%s': only 'sep', 'end', 'file' and 'flush' are supported", intern_get(kw))
 		}
 		value_type := ck_expr(value, false)
-		if value_type != TY_STR && nodes[value].kind != .None_Lit && !(value_type == TY_VALUE && source_is_combined && ld_in_lib(path_at(nd.pos))) {
+		if value_type != TY_STR && nodes[value].kind != .None_Lit && !(value_type == TY_VALUE && ld_pos_is_lib_or_tp(nd.pos)) {
 			fatal(nodes[value].pos, "the keyword argument '%s' of print() must be a str or the literal None (got %s)", intern_get(kw), type_name(value_type))
 		}
 	}

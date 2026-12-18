@@ -721,6 +721,19 @@ ld_allows_c_fallback :: proc(mi: int) -> bool {
 	return ld_in_lib(ld_modules[mi].path) || ld_modules[mi].is_third_party
 }
 
+// True when `pos` belongs to a CPython Lib/ module or a third-party package (--path, PYTHONPATH, site-packages).
+// User-root scripts and script-directory sibling modules return false, keeping strict user-code diagnostics intact.
+ld_pos_is_lib_or_tp :: proc(pos: u32) -> bool {
+	if !source_is_combined {
+		return false
+	}
+	unit := unit_of_pos(pos)
+	if unit < len(ld_modules) && ld_modules[unit].is_third_party {
+		return true
+	}
+	return ld_in_lib(path_at(pos))
+}
+
 ld_mangle :: proc(mi: int, name: u32) -> u32 {
 	if mi == 0 {
 		return name

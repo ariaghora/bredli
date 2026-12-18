@@ -63,7 +63,7 @@ ck_kill_name :: proc(target: u32) {
 // function instead of raising NameError (docs/GAPS.md).
 ck_lib_del_ok :: proc(target: u32) -> bool {
 	nd := nodes[target]
-	if ck_cur_func != 0 || !source_is_combined || !ld_in_lib(path_at(nd.pos)) {
+	if ck_cur_func != 0 || !ld_pos_is_lib_or_tp(nd.pos) {
 		return false
 	}
 	nodes[target].b = 0
@@ -74,7 +74,7 @@ ck_lib_del_ok :: proc(target: u32) -> bool {
 ck_del_name :: proc(target: u32) {
 	nd := nodes[target]
 	// os.py: `import posix` ... `del posix`, `from posix import _have_functions` ... `del _have_functions`: in a Lib module the statement does nothing
-	in_lib_top := (ck_cur_func == 0 || ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_init_")) && source_is_combined && ld_in_lib(path_at(nd.pos))
+	in_lib_top := (ck_cur_func == 0 || ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_init_")) && ld_pos_is_lib_or_tp(nd.pos)
 	if in_lib_top {
 		_, is_alias := ck_mod_aliases[nd.a]
 		_, is_from := ck_from_pos[nd.a]
@@ -111,7 +111,7 @@ ck_del_name :: proc(target: u32) {
 				fatal(nd.pos, "cannot delete '%s': it is a class (deleting a function or a class is not supported)", text)
 			}
 		}
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) {
+		if ld_pos_is_lib_or_tp(nd.pos) {
 			nodes[target].b = 0
 			return
 		}
