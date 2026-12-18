@@ -281,6 +281,8 @@ static void set_update_internal(rt_set *so, rt_val other)
     while (rt_iter_next(&it, &k)) set_add_entry(so, k, set_key_hash(k));
 }
 
+void rt_set_update(rt_set *so, rt_val other) { set_update_internal(so, other); }
+
 static rt_set *set_make(int frozen, rt_val iterable)
 {
     rt_set *so = set_new(frozen);

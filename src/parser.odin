@@ -1740,7 +1740,20 @@ p_parse_brace :: proc(pos: u32) -> u32 {
 		return p_parse_dict_rest(pos, &pairs)
 	}
 	if p_is_op("*") {
-		p_fail(p_pos(), "starred expressions in a set display are not supported")
+		items := make([dynamic]u32, 0, 8, context.temp_allocator)
+		append(&items, p_parse_named(true))
+		for p_is_op(",") {
+			p_advance()
+			if p_is_op("}") {
+				break
+			}
+			append(&items, p_parse_named(true))
+		}
+		if !p_is_op("}") {
+			p_unexpected()
+		}
+		p_advance()
+		return p_mk(.Set_Display, pos, list_add(items[:]))
 	}
 	lam0 := p_lambda_hoists
 	first := p_parse_expr()
@@ -1764,10 +1777,7 @@ p_parse_brace :: proc(pos: u32) -> u32 {
 				if p_is_op("}") {
 					break
 				}
-				if p_is_op("*") {
-					p_fail(p_pos(), "starred expressions in a set display are not supported")
-				}
-				append(&items, p_parse_expr())
+				append(&items, p_parse_named(true))
 			}
 			if !p_is_op("}") {
 				p_unexpected()

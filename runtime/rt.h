@@ -812,6 +812,7 @@ rt_val rt_set_from(rt_val iterable, int frozen);                         /* set(
 rt_val rt_set_display(int64_t n, const rt_val *items);                   /* {a, b, ...}: BUILD_SET, the items are added in order */
 rt_val rt_set_display_const(int64_t n, const rt_val *items);             /* {1, 2, 3, ...} of three or more constants: CPython builds a frozenset constant and merges it into a new set */
 void rt_set_add(rt_set *s, rt_val key);                                  /* TypeError: cannot use 'list' as a set element (unhashable type: 'list') */
+void rt_set_update(rt_set *s, rt_val iterable);                          /* {*x} / set.update helper: merges set, iterates dict/iterable */
 rt_bool rt_set_has(rt_set *s, rt_val key);                               /* key in s (a set key is looked up as a frozenset) */
 rt_bool rt_set_eq(const rt_set *a, const rt_set *b);                     /* set == set (set and frozenset compare by elements) */
 rt_bool rt_set_order(rt_set *a, rt_set *b, int op);                      /* < <= > >= between two sets: op is 0 lt, 1 le, 2 gt, 3 ge (subset semantics) */

@@ -2444,7 +2444,18 @@ em_set_const_elem :: proc(i: u32) -> bool {
 em_set_display :: proc(n: Node, iterated: bool) -> string {
 	items := list_get(n.a)
 	if em_has_star(items) {
-		return em_temp(TY_SET, fmt.tprintf("rt_set_from(%s, 0)", em_box(em_star_list(items), TY_LIST)))
+		s := em_temp(TY_SET, "rt_set_empty(0)")
+		for item in items {
+			if nodes[item].kind == .Starred {
+				operand := nodes[item].a
+				v := em_lower(operand)
+				em_ln("rt_set_update(", s, ".v.st, ", em_box(v, nodes[operand].type), ");")
+			} else {
+				v := em_lower(item)
+				em_ln("rt_set_add(", s, ".v.st, ", em_box(v, nodes[item].type), ");")
+			}
+		}
+		return s
 	}
 	folded := false
 	if !iterated && len(items) > 2 {
