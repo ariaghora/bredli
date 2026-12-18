@@ -124,7 +124,7 @@ print("dunder-pack:", struct.unpack("<iffF", struct.pack("<iffF", MyIdx(), MyIdx
 
 # 5. Struct object, properties, repr, sizeof, methods
 s = struct.Struct("<2hI")
-print("Struct:", repr(s), s.format, s.size, s.__sizeof__() > 0)
+print("Struct:", repr(s), s.format, s.size, getattr(s, "__sizeof__")() > 0)
 s_kw = struct.Struct(format=">H")
 print("Struct-kw:", s_kw.format, s_kw.size, s == struct.Struct("<2hI"))
 
@@ -165,9 +165,9 @@ print("zero-at-end:", struct.unpack_from("", b"abcd", 4), struct.pack_into("", b
 # 7. iter_unpack
 data = struct.pack("<3H", 10, 20, 30)
 it = struct.iter_unpack("<H", data)
-print("iter-self:", iter(it) is it, it.__length_hint__())
-print("iter-next:", next(it), it.__length_hint__())
-print("iter-rest:", list(it), it.__length_hint__())
+print("iter-self:", iter(it) is it, getattr(it, "__length_hint__")())
+print("iter-next:", next(it), getattr(it, "__length_hint__")())
+print("iter-rest:", list(it), getattr(it, "__length_hint__")())
 print("iter-exhaust:", catch(lambda: next(it)))
 print("iter-ba:", list(struct.Struct("<H").iter_unpack(bytearray(data))))
 print("iter-mv:", list(struct.iter_unpack("<H", memoryview(data))))
