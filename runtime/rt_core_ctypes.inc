@@ -468,16 +468,17 @@ static void ct_keep_ref(rt_val owner, rt_val ref)
 {
     if (!ct_is_cdata_obj(owner)) return;
     rt_cdata *cd = (rt_cdata *)owner.v.o;
-    if (cd->b_objects.tag == RT_T_NONE) {
+    ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
+    if (stg && stg->kind == CT_KIND_SIMPLE) {
         cd->b_objects = ref;
-    } else if (cd->b_objects.tag == RT_T_LIST) {
-        rt_list_append(cd->b_objects.v.l, ref);
-    } else {
-        rt_list *l = rt_list_new();
-        rt_list_append(l, cd->b_objects);
-        rt_list_append(l, ref);
-        cd->b_objects = rt_val_list(l);
+        return;
     }
+    if (cd->b_objects.tag != RT_T_DICT) {
+        rt_dict *d = rt_dict_new();
+        if (cd->b_objects.tag != RT_T_NONE) rt_dict_set(d, rt_val_int(0), cd->b_objects);
+        cd->b_objects = rt_val_dict(d);
+    }
+    rt_dict_set(cd->b_objects.v.d, rt_val_int(cd->b_objects.v.d->len), ref);
 }
 
 /* ---------- Simple scalar type table ---------- */
@@ -1172,11 +1173,7 @@ static rt_val ct_simple_new(rt_val *a, int64_t n)
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg || stg->kind != CT_KIND_SIMPLE) rt_fail("TypeError", "abstract class");
     rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
-    rt_val self = rt_val_obj(&cd->hdr);
-    if (n == 2) {
-        ct_simple_write(stg, cd->b_ptr, self, a[1]);
-    }
-    return self;
+    return rt_val_obj(&cd->hdr);
 }
 
 static rt_val ct_simple_init(rt_val *a, int64_t n)
@@ -1457,9 +1454,7 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
     int64_t max_size = base_size;
 
     int bf_active = 0;
-    int64_t bf_unit_off = 0;
-    int64_t bf_unit_size = 0;
-    int32_t bf_bit_pos = 0;
+    int64_t bf_bit_cursor = 0;
 
     int swapped_bits = ct_has_swappedbytes(cls);
     int64_t out_idx = base_nfields;
@@ -1509,22 +1504,26 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
             if (fal > max_align) max_align = fal;
             if (fsz > max_size) max_size = fsz;
         } else if (is_bf) {
-            if (bf_active && bf_unit_size == fsz && bf_bit_pos + bits <= (int32_t)(bf_unit_size * 8)) {
-                field_off = bf_unit_off;
-                field_bit_off = bf_bit_pos;
-                bf_bit_pos += bits;
-            } else {
+            int64_t fbits = fsz * 8;
+            int64_t fal_bits = fal * 8;
+            if (!bf_active) {
                 int64_t rem = cur_off % fal;
                 if (rem != 0) cur_off += fal - rem;
-                field_off = cur_off;
-                field_bit_off = 0;
+                bf_bit_cursor = cur_off * 8;
                 bf_active = 1;
-                bf_unit_off = cur_off;
-                bf_unit_size = fsz;
-                bf_bit_pos = bits;
-                cur_off += fsz;
-                if (fal > max_align) max_align = fal;
             }
+            /* GCC/SysV bitfield packing: pack into current alignment unit if it fits, else advance to next unit */
+            int64_t unit_start_bit = (bf_bit_cursor / fal_bits) * fal_bits;
+            if (bf_bit_cursor + bits > unit_start_bit + fbits) {
+                unit_start_bit = ((bf_bit_cursor + fal_bits - 1) / fal_bits) * fal_bits;
+                bf_bit_cursor = unit_start_bit;
+            }
+            field_off = unit_start_bit / 8;
+            field_bit_off = (int32_t)(bf_bit_cursor - unit_start_bit);
+            bf_bit_cursor += bits;
+            int64_t end_byte = (bf_bit_cursor + 7) / 8;
+            if (end_byte > cur_off) cur_off = end_byte;
+            if (fal > max_align) max_align = fal;
             if (cur_off > max_size) max_size = cur_off;
         } else {
             bf_active = 0;
@@ -2497,6 +2496,26 @@ static rt_val ct_fn_buffer_info(rt_val *a, int64_t n)
     const char *fmt = "B";
     if (cur && cur->kind == CT_KIND_SIMPLE) fmt = cur->typecode;
     else if (cur && cur->kind == CT_KIND_POINTER) fmt = "&B";
+    char fmt_buf[16];
+    if (cur && cur->kind == CT_KIND_SIMPLE) {
+        int le = ct_host_little_endian();
+        if (cur->swapped) le = !le;
+        char tc0 = cur->typecode[0];
+        char tc1 = cur->typecode[1];
+        if (tc1 == '\0' && tc0 == 'l' && sizeof(long) == 8) tc0 = 'q';
+        else if (tc1 == '\0' && tc0 == 'L' && sizeof(unsigned long) == 8) tc0 = 'Q';
+        if (tc1 == '\0') {
+            fmt_buf[0] = le ? '<' : '>';
+            fmt_buf[1] = tc0;
+            fmt_buf[2] = '\0';
+        } else {
+            fmt_buf[0] = le ? '<' : '>';
+            fmt_buf[1] = tc0;
+            fmt_buf[2] = tc1;
+            fmt_buf[3] = '\0';
+        }
+        fmt = fmt_buf;
+    }
     rt_tuple *sh_tup = rt_tuple_new(shape->len);
     for (int64_t i = 0; i < shape->len; i++) sh_tup->items[i] = rt_list_item(shape, i);
     rt_val res[3] = { sys_cstr(fmt), rt_val_int(shape->len), rt_val_tuple(sh_tup) };
