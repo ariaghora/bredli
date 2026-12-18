@@ -146,6 +146,10 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "platform", sys_cstr("darwin"));
     nm_set(m, "byteorder", sys_cstr("little"));
     nm_set(m, "maxsize", rt_val_int(INT64_MAX));
+    nm_set(m, "prefix", sys_cstr("/usr/local"));
+    nm_set(m, "base_prefix", sys_cstr("/usr/local"));
+    nm_set(m, "exec_prefix", sys_cstr("/usr/local"));
+    nm_set(m, "base_exec_prefix", sys_cstr("/usr/local"));
     nm_set(m, "maxunicode", rt_val_int(1114111));
     nm_set(m, "hexversion", rt_val_int(0x30f03f0));
     nm_set(m, "getfilesystemencoding", sys_func_val(&sysf_getfilesystemencoding));
