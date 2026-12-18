@@ -1966,8 +1966,25 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             c->meta = v.v.c == &rt_type_type ? NULL : v.v.c;
             return;
         }
-        if (is_name(name, "__bases__"))
-            rt_fail("NotImplementedError", "assigning to the bases of a class is not supported");
+        if (is_name(name, "__bases__")) {
+            if (v.tag != RT_T_TUPLE) rt_fail_fmt("TypeError", "can only assign tuple to %s.__bases__, not %s", c->name, tag_name(v));
+            int32_t nb = (int32_t)v.v.t->len;
+            rt_class **bs = nb > 0 ? rt_alloc((size_t)nb * sizeof *bs) : NULL;
+            int32_t out_nb = 0;
+            for (int32_t i = 0; i < nb; i++) {
+                rt_val b = v.v.t->items[i];
+                if (b.tag != RT_T_CLASS) rt_fail("TypeError", "__bases__ items must be classes");
+                if (b.v.c == &object_cls) continue;
+                bs[out_nb++] = b.v.c;
+            }
+            c->bases = out_nb > 0 ? bs : NULL;
+            c->nbases = out_nb;
+            c->mro = NULL;
+            c->nmro = 0;
+            c->ready &= ~RT_CLS_READY;
+            class_ready(c);
+            return;
+        }
         ntab_put((ntab **)&c->extra, name, v);
         if (is_name(name, "__del__")) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
         return;
