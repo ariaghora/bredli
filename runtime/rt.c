@@ -45,3 +45,4 @@
 #include "rt_core_contextvars.c"
 #include "rt_core_string.c"
 #include "rt_core_imp.c"
+#include "rt_core_struct.c"

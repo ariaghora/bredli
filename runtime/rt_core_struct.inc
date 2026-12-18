@@ -993,7 +993,7 @@ static rt_val st_do_iter_unpack(rt_struct_obj *s, rt_val buf_v)
 
 /* ---------- Struct methods & properties ---------- */
 
-static rt_struct_obj *st_self(rt_val *a, int64_t n, const char *meth)
+static rt_struct_obj *st_struct_self(rt_val *a, int64_t n, const char *meth)
 {
     if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &st_struct_class)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_struct.Struct' object", meth);
@@ -1003,7 +1003,7 @@ static rt_struct_obj *st_self(rt_val *a, int64_t n, const char *meth)
 
 static rt_val st_s_init(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "__init__");
+    rt_struct_obj *s = st_struct_self(a, n, "__init__");
     if (n != 2) rt_fail_fmt("TypeError", "Struct() takes exactly 1 argument (%lld given)", (long long)(n - 1));
     rt_str fmt = st_extract_fmt(a[1]);
     st_compile_str(s, fmt);
@@ -1012,32 +1012,32 @@ static rt_val st_s_init(rt_val *a, int64_t n)
 
 static rt_val st_s_format(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "format");
+    rt_struct_obj *s = st_struct_self(a, n, "format");
     return rt_val_str(s->fmt_str);
 }
 
 static rt_val st_s_size(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "size");
+    rt_struct_obj *s = st_struct_self(a, n, "size");
     return rt_val_int(s->size);
 }
 
 static rt_val st_s_pack(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "pack");
+    rt_struct_obj *s = st_struct_self(a, n, "pack");
     return st_do_pack(s, a + 1, n - 1);
 }
 
 static rt_val st_s_pack_into(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "pack_into");
+    rt_struct_obj *s = st_struct_self(a, n, "pack_into");
     if (n < 3) st_error("pack_into expected at least 2 arguments");
     return st_do_pack_into(s, a[1], a[2], a + 3, n - 3, 1);
 }
 
 static rt_val st_s_unpack(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "unpack");
+    rt_struct_obj *s = st_struct_self(a, n, "unpack");
     if (n != 2) rt_fail_fmt("TypeError", "unpack() takes exactly one argument (%lld given)", (long long)(n - 1));
     return st_do_unpack(s, a[1]);
 }
@@ -1045,20 +1045,20 @@ static rt_val st_s_unpack(rt_val *a, int64_t n)
 static rt_val st_s_unpack_from(rt_val *a, int64_t n)
 {
     /* rt_sig: (self, /, buffer, offset=0) */
-    rt_struct_obj *s = st_self(a, n, "unpack_from");
+    rt_struct_obj *s = st_struct_self(a, n, "unpack_from");
     return st_do_unpack_from(s, a[1], a[2]);
 }
 
 static rt_val st_s_iter_unpack(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "iter_unpack");
+    rt_struct_obj *s = st_struct_self(a, n, "iter_unpack");
     if (n != 2) rt_fail_fmt("TypeError", "iter_unpack() takes exactly one argument (%lld given)", (long long)(n - 1));
     return st_do_iter_unpack(s, a[1]);
 }
 
 static rt_val st_s_repr(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "__repr__");
+    rt_struct_obj *s = st_struct_self(a, n, "__repr__");
     rt_str r = rt_val_repr(rt_val_str(s->fmt_str));
     size_t total = 7 + (size_t)r.len + 1;
     char *buf = rt_alloc_atomic(total + 1);
@@ -1071,7 +1071,7 @@ static rt_val st_s_repr(rt_val *a, int64_t n)
 
 static rt_val st_s_sizeof(rt_val *a, int64_t n)
 {
-    rt_struct_obj *s = st_self(a, n, "__sizeof__");
+    rt_struct_obj *s = st_struct_self(a, n, "__sizeof__");
     int64_t sz = (int64_t)(sizeof(rt_struct_obj) + (size_t)s->ncodes * sizeof(st_code));
     return rt_val_int(sz);
 }

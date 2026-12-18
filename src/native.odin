@@ -229,6 +229,12 @@ NATIVE_MODULES := [?]Native_Module {
 			"_override_frozen_modules_for_tests", "_override_multi_interp_extensions_check",
 		},
 	},
+	{
+		name = "_struct",
+		exports = []string{"Struct", "error", "calcsize", "pack", "pack_into", "unpack", "unpack_from", "iter_unpack"},
+		methods = []string{"format", "size", "pack", "pack_into", "unpack", "unpack_from", "iter_unpack", "__length_hint__"},
+		hidden = []string{"_clearcache", "__doc__"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
