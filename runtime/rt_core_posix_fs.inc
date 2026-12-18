@@ -126,14 +126,24 @@ static rt_val pfs_stat_val(const struct stat *st)
     return rt_val_obj(o);
 }
 
+static int pfs_dir_fd_arg(rt_val v, int *has_dfd)
+{
+    if (v.tag == RT_T_DUMMY || v.tag == RT_T_NONE) { *has_dfd = 0; return AT_FDCWD; }
+    *has_dfd = 1;
+    return pfs_int_arg(v);
+}
+
 static rt_val pfs_stat_path(rt_val *a, int64_t n, const char *fname, int follow, int allow_fd)
 {
-    pfs_argc(fname, n, 1, 1);
+    int has_dfd = 0;
+    int dfd = n > 1 ? pfs_dir_fd_arg(a[1], &has_dfd) : AT_FDCWD;
+    if (n > 2 && a[2].tag != RT_T_DUMMY) follow = rt_val_truthy(a[2]);
     pfs_path path;
     pfs_get_path(a[0], fname, "path", allow_fd, &path);
     struct stat st;
     int r;
     if (path.is_fd) r = fstat(path.fd, &st);
+    else if (has_dfd) r = fstatat(dfd, path.p, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW);
     else r = follow ? stat(path.p, &st) : lstat(path.p, &st);
     if (r != 0) pfs_error(errno, path.is_fd ? rt_val_none() : path.orig, rt_val_none());
     return pfs_stat_val(&st);
@@ -186,19 +196,23 @@ static rt_val posix_mkdir(rt_val *a, int64_t n)
 
 static rt_val posix_rmdir(rt_val *a, int64_t n)
 {
-    pfs_argc("rmdir", n, 1, 1);
+    int has_dfd = 0;
+    int dfd = n > 1 ? pfs_dir_fd_arg(a[1], &has_dfd) : AT_FDCWD;
     pfs_path path;
     pfs_get_path(a[0], "rmdir", "path", 0, &path);
-    if (rmdir(path.p) != 0) pfs_error(errno, path.orig, rt_val_none());
+    int r = has_dfd ? unlinkat(dfd, path.p, AT_REMOVEDIR) : rmdir(path.p);
+    if (r != 0) pfs_error(errno, path.orig, rt_val_none());
     return rt_val_none();
 }
 
 static rt_val posix_unlink(rt_val *a, int64_t n)
 {
-    pfs_argc("unlink", n, 1, 1);
+    int has_dfd = 0;
+    int dfd = n > 1 ? pfs_dir_fd_arg(a[1], &has_dfd) : AT_FDCWD;
     pfs_path path;
     pfs_get_path(a[0], "unlink", "path", 0, &path);
-    if (unlink(path.p) != 0) pfs_error(errno, path.orig, rt_val_none());
+    int r = has_dfd ? unlinkat(dfd, path.p, 0) : unlink(path.p);
+    if (r != 0) pfs_error(errno, path.orig, rt_val_none());
     return rt_val_none();
 }
 
@@ -489,16 +503,22 @@ static rt_val posix_wifstopped(rt_val *a, int64_t n)
     return rt_val_bool(WIFSTOPPED(status));
 }
 
-SYS_FUNC(posixf_stat, posix_stat, "stat");
-SYS_FUNC(posixf_lstat, posix_lstat, "lstat");
+static const char *const pfs_stat_pnames[] = { "path", "dir_fd", "follow_symlinks" };
+static const uint8_t pfs_stat_kwdef[2] = { 1, 1 };
+static const rt_sig pfs_stat_sig = { .nposonly = 0, .nkwonly = 2, .kwhasdef = pfs_stat_kwdef };
+static rt_func posixf_stat = { .fn = posix_stat, .name = "stat", .nparams = 1, .pnames = pfs_stat_pnames, .sig = &pfs_stat_sig };
+static const char *const pfs_dirfd_pnames[] = { "path", "dir_fd" };
+static const uint8_t pfs_dirfd_kwdef[1] = { 1 };
+static const rt_sig pfs_dirfd_sig = { .nposonly = 0, .nkwonly = 1, .kwhasdef = pfs_dirfd_kwdef };
+static rt_func posixf_lstat = { .fn = posix_lstat, .name = "lstat", .nparams = 1, .pnames = pfs_dirfd_pnames, .sig = &pfs_dirfd_sig };
 SYS_FUNC(posixf_fstat, posix_fstat, "fstat");
 SYS_FUNC(posixf_getcwd, posix_getcwd, "getcwd");
 SYS_FUNC(posixf_getcwdb, posix_getcwdb, "getcwdb");
 SYS_FUNC(posixf_getuid, posix_getuid, "getuid");
 SYS_FUNC(posixf_readlink, posix_readlink, "readlink");
 SYS_FUNC(posixf_mkdir, posix_mkdir, "mkdir");
-SYS_FUNC(posixf_rmdir, posix_rmdir, "rmdir");
-SYS_FUNC(posixf_unlink, posix_unlink, "unlink");
+static rt_func posixf_rmdir = { .fn = posix_rmdir, .name = "rmdir", .nparams = 1, .pnames = pfs_dirfd_pnames, .sig = &pfs_dirfd_sig };
+static rt_func posixf_unlink = { .fn = posix_unlink, .name = "unlink", .nparams = 1, .pnames = pfs_dirfd_pnames, .sig = &pfs_dirfd_sig };
 SYS_FUNC(posixf_rename, posix_rename, "rename");
 SYS_FUNC(posixf_fspath, posix_fspath, "fspath");
 SYS_FUNC(posixf_scandir, posix_scandir, "scandir");
@@ -510,14 +530,15 @@ SYS_FUNC(posixf_waitstatus_to_exitcode, posix_waitstatus_to_exitcode, "waitstatu
 SYS_FUNC(posixf_wifstopped, posix_wifstopped, "WIFSTOPPED");
 static rt_val posix_open(rt_val *a, int64_t n)
 {
-    pfs_argc("open", n, 2, 3);
+    int has_dfd = 0;
+    int dfd = n > 3 ? pfs_dir_fd_arg(a[3], &has_dfd) : AT_FDCWD;
     pfs_path p;
     pfs_get_path(a[0], "open", "path", 0, &p);
     int flags = pfs_int_arg(a[1]);
-    int mode = n > 2 ? pfs_int_arg(a[2]) : 0777;
+    int mode = (n > 2 && a[2].tag != RT_T_DUMMY) ? pfs_int_arg(a[2]) : 0777;
     int fd;
     do {
-        fd = open(p.p, flags | O_CLOEXEC, mode);                  /* as CPython, the descriptor is not inherited */
+        fd = has_dfd ? openat(dfd, p.p, flags | O_CLOEXEC, mode) : open(p.p, flags | O_CLOEXEC, mode);
     } while (fd < 0 && errno == EINTR);
     if (fd < 0) pfs_error(errno, p.orig, rt_val_none());
     return rt_val_int((rt_int)fd);
