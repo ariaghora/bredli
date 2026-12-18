@@ -8351,7 +8351,7 @@ ck_range_call :: proc(it: u32) {
 	}
 	for arg in args {
 		arg_type := ck_expr(arg, false)
-		num_int := types[arg_type].kind == .Num && ck_is_index(arg_type)
+		num_int := types[arg_type].kind == .Num && (ck_is_index(arg_type) || (types[arg_type].a & NUM_INT) != 0)
 		if arg_type != TY_INT && arg_type != TY_VALUE && arg_type != TY_INVALID && !num_int {
 			ck_unsupported(nodes[arg].pos, "range() arguments must be of type int (got %s); bool and float are not accepted", type_name(arg_type))
 		}
