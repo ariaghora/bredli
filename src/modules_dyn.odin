@@ -177,13 +177,46 @@ ld_has_name :: proc(list: []u32, name: u32) -> bool {
 	return false
 }
 
-// Does module `mi` import, directly or through the modules it imports, a module that imports `mi` (module level imports only, as ld_reaches)?
+// Does module `mi` reach any module `u != mi` that imports from `mi` (including child modules importing from ancestor package `mi`)?
 ld_in_cycle :: proc(mi: int) -> bool {
-	for stmt in ld_modules[mi].sites {
-		for t in ld_sites[stmt].chain {
-			seen := make(map[int]bool, 8, context.temp_allocator)
-			if t != mi && ld_reaches(t, mi, &seen) {
+	seen := make(map[int]bool, 8, context.temp_allocator)
+	ld_reaches(mi, -1, &seen)
+	for u in seen {
+		if u == mi {
+			continue
+		}
+		for stmt in ld_modules[u].sites {
+			site := ld_sites[stmt]
+			for b in site.binds {
+				if b.target == mi {
+					return true
+				}
+			}
+			for t in site.chain {
+				if t == mi && !ld_is_ancestor(t, u) {
+					return true
+				}
+			}
+		}
+		for f in ld_funcs {
+			if f.mi != u {
+				continue
+			}
+			if ld_func_targets_mod(f.mi, mi) {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+ld_func_targets_mod :: proc(u: int, target: int) -> bool {
+	for _, site in ld_sites {
+		if site.mi == u && site.func != 0 {
+			for b in site.binds {
+				if b.target == target {
+					return true
+				}
 			}
 		}
 	}

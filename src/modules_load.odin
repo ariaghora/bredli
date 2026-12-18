@@ -4699,7 +4699,7 @@ rw_site :: proc(n: u32, out: ^[dynamic]u32, depth: int) {
 		run_time_order := rec.dyn || rw_dyn_body || ld_modules[rw_mi].dyn
 		seen := make(map[int]bool, 8, context.temp_allocator)
 		if b.target != rw_mi && run_time_order && ld_reaches(b.target, rw_mi, &seen) {
-			if exp, found := rec.exports[b.attr]; found && exp.kind == .Global && rec.dyn {
+			if exp, found := rec.exports[b.attr]; found && exp.kind == .Global && rec.dyn && ld_in_cycle(b.target) {
 				append(out, ld_import_check(pos, b.target, b.attr, ld_partial_text(rec, b.attr)))
 				continue
 			}
