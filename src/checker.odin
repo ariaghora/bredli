@@ -8161,12 +8161,21 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		return result
 	case .Int, .Float:
-		if b == .Int && len(list_get(nd.b)) == 2 {
-			args := ck_args(nd, name, 2, 2)
+		if b == .Int && (len(list_get(nd.b)) == 2 || nd.c != 0) {
+			args := list_get(nd.b)
+			kws := list_get(nd.c)
+			base_arg: u32 = 0
+			if len(kws) == 0 && len(args) == 2 {
+				base_arg = args[1]
+			} else if len(args) == 1 && len(kws) == 2 && intern_get(kws[0]) == "base" {
+				base_arg = kws[1]
+			} else {
+				fatal(nd.pos, "%s() does not take those keyword arguments", name)
+			}
 			ck_expr(args[0], false)
-			bt := ck_expr(args[1], false)
+			bt := ck_expr(base_arg, false)
 			if bt != TY_INVALID && types[bt].kind != .Int && types[bt].kind != .Bool && types[bt].kind != .Value {
-				ck_terr_py(nodes[args[1]].pos, "TypeError", fmt.aprintf("'%s' object cannot be interpreted as an integer", ck_pyname(bt)), "int() base must be int (got %s)", type_name(bt))
+				ck_terr_py(nodes[base_arg].pos, "TypeError", fmt.aprintf("'%s' object cannot be interpreted as an integer", ck_pyname(bt)), "int() base must be int (got %s)", type_name(bt))
 			}
 			return TY_INT
 		}

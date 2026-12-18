@@ -3229,9 +3229,10 @@ em_call :: proc(n: Node) -> string {
 		}
 		return em_minmax(n, true)
 	case .Int:
-		if len(args) == 2 {
+		if len(args) == 2 || n.c != 0 {
 			a0 := em_box(em_lower(args[0]), nodes[args[0]].type)
-			a1 := em_box(em_lower(args[1]), nodes[args[1]].type)
+			base_node := args[1] if len(args) == 2 else list_get(n.c)[1]
+			a1 := em_box(em_lower(base_node), nodes[base_node].type)
 			return em_temp(TY_INT, fmt.tprintf("rt_val_as_pint(rt_val_call(rt_val_class(&rt_type_int), %s, 2))", em_array([]string{a0, a1})))
 		}
 		a := em_lower(args[0])
