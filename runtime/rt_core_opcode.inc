@@ -19,7 +19,7 @@ static rt_val op_check_flag(rt_val *a, int64_t n, const char *fname, uint8_t mas
 {
     if (n != 1) rt_fail_fmt("TypeError", "%s() takes exactly one argument (%lld given)", fname, (long long)n);
     int64_t op = op_as_int(a[0]);
-    if (op < 0 || op >= 256) return rt_val_bool(false);
+    if (op < 0 || op >= RT_OP_TABLE_LEN) return rt_val_bool(false);
     return rt_val_bool((op_flags[op] & mask) != 0);
 }
 
@@ -45,7 +45,7 @@ static rt_val op_stack_effect(rt_val *a, int64_t n)
     if (a[2].tag != RT_T_DUMMY && a[2].tag != RT_T_NONE && a[2].tag != RT_T_BOOL) {
         rt_fail("ValueError", "stack_effect: jump must be False, True or None");
     }
-    if (op < 0 || op >= 256) rt_fail("ValueError", "invalid opcode or oparg");
+    if (op < 0 || op >= RT_OP_TABLE_LEN) rt_fail("ValueError", "invalid opcode or oparg");
     uint8_t k = op_se_kind[op];
     int64_t b = (int64_t)op_se_base[op];
     switch (k) {

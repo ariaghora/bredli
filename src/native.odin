@@ -59,7 +59,7 @@ NATIVE_MODULES := [?]Native_Module {
 	{
 		name = "builtins",
 		exports = []string{
-			"abs", "len", "repr", "ord", "chr", "open", "int", "float", "bool", "str", "list", "dict", "tuple", "set", "frozenset", "range", "type", "bytes",
+			"abs", "len", "repr", "ord", "chr", "all", "any", "open", "int", "float", "bool", "str", "list", "dict", "tuple", "set", "frozenset", "range", "type", "bytes",
 			"object", "property", "classmethod", "staticmethod", "frozendict", "complex", "super", "slice", "sentinel",
 			"bytearray", "memoryview", "BaseException", "Ellipsis", "NotImplemented",
 			"eval", "exec", "compile",

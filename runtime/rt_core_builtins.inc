@@ -39,11 +39,35 @@ static rt_val bi_chr(rt_val *a, int64_t n)
     return rt_val_str(rt_chr(a[0].v.i));
 }
 
+static rt_val bi_all(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "all() takes exactly one argument (%lld given)", (long long)n);
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val v;
+    while (rt_iter_next(&it, &v)) {
+        if (!rt_val_truthy(v)) return rt_val_bool(false);
+    }
+    return rt_val_bool(true);
+}
+
+static rt_val bi_any(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "any() takes exactly one argument (%lld given)", (long long)n);
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val v;
+    while (rt_iter_next(&it, &v)) {
+        if (rt_val_truthy(v)) return rt_val_bool(true);
+    }
+    return rt_val_bool(false);
+}
+
 SYS_FUNC(bif_abs, bi_abs, "abs");
 SYS_FUNC(bif_len, bi_len, "len");
 SYS_FUNC(bif_repr, bi_repr, "repr");
 SYS_FUNC(bif_ord, bi_ord, "ord");
 SYS_FUNC(bif_chr, bi_chr, "chr");
+SYS_FUNC(bif_all, bi_all, "all");
+SYS_FUNC(bif_any, bi_any, "any");
 
 static void nm_build_builtins(rt_obj *m)
 {
@@ -52,6 +76,8 @@ static void nm_build_builtins(rt_obj *m)
     nm_set(m, "repr", sys_func_val(&bif_repr));
     nm_set(m, "ord", sys_func_val(&bif_ord));
     nm_set(m, "chr", sys_func_val(&bif_chr));
+    nm_set(m, "all", sys_func_val(&bif_all));
+    nm_set(m, "any", sys_func_val(&bif_any));
     if (rt_io_open_val_hook) nm_set(m, "open", rt_io_open_val_hook());
     if (rt_eval_val_hook) nm_set(m, "eval", rt_eval_val_hook());
     if (rt_exec_val_hook) nm_set(m, "exec", rt_exec_val_hook());
