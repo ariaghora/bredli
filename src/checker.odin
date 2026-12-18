@@ -6535,7 +6535,7 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 		}
 		// A store or a delete on a value of a builtin type: no such value has a __dict__, so rt_val_setattr / rt_val_delattr raise CPython's
 		// AttributeError at run time (a load stays a compile error, as the name cannot exist). No class of the program can be the receiver.
-		if mode != .Load {
+		if mode != .Load || ld_pos_is_lib_or_tp(nd.pos) {
 			nodes[n].d = ATTR_DYNAMIC
 			return TY_VALUE
 		}
