@@ -24,7 +24,7 @@ TM_STR := [?]Tm_Entry {
 	{"capitalize", TY_STR}, {"casefold", TY_STR}, {"isalnum", TY_BOOL}, {"isalpha", TY_BOOL}, {"isdecimal", TY_BOOL},
 	{"isdigit", TY_BOOL}, {"isidentifier", TY_BOOL}, {"islower", TY_BOOL}, {"isnumeric", TY_BOOL}, {"isprintable", TY_BOOL},
 	{"istitle", TY_BOOL}, {"isupper", TY_BOOL}, {"swapcase", TY_STR}, {"title", TY_STR},
-	{"encode", TY_VALUE}, {"format", TY_STR}, {"translate", TY_STR},
+	{"encode", TY_VALUE}, {"format", TY_STR}, {"maketrans", TY_DICT}, {"translate", TY_STR},
 }
 
 TM_LIST := [?]Tm_Entry {
@@ -50,7 +50,7 @@ TM_NUM := [?]Tm_Entry {
 }
 
 // Methods that CPython's str has and that this compiler rejects at compile time (the runtime does not implement them).
-TM_STR_UNIMPL := [?]string{"format_map", "maketrans"}
+TM_STR_UNIMPL := [?]string{"format_map"}
 
 TM_KW_SPLIT := [?]string{"sep", "maxsplit"}
 TM_KW_KEEPENDS := [?]string{"keepends"}
@@ -67,6 +67,9 @@ TM_BOUND_NAMES := [?]string {
 	"rjust", "rpartition", "rsplit", "rstrip", "setdefault", "sort", "split", "splitlines", "startswith", "strip", "update", "upper",
 	"values", "zfill", "capitalize", "casefold", "hex", "isalnum", "isalpha", "isdecimal", "isdigit", "isidentifier", "islower", "isnumeric",
 	"isprintable", "istitle", "isupper", "swapcase", "title", "translate",
+	"difference", "difference_update", "encode", "intersection", "intersection_update",
+	"isdisjoint", "issubset", "issuperset", "maketrans", "symmetric_difference",
+	"symmetric_difference_update", "union",
 }
 
 tm_bound_name :: proc(name: string) -> bool {

@@ -6394,7 +6394,7 @@ ck_py_only_name :: proc(name: u32) -> bool {
 CK_UNIMPL_NAMES := [?]string {
 	"format_map",
 	"from_number", "fromhex", "hex",
-	"maketrans", "translate", "isdisjoint", "mapping",
+	"isdisjoint", "mapping",
 }
 
 ck_unimpl_text :: proc(text: string) -> bool {

@@ -325,6 +325,7 @@ bool bm_bound_call_kw(rt_val recv, rt_val fn, rt_val *args, int64_t nargs, const
 void dict_update_from(rt_dict *d, rt_val src);
 bool builtin_method_call(rt_val recv, const char *name, rt_val *args, int64_t nargs, rt_val *out);
 const char *const *known_methods(rt_val v);
+rt_val rt_str_maketrans(rt_val *args, int64_t nargs);
 
 /* ---------- rt_obj.c (obj + sig + descr + suggest + payload + cls) ---------- */
 extern const rt_name ntab_tomb;

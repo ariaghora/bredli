@@ -722,6 +722,7 @@ static rt_val dict_fromkeys_fn(rt_val *a, int64_t n)
     return d;
 }
 static rt_func dict_fn_fromkeys = { .fn = dict_fromkeys_fn, .name = "dict.fromkeys", .nparams = -1 };
+static rt_func str_fn_maketrans = { .fn = rt_str_maketrans, .name = "str.maketrans", .nparams = -1 };
 
 bool class_find(rt_class *c, const rt_name *n, rt_val *out)
 {
@@ -740,6 +741,7 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
         if (e) { *out = e->v; return true; }
         if (rt_builtin_class_attr(m, n, out)) return true;   /* int.from_bytes, bytes.fromhex: class methods, which take no instance first */
         if (m == &rt_type_dict && is_name(n, "fromkeys")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&dict_fn_fromkeys)); return true; }
+        if (m == &rt_type_str && is_name(n, "maketrans")) { *out = rt_val_func(&str_fn_maketrans); return true; }
         if (rt_cls_ops && rt_cls_ops->pl_member(m, n, out)) return true;
     }
     if (rt_builtin_class_attr(c, n, out)) return true;

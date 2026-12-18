@@ -16,9 +16,9 @@ static const char *const list_impl[] = { "__contains__", "__delitem__", "__getit
 static const char *const tuple_impl[] = { "__contains__", "__getitem__", "__len__", "count", "index", NULL };
 static const char *const dict_impl[] = { "__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__", "clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values", NULL };
 static const char *const str_impl[] = {
-    "__contains__", "__eq__", "__getitem__", "__len__", "capitalize", "casefold", "center", "count", "endswith", "expandtabs", "find", "format", "index", "isalnum", "isalpha", "isascii", "isdecimal",
+    "__contains__", "__eq__", "__getitem__", "__len__", "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "index", "isalnum", "isalpha", "isascii", "isdecimal",
     "isdigit", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
-    "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
+    "maketrans", "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
     "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
 static const char *const int_impl[] = { "as_integer_ratio", "bit_count", "bit_length", "conjugate", "is_integer", NULL };
 static const char *const float_impl[] = { "as_integer_ratio", "conjugate", "is_integer", NULL };
@@ -40,7 +40,11 @@ const char *const *known_methods(rt_val v)
     default: return NULL;
     }
 }
-static const char *const set_impl[] = { "__contains__", "__len__", "add", "clear", "copy", "discard", "pop", "remove", "update", NULL };   /* the set methods that have a bound-method value (BM_NAMES) */
+static const char *const set_impl[] = {
+    "__contains__", "__len__", "add", "clear", "copy", "difference", "difference_update", "discard", "intersection", "intersection_update",
+    "isdisjoint", "issubset", "issuperset", "pop", "remove", "symmetric_difference", "symmetric_difference_update", "union", "update", NULL };
+static const char *const frozenset_impl[] = {
+    "__contains__", "__len__", "copy", "difference", "intersection", "isdisjoint", "issubset", "issuperset", "symmetric_difference", "union", NULL };
 static const char *const range_impl[] = { "__contains__", "__getitem__", "__len__", "count", "index", NULL };
 static const char *const bytes_impl[] = {
     "__contains__", "__getitem__", "__len__", "capitalize", "center", "count", "decode", "endswith", "expandtabs", "find", "hex", "index",
@@ -61,7 +65,7 @@ static const char *const *impl_methods(rt_val v)
     case RT_T_DICT: return dict_impl;
     case RT_T_STR: return str_impl;
     case RT_T_TUPLE: return tuple_impl;
-    case RT_T_SET: return set_impl;
+    case RT_T_SET: return v.v.st->frozen ? frozenset_impl : set_impl;
     case RT_T_RANGE: return range_impl;
     case RT_T_BYTES: return bytes_impl;
     case RT_T_BYTEARRAY: return bytearray_impl;
@@ -124,8 +128,9 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
     X(extend) X(fromkeys) X(find) X(format) X(get) X(index) X(insert) X(is_integer) X(isascii) X(isspace) X(items) X(join) X(keys) X(ljust) X(lower) \
     X(lstrip) X(partition) X(pop) X(popitem) X(remove) X(removeprefix) X(removesuffix) X(replace) X(reverse) X(rfind) X(rindex) X(rjust) \
     X(rpartition) X(rsplit) X(rstrip) X(setdefault) X(sort) X(split) X(splitlines) X(startswith) X(strip) X(update) X(upper) X(values) X(zfill) \
-    X(capitalize) X(casefold) X(hex) X(isalnum) X(isalpha) X(isdecimal) X(isdigit) X(isidentifier) X(islower) X(isnumeric) X(isprintable) \
-    X(istitle) X(isupper) X(swapcase) X(title) X(translate)
+    X(capitalize) X(casefold) X(difference) X(difference_update) X(encode) X(hex) X(intersection) X(intersection_update) X(isalnum) X(isalpha) \
+    X(isdecimal) X(isdigit) X(isdisjoint) X(isidentifier) X(islower) X(isnumeric) X(isprintable) X(issubset) X(issuperset) X(istitle) X(isupper) \
+    X(maketrans) X(swapcase) X(symmetric_difference) X(symmetric_difference_update) X(title) X(translate) X(union)
 
 #define BM_DEFINE(id) \
     static rt_val bm_##id##_thunk(rt_val *a, int64_t n) { return rt_val_call_method(a[0], #id, a + 1, n - 1); } \
@@ -757,11 +762,65 @@ static rt_val str_translate(rt_str s, rt_val table)
     return rt_val_str((rt_str){ buf ? buf : "", (int64_t)len });
 }
 
+rt_val rt_str_maketrans(rt_val *args, int64_t nargs)
+{
+    need_args("str", "maketrans", nargs, 1, 3);
+    rt_dict *out = rt_dict_new();
+    if (nargs == 1) {
+        rt_val dval = args[0];
+        if (dval.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&dval, RT_T_DICT);
+        if (dval.tag != RT_T_DICT) rt_fail("TypeError", "if you give only one argument to maketrans it must be a dict");
+        rt_dict *d = dval.v.d;
+        for (int64_t i = 0; i < d->nent; i++) {
+            if (d->ent[i].key.tag == RT_T_DUMMY) continue;
+            rt_val k = d->ent[i].key;
+            rt_val v = d->ent[i].value;
+            if (k.tag == RT_T_STR) {
+                rt_str ks = *k.v.s;
+                int w = 0;
+                uint32_t cp = ks.len > 0 ? cp_at(ks, 0, &w) : 0;
+                if (ks.len == 0 || w != ks.len) rt_fail("ValueError", "string keys in translatetable must be of length 1");
+                rt_dict_set(out, rt_val_int((rt_int)cp), v);
+            } else if (k.tag == RT_T_INT || k.tag == RT_T_BOOL || k.tag == RT_T_BIG) {
+                rt_dict_set(out, k, v);
+            } else {
+                rt_fail("TypeError", "keys in translate table mustbe strings or integers");
+            }
+        }
+        return rt_val_dict(out);
+    }
+    if (args[0].tag != RT_T_STR) rt_fail("TypeError", "first maketrans argument must be a string if there is a second argument");
+    if (args[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "maketrans() argument 2 must be str, not %s", arg_tname(args[1]));
+    if (nargs == 3 && args[2].tag != RT_T_STR) rt_fail_fmt("TypeError", "maketrans() argument 3 must be str, not %s", arg_tname(args[2]));
+    rt_str s1 = *args[0].v.s;
+    rt_str s2 = *args[1].v.s;
+    int64_t i1 = 0, i2 = 0;
+    while (i1 < s1.len && i2 < s2.len) {
+        int w1, w2;
+        uint32_t c1 = cp_at(s1, i1, &w1);
+        uint32_t c2 = cp_at(s2, i2, &w2);
+        rt_dict_set(out, rt_val_int((rt_int)c1), rt_val_int((rt_int)c2));
+        i1 += w1;
+        i2 += w2;
+    }
+    if (i1 < s1.len || i2 < s2.len) rt_fail("ValueError", "the first two maketrans arguments must have equal length");
+    if (nargs == 3) {
+        rt_str s3 = *args[2].v.s;
+        int w3;
+        for (int64_t i3 = 0; i3 < s3.len; i3 += w3) {
+            uint32_t c3 = cp_at(s3, i3, &w3);
+            rt_dict_set(out, rt_val_int((rt_int)c3), rt_val_none());
+        }
+    }
+    return rt_val_dict(out);
+}
+
 static rt_val str_method(rt_str s, const char *name, rt_val *args, int64_t nargs, bool *found)
 {
     *found = true;
     if (IS("encode")) return rt_str_encode(s, args, nargs);
     if (IS("format")) return rt_val_str(rt_str_fmt_method(s, args, nargs, NULL, NULL, 0));
+    if (IS("maketrans")) return rt_str_maketrans(args, nargs);
     if (IS("translate")) { need_args("str", name, nargs, 1, 1); return str_translate(s, args[0]); }
     if (IS("count")) { need_args("str", name, nargs, 1, 3); return rt_val_int(str_count(s, arg_str_sub(args[0], name), args, nargs)); }
     if (IS("find") || IS("rfind") || IS("index") || IS("rindex")) {
