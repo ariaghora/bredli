@@ -159,7 +159,10 @@ print("unpack_from-kw:", s.unpack_from(buffer=memoryview(ba), offset=2))
 mv = memoryview(ba)
 struct.pack_into("<I", mv, -4, 0xCAFEBABE)
 print("pack_into-neg:", hex(struct.unpack_from("<I", mv, -4)[0]))
-print("pack_into-idx:", struct.pack_into("<B", ba, MyIdx() - 42, 0xAB), ba[0])
+class ZeroIdx:
+    def __index__(self) -> int:
+        return 0
+print("pack_into-idx:", struct.pack_into("<B", ba, ZeroIdx(), 0xAB), ba[0])
 print("zero-at-end:", struct.unpack_from("", b"abcd", 4), struct.pack_into("", ba, 16))
 
 # 7. iter_unpack
