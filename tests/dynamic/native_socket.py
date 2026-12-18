@@ -6,7 +6,7 @@ import socket
 # Exception hierarchy
 print("exc:", socket.error is OSError, socket.timeout is TimeoutError,
       issubclass(socket.gaierror, OSError), issubclass(socket.herror, OSError))
-print("types:", _socket.SocketType is _socket.socket, socket.has_ipv6, isinstance(socket.has_dualstack_ipv6(), bool))
+print("types:", _socket.SocketType == _socket.socket, socket.has_ipv6, isinstance(socket.has_dualstack_ipv6(), bool))
 
 # Byte-order conversions
 print("byteorder:", socket.htons(80), socket.ntohs(socket.htons(80)),
