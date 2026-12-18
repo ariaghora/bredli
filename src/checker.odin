@@ -2685,8 +2685,8 @@ ck_collect_lib_global_targets :: proc() {
 		nd := nodes[i]
 		if nd.kind == .Name && .Global_Target in nd.flags && ld_pos_is_lib_or_tp(nd.pos) {
 			if sym, found := ck_globals[nd.a]; !found {
-				sym := sym_add(Symbol{name = nd.a, kind = .Global, node = u32(i), type = TY_VALUE, needs_set_flag = true})
-				ck_globals[nd.a] = sym
+				nsym := sym_add(Symbol{name = nd.a, kind = .Global, node = u32(i), type = TY_VALUE, needs_set_flag = true})
+				ck_globals[nd.a] = nsym
 			} else if !ck_bound[sym] {
 				symbols[sym].needs_set_flag = true
 			}
