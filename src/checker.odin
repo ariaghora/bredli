@@ -2746,7 +2746,11 @@ ck_check_func :: proc(fi: int) {
 			ck_ret_note(TY_NONE)
 		}
 	} else if ck_cur_ret != TY_NONE && ck_cur_ret != TY_VALUE && !ck_flow.dead {
-		fatal(node.pos, "missing return statement: function '%s' must return a value of type %s on every path", intern_get(node.a), type_name(ck_cur_ret))
+		if ld_pos_is_lib_or_tp(node.pos) || ld_typing_loaded {
+			ck_ret_note(TY_NONE)
+		} else {
+			fatal(node.pos, "missing return statement: function '%s' must return a value of type %s on every path", intern_get(node.a), type_name(ck_cur_ret))
+		}
 	}
 	if ck_spec && ck_strict {
 		// a local that only dead (pruned) code assigns still gets a type
