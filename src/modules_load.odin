@@ -1219,10 +1219,8 @@ ld_type_checking_guard :: proc(mi: int, cond: u32) -> int {
 		}
 	case .Bool_Op:
 		if nd.op == .And {
-			for v in list_get(nd.a) {
-				if ld_type_checking_guard(mi, v) == 1 {
-					return 1
-				}
+			if ld_type_checking_guard(mi, nd.a) == 1 || ld_type_checking_guard(mi, nd.b) == 1 {
+				return 1
 			}
 		}
 	}
