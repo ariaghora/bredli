@@ -54,3 +54,4 @@
 #include "rt_core_unicodedata.c"
 #include "rt_core_array.c"
 #include "rt_core_warnings.c"
+#include "rt_core_ast.c"

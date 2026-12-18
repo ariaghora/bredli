@@ -309,6 +309,38 @@ NATIVE_MODULES := [?]Native_Module {
 			"_filters_mutated", "_filters_mutated_lock_held", "_warnings_context",
 		},
 	},
+	{
+		name = "_ast",
+		exports = []string{
+			"AST", "Add", "And", "AnnAssign", "Assert", "Assign", "AsyncFor", "AsyncFunctionDef", "AsyncWith",
+			"Attribute", "AugAssign", "Await", "BinOp", "BitAnd", "BitOr", "BitXor", "BoolOp", "Break", "Call",
+			"ClassDef", "Compare", "Constant", "Continue", "Del", "Delete", "Dict", "DictComp", "Div", "Eq",
+			"ExceptHandler", "Expr", "Expression", "FloorDiv", "For", "FormattedValue", "FunctionDef", "FunctionType",
+			"GeneratorExp", "Global", "Gt", "GtE", "If", "IfExp", "Import", "ImportFrom", "In", "Interactive",
+			"Interpolation", "Invert", "Is", "IsNot", "JoinedStr", "LShift", "Lambda", "List", "ListComp", "Load",
+			"Lt", "LtE", "MatMult", "Match", "MatchAs", "MatchClass", "MatchMapping", "MatchOr", "MatchSequence",
+			"MatchSingleton", "MatchStar", "MatchValue", "Mod", "Module", "Mult", "Name", "NamedExpr", "Nonlocal",
+			"Not", "NotEq", "NotIn", "Or", "ParamSpec", "Pass", "Pow", "PyCF_ALLOW_TOP_LEVEL_AWAIT", "PyCF_ONLY_AST",
+			"PyCF_OPTIMIZED_AST", "PyCF_TYPE_COMMENTS", "RShift", "Raise", "Return", "Set", "SetComp", "Slice",
+			"Starred", "Store", "Sub", "Subscript", "TemplateStr", "Try", "TryStar", "Tuple", "TypeAlias",
+			"TypeIgnore", "TypeVar", "TypeVarTuple", "UAdd", "USub", "UnaryOp", "While", "With", "Yield", "YieldFrom",
+			"alias", "arg", "arguments", "boolop", "cmpop", "comprehension", "excepthandler", "expr", "expr_context",
+			"keyword", "match_case", "mod", "operator", "pattern", "stmt", "type_ignore", "type_param", "unaryop", "withitem",
+		},
+		methods = []string{
+			"__match_args__", "__reduce__", "__replace__", "_attributes", "_field_types", "_fields",
+			"annotation", "arg", "args", "argtypes", "asname", "attr", "bases", "body", "bound", "cases", "cause",
+			"cls", "col_offset", "comparators", "context_expr", "conversion", "ctx", "decorator_list", "default_value",
+			"defaults", "elt", "elts", "end_col_offset", "end_lineno", "exc", "finalbody", "format_spec", "func",
+			"generators", "guard", "handlers", "id", "ifs", "is_async", "is_lazy", "items", "iter", "key", "keys",
+			"keywords", "kind", "kw_defaults", "kwarg", "kwd_attrs", "kwd_patterns", "kwonlyargs", "left", "level",
+			"lineno", "lower", "module", "msg", "name", "names", "op", "operand", "ops", "optional_vars", "orelse",
+			"pattern", "patterns", "posonlyargs", "rest", "returns", "right", "simple", "slice", "step", "str",
+			"subject", "tag", "target", "targets", "test", "type", "type_comment", "type_ignores", "type_params",
+			"upper", "value", "values", "vararg",
+		},
+		hidden = []string{"_is_abstract", "__doc__"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
@@ -328,6 +360,7 @@ NATIVE_BASES := [?]Native_Base {
 	{module = "_thread", name = "_local", c_class = "rt_nc_thread_local", c_struct = ""},
 	{module = "_collections", name = "deque", c_class = "rt_nc__collections_deque", c_struct = ""},
 	{module = "_collections", name = "defaultdict", c_class = "rt_nc__collections_defaultdict", c_struct = ""},
+	{module = "_ast", name = "AST", c_class = "rt_nc__ast_AST", c_struct = ""},
 }
 
 native_hidden:  map[u32]u32 // hidden alias name -> interned module name (made by native_desugar_imports, installed again every checker round)
