@@ -73,12 +73,15 @@ ck_lib_del_ok :: proc(target: u32) -> bool {
 // `del name`.
 ck_del_name :: proc(target: u32) {
 	nd := nodes[target]
-	// os.py: `import posix` ... `del posix`, `from posix import _have_functions` ... `del _have_functions`: in a Lib module the statement does nothing
-	in_lib_top := (ck_cur_func == 0 || ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_init_")) && ld_pos_is_lib_or_tp(nd.pos)
-	if in_lib_top {
+	// os.py: `import posix` ... `del posix`, _pydecimal.py: `import sys` ... `del sys`:
+	// deleting an imported module or imported name at module top level (in Lib, third-party or user modules).
+	in_mod_top := ck_cur_func == 0 || ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_init_")
+	in_lib_top := in_mod_top && ld_pos_is_lib_or_tp(nd.pos)
+	if in_mod_top {
 		_, is_alias := ck_mod_aliases[nd.a]
 		_, is_from := ck_from_pos[nd.a]
-		if is_alias || is_from {
+		is_sys := ck_sys_imported && nd.a == ck_nm.sys
+		if is_alias || is_from || is_sys {
 			nodes[target].b = 0
 			return
 		}
