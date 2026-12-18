@@ -7961,9 +7961,12 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		return TY_VALUE
 	case .Sentinel_Cls:
-		args := ck_args(nd, name, 1, 2)
-		for a in args {
-			ck_expr(a, false)
+		for a in list_get(nd.b) {
+			ck_expr_view(a, true)
+		}
+		skws := list_get(nd.c)
+		for k := 0; k + 1 < len(skws); k += 2 {
+			ck_expr_view(skws[k + 1], true)
 		}
 		return TY_VALUE
 	case .Vars:

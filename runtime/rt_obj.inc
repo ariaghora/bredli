@@ -1449,6 +1449,7 @@ rt_val call_func_kw(const rt_func *fn, rt_val *pos, int64_t npos, const char *co
 }
 
 static rt_val type_construct_dict(rt_val *a, int64_t n);
+static rt_val type_construct_sentinel_kw(rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw);
 
 rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw)
 {
@@ -1475,6 +1476,7 @@ rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, 
         }
         if (c->is_exc && !rt_exc_inited) rt_exc_init();
         if (c == &rt_type_complex) return rt_complex_construct_kw(args, nargs, kn, kv, nkw);
+        if (c == &rt_type_sentinel) return type_construct_sentinel_kw(args, nargs, kn, kv, nkw);
         if (c == &rt_type_dict || c == &rt_type_frozendict) {
             rt_val dv = type_construct_dict(args, nargs);
             for (int64_t i = 0; i < nkw; i++) {
@@ -1812,18 +1814,44 @@ static rt_val sentinel_repr_fn(rt_val *a, int64_t n) {
     if (a[0].tag == RT_T_OBJ && rt_obj_extra_get(a[0].v.o, rt_name_c("_repr"), &r) && r.tag == RT_T_STR) return r;
     return cstr_val("<sentinel>");
 }
+static rt_val sentinel_copy_fn(rt_val *a, int64_t n) { (void)n; return a[0]; }
+static rt_val sentinel_deepcopy_fn(rt_val *a, int64_t n) { (void)n; return a[0]; }
+static rt_val sentinel_reduce_fn(rt_val *a, int64_t n) {
+    (void)n;
+    rt_val r;
+    if (a[0].tag == RT_T_OBJ && rt_obj_extra_get(a[0].v.o, rt_name_c("__name__"), &r) && r.tag == RT_T_STR) return r;
+    return cstr_val("<sentinel>");
+}
 static rt_func sentinel_f_repr = { .fn = sentinel_repr_fn, .name = "sentinel.__repr__", .nparams = -1 };
-static rt_slot sentinel_slots[] = { { "__repr__", { RT_T_FUNC, { .fn = &sentinel_f_repr } }, 1, 0, NULL } };
+static rt_func sentinel_f_copy = { .fn = sentinel_copy_fn, .name = "sentinel.__copy__", .nparams = -1 };
+static rt_func sentinel_f_deepcopy = { .fn = sentinel_deepcopy_fn, .name = "sentinel.__deepcopy__", .nparams = -1 };
+static rt_func sentinel_f_reduce = { .fn = sentinel_reduce_fn, .name = "sentinel.__reduce__", .nparams = -1 };
+static rt_slot sentinel_slots[] = {
+    { "__repr__", { RT_T_FUNC, { .fn = &sentinel_f_repr } }, 1, 0, NULL },
+    { "__copy__", { RT_T_FUNC, { .fn = &sentinel_f_copy } }, 1, 0, NULL },
+    { "__deepcopy__", { RT_T_FUNC, { .fn = &sentinel_f_deepcopy } }, 1, 0, NULL },
+    { "__reduce__", { RT_T_FUNC, { .fn = &sentinel_f_reduce } }, 1, 0, NULL },
+};
 static rt_val type_construct_sentinel(rt_val *a, int64_t n) {
-    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "sentinel() takes 1 or 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "sentinel() argument 'name' must be str, not %s", tag_name(a[0]));
+    return type_construct_sentinel_kw(a, n, NULL, NULL, 0);
+}
+static rt_val type_construct_sentinel_kw(rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw) {
+    if (n != 1) rt_fail_fmt("TypeError", "sentinel() takes exactly 1 positional argument (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "sentinel() argument 1 must be str, not %s", tag_name(a[0]));
+    rt_val repr_v = rt_val_none();
+    for (int64_t i = 0; i < nkw; i++) {
+        if (strcmp(kn[i], "repr") == 0) repr_v = kv[i];
+        else rt_fail_fmt("TypeError", "sentinel() got an unexpected keyword argument '%s'", kn[i]);
+    }
+    if (repr_v.tag != RT_T_NONE && repr_v.tag != RT_T_STR)
+        rt_fail_fmt("TypeError", "sentinel() argument 'repr' must be str or None, not %s", tag_name(repr_v));
     rt_obj *o = rt_obj_new(&rt_type_sentinel, sizeof(rt_obj));
     rt_val ov = rt_val_obj(o);
-    rt_raw_setattr(ov, rt_name_c("_name"), a[0]);
-    rt_raw_setattr(ov, rt_name_c("_repr"), n == 2 && a[1].tag == RT_T_STR ? a[1] : a[0]);
+    rt_raw_setattr(ov, rt_name_c("__name__"), a[0]);
+    rt_raw_setattr(ov, rt_name_c("_repr"), repr_v.tag == RT_T_STR ? repr_v : a[0]);
     return ov;
 }
-rt_class rt_type_sentinel = { .name = "sentinel", .slots = sentinel_slots, .nslots = 1, .construct = type_construct_sentinel, .ready = RT_CLS_BUILTIN };
+rt_class rt_type_sentinel = { .name = "sentinel", .slots = sentinel_slots, .nslots = 4, .construct = type_construct_sentinel, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_union = { .name = "UnionType", .qual = "types.UnionType", .ready = RT_CLS_BUILTIN };
 rt_class rt_type_code = { .name = "code", .ready = RT_CLS_BUILTIN };
 
