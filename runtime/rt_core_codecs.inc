@@ -1,0 +1,275 @@
+/* Native core `_codecs` (C in CPython: Modules/_codecsmodule.c).
+ * Bridges canopy's existing codec runtime (rt_str_encode / rt_bytes_decode_val / rt_codecs.c)
+ * into the `_codecs` module interface that unmodified CPython Lib/codecs.py and Lib/encodings/ use. */
+
+static rt_list *codecs_search_list;
+static rt_dict *codecs_error_dict;
+
+static void codecs_init_state(void)
+{
+    if (!codecs_search_list) {
+        codecs_search_list = rt_list_new();
+        rt_gc_add_root(&codecs_search_list, sizeof codecs_search_list);
+    }
+    if (!codecs_error_dict) {
+        codecs_error_dict = rt_dict_new();
+        rt_gc_add_root(&codecs_error_dict, sizeof codecs_error_dict);
+    }
+}
+
+static rt_val codecs_normalize_encoding(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "_normalize_encoding() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "_normalize_encoding() argument must be str, not %s", tag_name(a[0]));
+    rt_str s = *a[0].v.s;
+    size_t mark = g_sb.len;
+    int punct = 0;
+    int started = 0;
+    for (int64_t i = 0; i < s.len; i++) {
+        unsigned char c = (unsigned char)s.p[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.') {
+            if (punct && started) sb_putc('_');
+            sb_putc((char)c);
+            punct = 0;
+            started = 1;
+        } else {
+            punct = 1;
+        }
+    }
+    return rt_val_str(sb_take(mark));
+}
+
+static rt_val codecs_register(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "register() takes exactly one argument (%lld given)", (long long)n);
+    codecs_init_state();
+    rt_list_append(codecs_search_list, a[0]);
+    return rt_val_none();
+}
+
+static rt_val codecs_unregister(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "unregister() takes exactly one argument (%lld given)", (long long)n);
+    codecs_init_state();
+    for (int64_t i = 0; i < codecs_search_list->len; i++) {
+        if (rt_val_eq(rt_list_item(codecs_search_list, i), a[0])) {
+            rt_list_delete(codecs_search_list, i);
+            break;
+        }
+    }
+    return rt_val_none();
+}
+
+static rt_val codecs_lookup(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "lookup() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "lookup() argument must be str, not %s", tag_name(a[0]));
+    codecs_init_state();
+    rt_val norm = codecs_normalize_encoding(a, 1);
+    rt_str ns = *norm.v.s;
+    size_t mark = g_sb.len;
+    for (int64_t i = 0; i < ns.len; i++) {
+        unsigned char c = (unsigned char)ns.p[i];
+        sb_putc((c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c);
+    }
+    rt_val low = rt_val_str(sb_take(mark));
+    for (int64_t i = 0; i < codecs_search_list->len; i++) {
+        rt_val fn = rt_list_item(codecs_search_list, i);
+        rt_val res = rt_val_call(fn, &low, 1);
+        if (res.tag != RT_T_NONE) return res;
+    }
+    rt_fail_fmt("LookupError", "unknown encoding: %s", a[0].v.s->p);
+}
+
+static rt_val codecs_err_strict(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "strict_errors() takes exactly one argument (%lld given)", (long long)n);
+    rt_raise_val(a[0]);
+}
+
+static rt_val codecs_err_stub(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "error handler takes exactly one argument (%lld given)", (long long)n);
+    rt_tuple *t = rt_tuple_new(2);
+    t->items[0] = cstr_val("");
+    t->items[1] = rt_val_int(0);
+    return rt_val_tuple(t);
+}
+
+static rt_func cf_err_strict = { .fn = codecs_err_strict, .name = "strict_errors", .nparams = -1 };
+static rt_func cf_err_ignore = { .fn = codecs_err_stub, .name = "ignore_errors", .nparams = -1 };
+static rt_func cf_err_replace = { .fn = codecs_err_stub, .name = "replace_errors", .nparams = -1 };
+static rt_func cf_err_xml = { .fn = codecs_err_stub, .name = "xmlcharrefreplace_errors", .nparams = -1 };
+static rt_func cf_err_back = { .fn = codecs_err_stub, .name = "backslashreplace_errors", .nparams = -1 };
+static rt_func cf_err_name = { .fn = codecs_err_stub, .name = "namereplace_errors", .nparams = -1 };
+static rt_func cf_err_surr = { .fn = codecs_err_stub, .name = "surrogateescape_errors", .nparams = -1 };
+static rt_func cf_err_surrp = { .fn = codecs_err_stub, .name = "surrogatepass_errors", .nparams = -1 };
+
+static rt_val codecs_register_error(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "register_error() takes exactly 2 arguments (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "register_error() argument 1 must be str, not %s", tag_name(a[0]));
+    codecs_init_state();
+    rt_dict_set(codecs_error_dict, a[0], a[1]);
+    return rt_val_none();
+}
+
+static rt_val codecs_unregister_error(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "_unregister_error() takes exactly one argument (%lld given)", (long long)n);
+    codecs_init_state();
+    rt_val old;
+    if (rt_dict_lookup(codecs_error_dict, a[0], &old)) {
+        rt_dict_delete(codecs_error_dict, a[0]);
+        return rt_val_bool(1);
+    }
+    return rt_val_bool(0);
+}
+
+static rt_val codecs_lookup_error(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "lookup_error() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "lookup_error() argument must be str, not %s", tag_name(a[0]));
+    codecs_init_state();
+    rt_val out;
+    if (rt_dict_lookup(codecs_error_dict, a[0], &out)) return out;
+    rt_fail_fmt("LookupError", "unknown error handler name '%s'", a[0].v.s->p);
+}
+
+static rt_val codecs_encode_one(const char *enc, rt_val *a, int64_t n)
+{
+    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "%s_encode() takes 1 or 2 arguments (%lld given)", enc, (long long)n);
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "%s_encode() argument 1 must be str, not %s", enc, tag_name(a[0]));
+    rt_val args[2];
+    args[0] = cstr_val(enc);
+    args[1] = n >= 2 && a[1].tag != RT_T_NONE ? a[1] : cstr_val("strict");
+    rt_val res = rt_str_encode(*a[0].v.s, args, 2);
+    rt_tuple *t = rt_tuple_new(2);
+    t->items[0] = res;
+    t->items[1] = rt_val_int(rt_val_len(a[0]));
+    return rt_val_tuple(t);
+}
+
+static rt_val codecs_decode_one(const char *enc, rt_val *a, int64_t n)
+{
+    if (n < 1 || n > 3) rt_fail_fmt("TypeError", "%s_decode() takes from 1 to 3 arguments (%lld given)", enc, (long long)n);
+    if (!RT_BYTESLIKE_P(a[0])) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[0]));
+    rt_val args[2];
+    args[0] = cstr_val(enc);
+    args[1] = n >= 2 && a[1].tag != RT_T_NONE ? a[1] : cstr_val("strict");
+    rt_val res = rt_bytes_decode_val(a[0], args, 2);
+    rt_tuple *t = rt_tuple_new(2);
+    t->items[0] = res;
+    t->items[1] = rt_val_int(rt_val_len(a[0]));
+    return rt_val_tuple(t);
+}
+
+static rt_val codecs_encode(rt_val *a, int64_t n)
+{
+    if (n < 1 || n > 3) rt_fail_fmt("TypeError", "encode() takes from 1 to 3 arguments (%lld given)", (long long)n);
+    rt_val args[2];
+    args[0] = n >= 2 ? a[1] : cstr_val("utf-8");
+    args[1] = n >= 3 ? a[2] : cstr_val("strict");
+    if (a[0].tag == RT_T_STR) return rt_str_encode(*a[0].v.s, args, 2);
+    rt_fail_fmt("TypeError", "encode() argument 1 must be str, not %s", tag_name(a[0]));
+}
+
+static rt_val codecs_decode(rt_val *a, int64_t n)
+{
+    if (n < 1 || n > 3) rt_fail_fmt("TypeError", "decode() takes from 1 to 3 arguments (%lld given)", (long long)n);
+    rt_val args[2];
+    args[0] = n >= 2 ? a[1] : cstr_val("utf-8");
+    args[1] = n >= 3 ? a[2] : cstr_val("strict");
+    if (RT_BYTESLIKE_P(a[0])) return rt_bytes_decode_val(a[0], args, 2);
+    rt_fail_fmt("TypeError", "decode() argument 1 must be bytes-like, not %s", tag_name(a[0]));
+}
+
+#define CODEC_PAIR(id, enc) \
+    static rt_val cc_##id##_enc(rt_val *a, int64_t n) { return codecs_encode_one(enc, a, n); } \
+    static rt_val cc_##id##_dec(rt_val *a, int64_t n) { return codecs_decode_one(enc, a, n); } \
+    static rt_func cf_##id##_enc = { .fn = cc_##id##_enc, .name = #id "_encode", .nparams = -1 }; \
+    static rt_func cf_##id##_dec = { .fn = cc_##id##_dec, .name = #id "_decode", .nparams = -1 };
+
+CODEC_PAIR(utf_8, "utf-8")
+CODEC_PAIR(utf_16, "utf-16")
+CODEC_PAIR(utf_16_le, "utf-16-le")
+CODEC_PAIR(utf_16_be, "utf-16-be")
+CODEC_PAIR(utf_32, "utf-32")
+CODEC_PAIR(utf_32_le, "utf-32-le")
+CODEC_PAIR(utf_32_be, "utf-32-be")
+CODEC_PAIR(ascii, "ascii")
+CODEC_PAIR(latin_1, "latin-1")
+CODEC_PAIR(unicode_escape, "unicode-escape")
+CODEC_PAIR(raw_unicode_escape, "raw-unicode-escape")
+
+static rt_val codecs_notimpl(rt_val *a, int64_t n)
+{
+    (void)a;
+    (void)n;
+    rt_fail("NotImplementedError", "this _codecs helper is not implemented in canopy");
+}
+
+static rt_func cf_norm = { .fn = codecs_normalize_encoding, .name = "_normalize_encoding", .nparams = -1 };
+static rt_func cf_reg = { .fn = codecs_register, .name = "register", .nparams = -1 };
+static rt_func cf_unreg = { .fn = codecs_unregister, .name = "unregister", .nparams = -1 };
+static rt_func cf_lookup = { .fn = codecs_lookup, .name = "lookup", .nparams = -1 };
+static rt_func cf_reg_err = { .fn = codecs_register_error, .name = "register_error", .nparams = -1 };
+static rt_func cf_unreg_err = { .fn = codecs_unregister_error, .name = "_unregister_error", .nparams = -1 };
+static rt_func cf_lookup_err = { .fn = codecs_lookup_error, .name = "lookup_error", .nparams = -1 };
+static rt_func cf_encode = { .fn = codecs_encode, .name = "encode", .nparams = -1 };
+static rt_func cf_decode = { .fn = codecs_decode, .name = "decode", .nparams = -1 };
+static rt_func cf_notimpl = { .fn = codecs_notimpl, .name = "_codecs_helper", .nparams = -1 };
+
+static void nm_build__codecs(rt_obj *m)
+{
+    codecs_init_state();
+    rt_dict_set(codecs_error_dict, cstr_val("strict"), rt_val_func(&cf_err_strict));
+    rt_dict_set(codecs_error_dict, cstr_val("ignore"), rt_val_func(&cf_err_ignore));
+    rt_dict_set(codecs_error_dict, cstr_val("replace"), rt_val_func(&cf_err_replace));
+    rt_dict_set(codecs_error_dict, cstr_val("xmlcharrefreplace"), rt_val_func(&cf_err_xml));
+    rt_dict_set(codecs_error_dict, cstr_val("backslashreplace"), rt_val_func(&cf_err_back));
+    rt_dict_set(codecs_error_dict, cstr_val("namereplace"), rt_val_func(&cf_err_name));
+    rt_dict_set(codecs_error_dict, cstr_val("surrogateescape"), rt_val_func(&cf_err_surr));
+    rt_dict_set(codecs_error_dict, cstr_val("surrogatepass"), rt_val_func(&cf_err_surrp));
+
+    nm_set(m, "_normalize_encoding", rt_val_func(&cf_norm));
+    nm_set(m, "register", rt_val_func(&cf_reg));
+    nm_set(m, "unregister", rt_val_func(&cf_unreg));
+    nm_set(m, "lookup", rt_val_func(&cf_lookup));
+    nm_set(m, "register_error", rt_val_func(&cf_reg_err));
+    nm_set(m, "_unregister_error", rt_val_func(&cf_unreg_err));
+    nm_set(m, "lookup_error", rt_val_func(&cf_lookup_err));
+    nm_set(m, "encode", rt_val_func(&cf_encode));
+    nm_set(m, "decode", rt_val_func(&cf_decode));
+
+#define CODEC_EXPORT(id) \
+    nm_set(m, #id "_encode", rt_val_func(&cf_##id##_enc)); \
+    nm_set(m, #id "_decode", rt_val_func(&cf_##id##_dec));
+
+    CODEC_EXPORT(utf_8)
+    CODEC_EXPORT(utf_16)
+    CODEC_EXPORT(utf_16_le)
+    CODEC_EXPORT(utf_16_be)
+    CODEC_EXPORT(utf_32)
+    CODEC_EXPORT(utf_32_le)
+    CODEC_EXPORT(utf_32_be)
+    CODEC_EXPORT(ascii)
+    CODEC_EXPORT(latin_1)
+    CODEC_EXPORT(unicode_escape)
+    CODEC_EXPORT(raw_unicode_escape)
+#undef CODEC_EXPORT
+#undef CODEC_PAIR
+
+    nm_set(m, "charmap_build", rt_val_func(&cf_notimpl));
+    nm_set(m, "charmap_decode", rt_val_func(&cf_notimpl));
+    nm_set(m, "charmap_encode", rt_val_func(&cf_notimpl));
+    nm_set(m, "escape_decode", rt_val_func(&cf_notimpl));
+    nm_set(m, "escape_encode", rt_val_func(&cf_notimpl));
+    nm_set(m, "readbuffer_encode", rt_val_func(&cf_notimpl));
+    nm_set(m, "utf_16_ex_decode", rt_val_func(&cf_notimpl));
+    nm_set(m, "utf_32_ex_decode", rt_val_func(&cf_notimpl));
+    nm_set(m, "utf_7_decode", rt_val_func(&cf_notimpl));
+    nm_set(m, "utf_7_encode", rt_val_func(&cf_notimpl));
+}
+
+void rt_reg_mod__codecs(void) { rt_native_register("_codecs", nm_build__codecs); }

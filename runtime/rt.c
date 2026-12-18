@@ -38,3 +38,4 @@
 #include "rt_core_collections.c"
 #include "rt_core_sre.c"
 #include "rt_core_types.c"
+#include "rt_core_codecs.c"

@@ -92,6 +92,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_collections", "rt_core_collections.c", {"rt_core_collections.c", "rt_core_collections.inc"}},
 	{"rt_core_sre", "rt_core_sre.c", {"rt_core_sre.c", "rt_core_sre.inc"}},
 	{"rt_core_types", "rt_core_types.c", {"rt_core_types.c", "rt_core_types.inc"}},
+	{"rt_core_codecs", "rt_core_codecs.c", {"rt_core_codecs.c", "rt_core_codecs.inc"}},
 }
 
 // $CANOPY_CACHE_DIR, else the user's cache folder of the platform plus `canopy`:
