@@ -308,6 +308,12 @@ static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, cons
 /* the checks of type(name, bases, ns) and type.__new__(mcls, name, bases, ns) */
 static rt_val cls_new_checked(rt_class *meta, rt_val name, rt_val bases, rt_val ns, const char *const *kn, rt_val *kv, int64_t nkw, const char *what)
 {
+    for (int k = rt_cls_ns_top - 1; k >= 0; k--) {
+        if (rt_val_is(rt_cls_ns_stack[k], ns)) {
+            rt_cls_ns_top = k;
+            break;
+        }
+    }
     rt_val name_v = name, bases_v = bases, ns_v = ns;
     if (name_v.tag != RT_T_STR && !pl_unwrap_tag(&name_v, RT_T_STR))
         rt_fail_fmt("TypeError", "%s argument 1 must be str, not %s", what, tag_name(name));
@@ -923,6 +929,11 @@ rt_val rt_cls_prepare(rt_val meta, rt_val name, rt_val bases, const char *const 
     }
     if (!rt_val_is(resolved, bases)) {
         rt_val_setitem(ns, cstr_val("__orig_bases__"), bases);
+    }
+    {
+        static bool cls_ns_rooted;
+        if (!cls_ns_rooted) { cls_ns_rooted = true; rt_gc_add_root(rt_cls_ns_stack, sizeof rt_cls_ns_stack); }
+        if (rt_cls_ns_top < 64) rt_cls_ns_stack[rt_cls_ns_top++] = ns;
     }
     rt_tuple *res = rt_tuple_new(3);
     res->items[0] = winner;

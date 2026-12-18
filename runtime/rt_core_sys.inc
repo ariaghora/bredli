@@ -43,13 +43,22 @@ static rt_val sys_getframe(rt_val *a, int64_t n)
     if (n == 1 && !(a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL)) {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
+    int64_t depth = (n == 1) ? (a[0].tag == RT_T_BOOL ? (a[0].v.b ? 1 : 0) : a[0].v.i) : 0;
     rt_class_init(&sys_frame_class);
     rt_class_init(&sys_locals_class);
-    rt_obj *f = rt_obj_new(&sys_frame_class, sizeof(rt_obj));
-    nm_set(f, "f_locals", rt_val_obj(rt_obj_new(&sys_locals_class, sizeof(rt_obj))));
     rt_dict *fg = rt_dict_new();
     rt_dict_set(fg, sys_cstr("__name__"), sys_cstr("__main__"));
+    rt_val ns_top = rt_cls_ns_top > 0 ? rt_cls_ns_stack[rt_cls_ns_top - 1] : rt_val_dict(rt_dict_new());
+    rt_obj *fb = rt_obj_new(&sys_frame_class, sizeof(rt_obj));
+    nm_set(fb, "f_locals", ns_top);
+    nm_set(fb, "f_globals", rt_val_dict(fg));
+    nm_set(fb, "f_back", rt_val_none());
+    nm_set(fb, "f_lineno", rt_val_int(1));
+    rt_obj *f = rt_obj_new(&sys_frame_class, sizeof(rt_obj));
+    nm_set(f, "f_locals", (depth >= 2 && rt_cls_ns_top > 0) ? ns_top : rt_val_obj(rt_obj_new(&sys_locals_class, sizeof(rt_obj))));
     nm_set(f, "f_globals", rt_val_dict(fg));
+    nm_set(f, "f_back", rt_val_obj(fb));
+    nm_set(f, "f_lineno", rt_val_int(1));
     return rt_val_obj(f);
 }
 

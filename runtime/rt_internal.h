@@ -115,6 +115,8 @@ rt_dict *rt_sys_modules(void);
 extern void (*rt_gc_shutdown_hook)(void);
 extern rt_str (*rt_big_to_str_hook)(rt_pint a);
 extern void (*rt_abc_check_abstract_hook)(rt_class *c);
+extern rt_val rt_cls_ns_stack[64];
+extern int rt_cls_ns_top;
 
 typedef struct {
     int64_t (*hash)(rt_val v);

@@ -30,6 +30,8 @@ const rt_cls_ops_t *rt_cls_ops;
 const rt_complex_ops_t *rt_complex_ops;
 const rt_typing_ops_t *rt_typing_ops;
 bool (*rt_ctypes_get_buf)(rt_val v, unsigned char **p, int64_t *len, int *ro);
+rt_val rt_cls_ns_stack[64];
+int rt_cls_ns_top;
 
 int rt_class_is_builtin(rt_class *c) { return (c->ready & RT_CLS_BUILTIN) != 0; }
 
