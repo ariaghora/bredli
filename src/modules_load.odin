@@ -1726,7 +1726,7 @@ ld_expand_global_enum :: proc(root: u32, mod_name: string) {
 			has_convert = true
 		} else if nd.kind == .If {
 			for bs in list_get(nd.b) {
-				if _, _, ok := is_convert_stmt(bs); ok {
+				if _, _, ok2 := is_convert_stmt(bs); ok2 {
 					has_convert = true
 				}
 			}
