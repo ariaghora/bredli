@@ -111,6 +111,8 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_ast", "rt_core_ast.c", {"rt_core_ast.c", "rt_core_ast.inc"}},
 	{"rt_core_marshal", "rt_core_marshal.c", {"rt_core_marshal.c", "rt_core_marshal.inc"}},
 	{"rt_core_ctypes", "rt_core_ctypes.c", {"rt_core_ctypes.c", "rt_core_ctypes.inc"}},
+	{"rt_core_select", "rt_core_select.c", {"rt_core_select.c", "rt_core_select.inc"}},
+	{"rt_core_posixsubprocess", "rt_core_posixsubprocess.c", {"rt_core_posixsubprocess.c", "rt_core_posixsubprocess.inc"}},
 }
 
 // $CANOPY_CACHE_DIR, else the user's cache folder of the platform plus `canopy`:

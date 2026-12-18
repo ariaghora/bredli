@@ -13,6 +13,7 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/utsname.h>
 #endif
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -813,6 +814,65 @@ static rt_val posix_uname(rt_val *a, int64_t n)
 }
 SYS_FUNC(posixf_uname, posix_uname, "uname");
 
+static rt_val posix_pipe(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "pipe() takes no arguments (%lld given)", (long long)n);
+    int fds[2];
+    if (pipe(fds) != 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    for (int i = 0; i < 2; i++) {
+        int fl = fcntl(fds[i], F_GETFD);
+        if (fl >= 0) (void)fcntl(fds[i], F_SETFD, fl | FD_CLOEXEC);
+    }
+    rt_val pair[2] = { rt_val_int(fds[0]), rt_val_int(fds[1]) };
+    return rt_val_tuple(rt_tuple_from(2, pair));
+}
+SYS_FUNC(posixf_pipe, posix_pipe, "pipe");
+
+static rt_val posix_dup(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "dup() takes exactly one argument (%lld given)", (long long)n);
+    int fd = (int)tm_int_arg(a[0]);
+    int nfd = dup(fd);
+    if (nfd < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    int fl = fcntl(nfd, F_GETFD);
+    if (fl >= 0) (void)fcntl(nfd, F_SETFD, fl | FD_CLOEXEC);
+    return rt_val_int(nfd);
+}
+SYS_FUNC(posixf_dup, posix_dup, "dup");
+
+static rt_val posix_kill(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "kill() takes exactly 2 arguments (%lld given)", (long long)n);
+    pid_t pid = (pid_t)tm_int_arg(a[0]);
+    int sig = (int)tm_int_arg(a[1]);
+    if (kill(pid, sig) != 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_none();
+}
+SYS_FUNC(posixf_kill, posix_kill, "kill");
+
+static rt_val posix_set_blocking(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "set_blocking() takes exactly 2 arguments (%lld given)", (long long)n);
+    int fd = (int)tm_int_arg(a[0]);
+    int blocking = rt_val_truthy(a[1]);
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    if (blocking) fl &= ~O_NONBLOCK;
+    else fl |= O_NONBLOCK;
+    if (fcntl(fd, F_SETFL, fl) < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_none();
+}
+SYS_FUNC(posixf_set_blocking, posix_set_blocking, "set_blocking");
+
+static rt_val posix_wstopsig(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "WSTOPSIG() takes exactly one argument (%lld given)", (long long)n);
+    int st = (int)tm_int_arg(a[0]);
+    return rt_val_int(WSTOPSIG(st));
+}
+SYS_FUNC(posixf_wstopsig, posix_wstopsig, "WSTOPSIG");
+
 static void posix_fs_build(rt_obj *m)
 {
     nm_set(m, "stat", sys_func_val(&posixf_stat));
@@ -837,6 +897,12 @@ static void posix_fs_build(rt_obj *m)
     nm_set(m, "waitpid", sys_func_val(&posixf_waitpid));
     nm_set(m, "waitstatus_to_exitcode", sys_func_val(&posixf_waitstatus_to_exitcode));
     nm_set(m, "WIFSTOPPED", sys_func_val(&posixf_wifstopped));
+    nm_set(m, "WSTOPSIG", sys_func_val(&posixf_wstopsig));
+    nm_set(m, "WNOHANG", rt_val_int(WNOHANG));
+    nm_set(m, "pipe", sys_func_val(&posixf_pipe));
+    nm_set(m, "dup", sys_func_val(&posixf_dup));
+    nm_set(m, "kill", sys_func_val(&posixf_kill));
+    nm_set(m, "set_blocking", sys_func_val(&posixf_set_blocking));
     nm_set(m, "open", sys_func_val(&posixf_open));
     nm_set(m, "close", sys_func_val(&posixf_close));
     nm_set(m, "read", sys_func_val(&posixf_read));

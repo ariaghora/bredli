@@ -57,3 +57,5 @@
 #include "rt_core_ast.c"
 #include "rt_core_marshal.c"
 #include "rt_core_ctypes.c"
+#include "rt_core_select.c"
+#include "rt_core_posixsubprocess.c"

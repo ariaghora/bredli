@@ -36,6 +36,7 @@ NATIVE_MODULES := [?]Native_Module {
 			"environ", "putenv", "unsetenv", "cpu_count", "urandom", "strerror", "register_at_fork", "stat", "lstat", "fstat", "getcwd", "getcwdb",
 			"getuid", "getpid", "getppid", "readlink", "mkdir", "rmdir", "rename", "fspath", "scandir", "fork", "execv", "execve", "waitpid", "waitstatus_to_exitcode",
 			"WIFSTOPPED", "error", "stat_result", "DirEntry", "O_RDONLY", "O_NONBLOCK",
+			"WSTOPSIG", "WNOHANG", "pipe", "dup", "kill", "set_blocking",
 			"terminal_size", "uname", "uname_result",
 			"open", "close", "read", "write", "O_WRONLY", "O_RDWR", "O_APPEND", "O_CREAT", "O_EXCL", "O_TRUNC", "O_CLOEXEC",
 			"O_NOFOLLOW", "O_DIRECTORY", "O_NOCTTY", "O_SYNC", "O_DSYNC",
@@ -368,6 +369,19 @@ NATIVE_MODULES := [?]Native_Module {
 		},
 		hidden = []string{"__doc__", "__getattr__", "_CData"},
 	},
+	{
+		name = "select",
+		exports = []string{
+			"select", "poll", "error", "PIPE_BUF",
+			"POLLIN", "POLLPRI", "POLLOUT", "POLLERR", "POLLHUP", "POLLNVAL",
+			"POLLRDNORM", "POLLRDBAND", "POLLWRNORM", "POLLWRBAND",
+		},
+		methods = []string{"register", "modify", "unregister", "poll"},
+	},
+	{
+		name = "_posixsubprocess",
+		exports = []string{"fork_exec"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
@@ -404,6 +418,7 @@ SYS_NATIVE_ATTRS := [?]string {
 	"prefix", "base_prefix", "exec_prefix", "base_exec_prefix", "executable",
 	"settrace", "gettrace", "setprofile", "getprofile", "_settraceallthreads", "_setprofileallthreads",
 	"meta_path", "path", "path_hooks", "path_importer_cache", "dont_write_bytecode", "pycache_prefix", "_stdlib_dir",
+	"_xoptions",
 }
 
 // The attribute names of the objects sys hands out (sys.implementation.name, sys._getframe().f_locals): known attribute names for a Value receiver.
