@@ -2633,7 +2633,7 @@ ld_scan_expr :: proc(n: u32) {
 	case .Name:
 		ld_refs[nd.a] = true
 		ld_mod_refs[ld_ref_key(max(ld_cur, 0), nd.a)] = true
-		if intern_get(nd.a) == "globals" && !ld_in_all_assign {
+		if (intern_get(nd.a) == "globals" || intern_get(nd.a) == "locals") && !ld_in_all_assign {
 			if ld_globals_mods == nil {
 				ld_globals_mods = make(map[int]bool)
 			}
@@ -4412,7 +4412,8 @@ rw_expr :: proc(n: u32) {
 		if rw_module_getattr(n) || rw_callee_unbound(n) {
 			return
 		}
-		if rw_mi > 0 && ld_allows_c_fallback(rw_mi) && nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "globals" && len(list_get(nd.b)) == 0 && nd.c == 0 {
+		if rw_mi > 0 && ld_allows_c_fallback(rw_mi) && nodes[nd.a].kind == .Name && len(list_get(nd.b)) == 0 && nd.c == 0 && !rw_is_shadow(nodes[nd.a].a) &&
+		   (intern_get(nodes[nd.a].a) == "globals" || (!rw_f.on && intern_get(nodes[nd.a].a) == "locals")) {
 			mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_selfmod")})
 			rw_module_value(mod_call, rw_mi)
 			nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = intern("__dict__")}
