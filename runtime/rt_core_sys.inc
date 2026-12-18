@@ -150,6 +150,7 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "base_prefix", sys_cstr("/usr/local"));
     nm_set(m, "exec_prefix", sys_cstr("/usr/local"));
     nm_set(m, "base_exec_prefix", sys_cstr("/usr/local"));
+    nm_set(m, "executable", sys_cstr(""));
     nm_set(m, "maxunicode", rt_val_int(1114111));
     nm_set(m, "hexversion", rt_val_int(0x30f03f0));
     nm_set(m, "getfilesystemencoding", sys_func_val(&sysf_getfilesystemencoding));
