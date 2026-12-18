@@ -520,12 +520,10 @@ p_hex_escape :: proc(b: ^strings.Builder, body: string, i: int, digits: int, let
 		)
 	}
 	if v >= 0xd800 && v <= 0xdfff {
-		p_failf(
-			epos,
-			"unicode escape '\\%c%s' denotes a surrogate (U+D800..U+DFFF), which is not supported",
-			letter,
-			body[i:i + digits],
-		)
+		strings.write_byte(b, u8(0xE0 | (v >> 12)))
+		strings.write_byte(b, u8(0x80 | ((v >> 6) & 0x3F)))
+		strings.write_byte(b, u8(0x80 | (v & 0x3F)))
+		return i + digits
 	}
 	strings.write_rune(b, rune(v))
 	return i + digits
