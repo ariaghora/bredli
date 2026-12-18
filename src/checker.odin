@@ -2941,7 +2941,7 @@ ck_check_func :: proc(fi: int) {
 	}
 	if ck_spec && ck_strict {
 		// a local that only dead (pruned) code assigns still gets a type
-		for i in 0 ..< len(symbols) {
+		for i in int(ck_flow_base) ..< len(symbols) {
 			if symbols[i].kind == .Local && symbols[i].func == fn.node && symbols[i].type == TY_INVALID {
 				symbols[i].type = TY_VALUE
 			}
