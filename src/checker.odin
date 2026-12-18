@@ -2229,13 +2229,27 @@ ck_force_ret_value :: proc() {
 	}
 }
 
+// Is `sym` a `*args` or `**kwargs` parameter of the current function?
+ck_is_special_param :: proc(sym: u32) -> bool {
+	if symbols[sym].kind != .Param || ck_cur_func == 0 {
+		return false
+	}
+	params := list_get(nodes[ck_cur_func].b)
+	for i := 0; i + 2 < len(params); i += 3 {
+		if params[i + 2] == sym {
+			return param_special(params[i + 1])
+		}
+	}
+	return false
+}
+
 // Store a value of type `vt` into the declared variable `sym`.
 ck_store_check :: proc(sym: u32, vt: Type_Id, pos: u32) {
 	have := symbols[sym].type
 	if have == vt || vt == TY_INVALID || have == TY_VALUE {
 		return
 	}
-	if vt == TY_VALUE && w_plan_var_width[pos] {
+	if vt == TY_VALUE && (w_plan_var_width[pos] || ck_is_special_param(sym)) {
 		ck_force_value_sym(sym)
 		return
 	}
