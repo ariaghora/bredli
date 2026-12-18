@@ -869,6 +869,14 @@ ld_static_names :: proc(mi: int, ref: u32) {
 			if nodes[nd.a].kind == .Name && nodes[nd.a].a == all_id {
 				ld_modules[mi].all_bad = true
 			}
+		case .Expr_Stmt:
+			if nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Attribute {
+				recv := nodes[nodes[nd.a].a].a
+				meth := intern_get(nodes[nodes[nd.a].a].b)
+				if nodes[recv].kind == .Name && nodes[recv].a == all_id && (meth == "extend" || meth == "append") && ld_in_lib(ld_modules[mi].path) {
+					ld_modules[mi].all_bad = true
+				}
+			}
 		case .For:
 			ld_static_target(mi, nd.a)
 			ld_static_names(mi, nd.c)
@@ -3077,9 +3085,10 @@ ld_star_names :: proc(target: int, pos: u32) -> [dynamic]u32 {
 	rec := ld_modules[target]
 	out := make([dynamic]u32, 0, 16, context.temp_allocator)
 	if rec.all_bad {
-		fatal(pos, "'from %s import *' is not supported: the __all__ of the module is not a literal list or tuple of strings", rec.name_text)
-	}
-	if rec.has_all {
+		if !ld_in_lib(rec.path) {
+			fatal(pos, "'from %s import *' is not supported: the __all__ of the module is not a literal list or tuple of strings", rec.name_text)
+		}
+	} else if rec.has_all {
 		for nm in rec.all_names {
 			append(&out, nm)
 		}

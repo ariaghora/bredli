@@ -60,6 +60,9 @@ static rt_val codecs_unregister(rt_val *a, int64_t n)
     return rt_val_none();
 }
 
+static rt_func cf_encode;
+static rt_func cf_decode;
+
 static rt_val codecs_lookup(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "lookup() takes exactly one argument (%lld given)", (long long)n);
@@ -77,6 +80,16 @@ static rt_val codecs_lookup(rt_val *a, int64_t n)
         rt_val fn = rt_list_item(codecs_search_list, i);
         rt_val res = rt_val_call(fn, &low, 1);
         if (res.tag != RT_T_NONE) return res;
+    }
+    int ckind = 0, carg = 0;
+    const char *cname = NULL;
+    if (rt_codec_lookup(low.v.s->p, &ckind, &carg, &cname)) {
+        rt_tuple *ci = rt_tuple_new(4);
+        ci->items[0] = rt_val_func(&cf_encode);
+        ci->items[1] = rt_val_func(&cf_decode);
+        ci->items[2] = rt_val_none();
+        ci->items[3] = rt_val_none();
+        return rt_val_tuple(ci);
     }
     rt_fail_fmt("LookupError", "unknown encoding: %s", a[0].v.s->p);
 }
