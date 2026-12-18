@@ -356,7 +356,31 @@ ld_expand_dynamic :: proc(mi: int) {
 	body := make([dynamic]u32, 0, 16)
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
+		sync_typing_nm: u32 = 0
+		if ld_modules[mi].name_text == "typing" {
+			sn := nodes[stmt]
+			cand: u32 = 0
+			if sn.kind == .Func_Def {
+				cand = sn.a
+			} else if sn.kind == .Assign && nodes[sn.a].kind == .Name {
+				cand = nodes[sn.a].a
+			}
+			if cand != 0 {
+				ct := intern_get(cand)
+				if ct == "_type_check" || ct == "_generic_class_getitem" || ct == "_generic_init_subclass" || ct == "Unpack" {
+					sync_typing_nm = cand
+				}
+			}
+		}
 		ld_rw_top(stmt, &body, 1)
+		if sync_typing_nm != 0 {
+			if ren, ok := ld_modules[mi].rename[sync_typing_nm]; ok {
+				pos := nodes[stmt].pos
+				mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mkmod")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern("typing")})})})
+				sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("setattr")}), b = list_add([]u32{mk, node_add(Node{kind = .Str_Lit, pos = pos, a = sync_typing_nm}), node_add(Node{kind = .Name, pos = pos, a = ren})})})
+				append(&body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa}))
+			}
+		}
 	}
 	rw_mi = saved_mi
 	rw_in_func = saved_func
