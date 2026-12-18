@@ -357,6 +357,11 @@ ck_bind_module_params :: proc(nd: Node, info: Module_Call_Info) -> (bound: []u32
 }
 
 ck_eval_module_arg :: proc(arg: u32) -> Type_Id {
+	if nodes[arg].kind == .Starred {
+		ck_eval_module_arg(nodes[arg].a)
+		nodes[arg].type = TY_VALUE
+		return TY_VALUE
+	}
 	if ck_is_range_call(arg) {
 		ck_range_call(arg)
 		nodes[arg].type = TY_VALUE
@@ -432,8 +437,16 @@ em_bind_module_values :: proc(nd: Node, info: Module_Call_Info) -> (atoms: []str
 emm_module_call :: proc(n: Node) -> string {
 	id := n.e
 	info := module_call_info(id)
-	atoms, present := em_bind_module_values(n, info)
 	fn := Math_Fn(id)
+	if info.variadic && em_has_star(list_get(n.b)) {
+		l := em_star_list(list_get(n.b))
+		em_ln("rt_list_box(", l, ");")
+		name := "rt_math_hypot"
+		if fn == .Gcd { name = "rt_math_gcd" } else if fn == .Lcm { name = "rt_math_lcm" }
+		t := math_call_result_type(fn)
+		return em_temp(t, fmt.tprintf("%s(%s->len, %s->u.v)", name, l, l))
+	}
+	atoms, present := em_bind_module_values(n, info)
 	#partial switch fn {
 	case .Sqrt, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh, .Asin, .Acos, .Atan, .Degrees, .Radians, .Fsum, .Lgamma, .Ulp:
 		name := "rt_math_sqrt"

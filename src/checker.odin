@@ -1870,6 +1870,41 @@ ck_math_value_lambda :: proc(n: u32, fn: Math_Fn) -> bool {
 		body := node_add(Node{kind = .If_Exp, pos = nd.pos, a = cond, b = c1, c = c2})
 		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = body}
 		return true
+	case .Gcd, .Lcm, .Hypot:
+		// `lambda *__canopy_bv0: fn(*__canopy_bv0)`
+		nd := nodes[n]
+		args_nm := intern("__canopy_bv0")
+		va_word := node_add(Node{kind = .Param_Default, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = intern("tuple")}), c = PF_VARARGS})
+		params := list_add([]u32{args_nm, va_word, 0})
+		star := node_add(Node{kind = .Starred, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = args_nm})})
+		call := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{star})})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
+		return true
+	case .Perm:
+		// `lambda x, k=None: perm(x) if k is None else perm(x, k)`
+		nd := nodes[n]
+		x_nm := intern("__canopy_bv0")
+		k_nm := intern("__canopy_bv1")
+		none_lit := node_add(Node{kind = .None_Lit, pos = nd.pos})
+		pdef := node_add(Node{kind = .Param_Default, pos = nd.pos, b = none_lit})
+		params := list_add([]u32{x_nm, 0, 0, k_nm, pdef, 0})
+		c1 := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm})})})
+		c2 := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm}), node_add(Node{kind = .Name, pos = nd.pos, a = k_nm})})})
+		cond := node_add(Node{kind = .Compare, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = k_nm}), b = list_add([]u32{u32(Op.Is), node_add(Node{kind = .None_Lit, pos = nd.pos})})})
+		body := node_add(Node{kind = .If_Exp, pos = nd.pos, a = cond, b = c1, c = c2})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = body}
+		return true
+	case .Prod:
+		// `lambda x, *, start=1: prod(x, start=start)`
+		nd := nodes[n]
+		x_nm := intern("__canopy_bv0")
+		s_nm := intern("start")
+		s_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Int_Lit, pos = nd.pos, a = 1}), c = PF_KWONLY})
+		params := list_add([]u32{x_nm, 0, 0, s_nm, s_def, 0})
+		kws := list_add([]u32{s_nm, node_add(Node{kind = .Name, pos = nd.pos, a = s_nm})})
+		call := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm})}), c = kws})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
+		return true
 	}
 	return false
 }
