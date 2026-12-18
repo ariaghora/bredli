@@ -7,7 +7,8 @@ import "core:time"
 
 // Build progress, on stderr only. What it shows:
 //   * every Python file that canopy reads and parses (the main file and each imported module), with a count;
-//   * then the stages after parsing: checking, emitting C, the C compiler steps (runtime object, program, link).
+//   * then the stages after parsing: checking and emitting C (with throttled live round, function, and module
+//     progress), and the C compiler steps (runtime object, program, link).
 // The number of files is only known when the last import has been found, so while files are being read the count is
 // "found so far" and the total appears in the line that ends the stage.
 //
@@ -26,10 +27,16 @@ Progress_Mode :: enum {
 	Plain,
 }
 
+PROGRESS_LIVE_INTERVAL  :: 100 * time.Millisecond
+PROGRESS_PLAIN_INTERVAL :: 1000 * time.Millisecond
+
 progress_mode: Progress_Mode
 progress_live: bool // a live line is on the screen, with the cursor at its end
 progress_files: int
 progress_start: time.Tick
+progress_stage_name: string
+progress_stage_start: time.Tick
+progress_stage_drawn: time.Tick
 
 progress_init :: proc(off: bool, plain: bool) {
 	progress_start = time.tick_now()
@@ -126,4 +133,41 @@ progress_done :: proc(what: string) {
 		return
 	}
 	progress_keep("%s (%.1f s)", what, time.duration_seconds(time.tick_since(progress_start)))
+}
+
+// Start a long compiler stage (`checking`, `emitting C`, ...) whose status updates as work advances.
+progress_stage_begin :: proc(name: string) {
+	if progress_mode == .Off {
+		return
+	}
+	now := time.tick_now()
+	progress_stage_name = name
+	progress_stage_start = now
+	progress_stage_drawn = now
+	progress_status("%s", name)
+}
+
+// True when enough time has passed since the last stage status draw (always false in Off mode).
+progress_stage_due :: proc() -> bool {
+	switch progress_mode {
+	case .Off:
+		return false
+	case .Live:
+		return time.tick_since(progress_stage_drawn) >= PROGRESS_LIVE_INTERVAL
+	case .Plain:
+		return time.tick_since(progress_stage_drawn) >= PROGRESS_PLAIN_INTERVAL
+	}
+	return false
+}
+
+// Draw an updated status line for the active stage with elapsed stage time.
+progress_stage_update :: proc(format: string, args: ..any) {
+	if progress_mode == .Off {
+		return
+	}
+	now := time.tick_now()
+	progress_stage_drawn = now
+	elapsed := time.duration_seconds(time.tick_diff(progress_stage_start, now))
+	detail := fmt.tprintf(format, ..args)
+	progress_status("%s (%s, %.1f s)", progress_stage_name, detail, elapsed)
 }
