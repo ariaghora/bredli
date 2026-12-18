@@ -3230,7 +3230,7 @@ em_call :: proc(n: Node) -> string {
 			for k := 0; k + 1 < len(kws); k += 2 {
 				kn := intern_get(kws[k])
 				kv := em_box(em_lower(kws[k + 1]), nodes[kws[k + 1]].type)
-				em_ln(fmt.tprintf("rt_raw_setattr(%s, rt_name_c(%s), %s);", res, emf_c_lit(kn), kv))
+				em_ln(fmt.tprintf("rt_val_setattr(%s, rt_name_c(%s), %s);", res, emf_c_lit(kn), kv))
 			}
 		}
 		return res
