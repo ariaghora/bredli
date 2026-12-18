@@ -772,8 +772,11 @@ ld_mangle :: proc(mi: int, name: u32) -> u32 {
 
 ld_add_export :: proc(mi: int, name: u32, kind: Ld_Export_Kind, mangled: u32, set_rename: bool, order: int) {
 	rec := &ld_modules[mi]
-	if _, exists := rec.exports[name]; !exists {
+	kind := kind
+	if old, exists := rec.exports[name]; !exists {
 		append(&rec.export_order, name)
+	} else if (old.kind == .Global && kind == .Func) || (old.kind == .Func && kind == .Func && old.order != order) {
+		kind = .Global
 	}
 	rec.exports[name] = Ld_Export{kind = kind, mangled = mangled, order = order}
 	if set_rename {
@@ -4924,8 +4927,34 @@ ld_check_hoistable :: proc(n: u32) {
 	fatal(nd.pos, "'%s' is defined in a module that is imported inside a block (an if, try, loop, function or except) or from such a module: canopy lifts its definitions in front of the block, before the module body runs, and cannot do that because %s", intern_get(nd.a), why)
 }
 
+ld_redef_counter: int
+
 rw_emit_def :: proc(n: u32, out: ^[dynamic]u32, depth: int, hoist: bool) {
 	if hoist && depth > 0 {
+		if rw_dyn_body && nodes[n].kind == .Func_Def {
+			mangled := nodes[n].a
+			orig := mangled
+			if d, ok := ld_display_names[mangled]; ok {
+				orig = d
+			}
+			if exp, found := ld_modules[rw_mi].exports[orig]; found && exp.kind == .Global {
+				hidden := intern(fmt.tprintf("__canopy_redef%d_%s", ld_redef_counter, intern_get(mangled)))
+				ld_redef_counter += 1
+				ld_display_names[hidden] = orig
+				nodes[n].a = hidden
+				ld_check_hoistable(n)
+				append(&ld_pre, n)
+				pos := nodes[n].pos
+				assign := node_add(Node{
+					kind = .Assign,
+					pos  = pos,
+					a    = node_add(Node{kind = .Name, pos = pos, a = mangled, flags = {.Global_Target}}),
+					b    = node_add(Node{kind = .Name, pos = pos, a = hidden}),
+				})
+				append(out, assign)
+				return
+			}
+		}
 		ld_check_hoistable(n)
 		append(&ld_pre, n)
 		return
@@ -5425,6 +5454,7 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	clear(&ld_globals_mods)
 	ld_needs_rewrite = false
 	ld_typing_loaded = false
+	ld_redef_counter = 0
 	ld_cur = -1
 	main_rec := ld_new_module(u32(Name_Id.Dunder_Main), Ld_Found{kind = .File, path = source_path, dir = ld_root_dir}, -1)
 	main_rec.name_text = "__main__"
