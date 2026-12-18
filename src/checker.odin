@@ -1782,6 +1782,37 @@ ck_builtin_value_lambda :: proc(n: u32) -> bool {
 	switch intern_get(nodes[n].a) {
 	case "globals":
 		return ck_value_lambda(n, 0)
+	case "print":
+		// `lambda *__canopy_bv0, sep=" ", end="\n", file=None, flush=False: print(*__canopy_bv0, sep=sep, end=end, file=file, flush=flush)`
+		nd := nodes[n]
+		args_nm := intern("__canopy_bv0")
+		sep_nm := u32(Name_Id.Sep)
+		end_nm := u32(Name_Id.End)
+		file_nm := intern("file")
+		flush_nm := intern("flush")
+		sep_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Str_Lit, pos = nd.pos, a = intern(" ")}), c = PF_KWONLY})
+		end_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Str_Lit, pos = nd.pos, a = intern("\n")}), c = PF_KWONLY})
+		file_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .None_Lit, pos = nd.pos}), c = PF_KWONLY})
+		flush_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Bool_Lit, pos = nd.pos, a = 0}), c = PF_KWONLY})
+		va_word := node_add(Node{kind = .Param_Default, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = intern("tuple")}), c = PF_VARARGS})
+		params := list_add([]u32{
+			sep_nm, sep_def, 0,
+			end_nm, end_def, 0,
+			file_nm, file_def, 0,
+			flush_nm, flush_def, 0,
+			args_nm, va_word, 0,
+		})
+		star := node_add(Node{kind = .Starred, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = args_nm})})
+		kws := list_add([]u32{
+			sep_nm, node_add(Node{kind = .Name, pos = nd.pos, a = sep_nm}),
+			end_nm, node_add(Node{kind = .Name, pos = nd.pos, a = end_nm}),
+			file_nm, node_add(Node{kind = .Name, pos = nd.pos, a = file_nm}),
+			flush_nm, node_add(Node{kind = .Name, pos = nd.pos, a = flush_nm}),
+		})
+		callee := node_add(nd)
+		call := node_add(Node{kind = .Call, pos = nd.pos, a = callee, b = list_add([]u32{star}), c = kws})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
+		return true
 	case "repr", "len", "abs", "ord", "chr", "id", "hash", "callable", "iter", "bin", "oct", "hex", "ascii", "dir":
 		return ck_value_lambda(n, 1)
 	case "zip":
