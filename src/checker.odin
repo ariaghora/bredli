@@ -6030,8 +6030,8 @@ CK_PY_METHOD_NAMES := [?]string {
 	"isdigit", "isalpha", "title", "capitalize", "add", "discard", "union", "intersection", "difference", "encode", "decode",
 	"fromkeys", "isupper", "islower", "isspace", "zfill", "center", "ljust", "rjust", "splitlines", "partition", "swapcase",
 	"as_integer_ratio", "bit_count", "bit_length", "casefold", "denominator", "expandtabs", "format_map", "from_bytes",
-	"from_number", "fromhex", "hex", "imag", "is_integer", "isalnum", "isascii", "isdecimal", "isidentifier", "isnumeric",
-	"isprintable", "istitle", "maketrans", "numerator", "real", "removeprefix", "removesuffix", "rindex", "rpartition", "rsplit",
+	"from_number", "fromhex", "hex", "is_integer", "isalnum", "isascii", "isdecimal", "isidentifier", "isnumeric",
+	"isprintable", "istitle", "maketrans", "numerator", "removeprefix", "removesuffix", "rindex", "rpartition", "rsplit",
 	"to_bytes", "translate",
 	"isdisjoint", "mapping",
 }

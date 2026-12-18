@@ -280,7 +280,7 @@ static char *fs_double(double x, int type, int64_t prec, bool alt, bool add_dot_
         return res;
     }
     bool is_g = type == 'g' || type == 'G';
-    if (!add_dot_0 && !is_g) {
+    if (!add_dot_0 && !is_g && type != 'r') {
         char sp[8];
         int k = 0;
         sp[k++] = '%';

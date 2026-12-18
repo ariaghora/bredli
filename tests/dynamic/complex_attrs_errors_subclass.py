@@ -12,6 +12,8 @@ print(b.real, b.imag, b.conjugate(), b.numerator, b.denominator)
 print(f.real, f.imag, f.conjugate())
 print(big.real == big, big.imag, big.conjugate() == big)
 print(getattr(z, "real"), getattr(z, "imag"), hasattr(z, "real"), hasattr(z, "imag"), hasattr(z, "conjugate"), hasattr(z, "nope"))
+vals_real = [1, 2.5, 3 + 4j, "a"]
+print(vals_real[0].real, vals_real[1].real, vals_real[2].real, vals_real[2].imag, getattr(vals_real[0], "real", 9), getattr(vals_real[3], "real", 9))
 
 # setattr / delattr on complex
 for fn in [

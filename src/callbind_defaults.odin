@@ -48,11 +48,13 @@ name_is_hidden_default :: proc(id: u32) -> bool {
 p_default_is_const :: proc(d: u32) -> bool {
 	nd := nodes[d]
 	#partial switch nd.kind {
-	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit:
+	case .Int_Lit, .Str_Lit, .Bool_Lit, .None_Lit:
 		return true
+	case .Float_Lit:
+		return .Imag_Lit not_in nd.flags
 	case .Unary:
 		inner := nodes[nd.a]
-		return (nd.op == .Neg || nd.op == .Pos) && (inner.kind == .Int_Lit || inner.kind == .Float_Lit)
+		return (nd.op == .Neg || nd.op == .Pos) && (inner.kind == .Int_Lit || (inner.kind == .Float_Lit && .Imag_Lit not_in inner.flags))
 	}
 	return false
 }

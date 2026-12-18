@@ -101,6 +101,21 @@ static rt_complex cx_quot_impl(rt_complex a, rt_complex b)
     return (rt_complex){ NAN, NAN };
 }
 
+static rt_complex cx_powu_impl(rt_complex base, int64_t n)
+{
+    rt_complex r = { 1.0, 0.0 };
+    bool have = false;
+    while (n > 0) {
+        if (n & 1) {
+            r = have ? cx_prod_impl(r, base) : base;
+            have = true;
+        }
+        n >>= 1;
+        if (n > 0) base = cx_prod_impl(base, base);
+    }
+    return r;
+}
+
 static rt_complex cx_pow_impl(rt_complex a, rt_complex b)
 {
     rt_complex r = { 0.0, 0.0 };
@@ -115,17 +130,10 @@ static rt_complex cx_pow_impl(rt_complex a, rt_complex b)
     }
     if (b.im == 0.0 && isfinite(b.re) && b.re == floor(b.re) && fabs(b.re) <= 100.0) {
         int64_t n = (int64_t)b.re;
-        rt_complex base = a;
         if (n < 0) {
-            base = cx_quot_impl((rt_complex){ 1.0, 0.0 }, base);
-            n = -n;
-        }
-        r.re = 1.0;
-        r.im = 0.0;
-        while (n > 0) {
-            if (n & 1) r = cx_prod_impl(r, base);
-            n >>= 1;
-            if (n > 0) base = cx_prod_impl(base, base);
+            r = cx_quot_impl((rt_complex){ 1.0, 0.0 }, cx_powu_impl(a, -n));
+        } else {
+            r = cx_powu_impl(a, n);
         }
         if (isinf(r.re) || isinf(r.im)) rt_fail("OverflowError", "complex exponentiation");
         return r;
@@ -144,26 +152,62 @@ static rt_complex cx_pow_impl(rt_complex a, rt_complex b)
     return r;
 }
 
+static inline double cx_real_as_double(rt_val v)
+{
+    if (v.tag == RT_T_FLOAT) return v.v.f;
+    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (double)v.v.i;
+    return rt_big_to_double(v);
+}
+
 static rt_val cx_add(rt_val a, rt_val b)
 {
+    if (a.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(a);
+        return cx_make(r + b.v.cx->re, b.v.cx->im);
+    }
+    if (b.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(b);
+        return cx_make(a.v.cx->re + r, a.v.cx->im);
+    }
     rt_complex x = cx_as(a), y = cx_as(b);
     return cx_make(x.re + y.re, x.im + y.im);
 }
 
 static rt_val cx_sub(rt_val a, rt_val b)
 {
+    if (a.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(a);
+        return cx_make(r - b.v.cx->re, -b.v.cx->im);
+    }
+    if (b.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(b);
+        return cx_make(a.v.cx->re - r, a.v.cx->im);
+    }
     rt_complex x = cx_as(a), y = cx_as(b);
     return cx_make(x.re - y.re, x.im - y.im);
 }
 
 static rt_val cx_mul(rt_val a, rt_val b)
 {
+    if (a.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(a);
+        return cx_make(r * b.v.cx->re, r * b.v.cx->im);
+    }
+    if (b.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(b);
+        return cx_make(a.v.cx->re * r, a.v.cx->im * r);
+    }
     rt_complex r = cx_prod_impl(cx_as(a), cx_as(b));
     return cx_make(r.re, r.im);
 }
 
 static rt_val cx_truediv(rt_val a, rt_val b)
 {
+    if (b.tag != RT_T_COMPLEX) {
+        double r = cx_real_as_double(b);
+        if (r == 0.0) rt_fail("ZeroDivisionError", "division by zero");
+        return cx_make(a.v.cx->re / r, a.v.cx->im / r);
+    }
     rt_complex r = cx_quot_impl(cx_as(a), cx_as(b));
     return cx_make(r.re, r.im);
 }
