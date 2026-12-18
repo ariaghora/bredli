@@ -3150,7 +3150,7 @@ ld_compute_native :: proc(mi: int, site: ^Ld_Site, b: Ld_Bind) {
 	if intern_get(b.native) != "math" && !native_module_known(intern_get(b.native)) {
 		return
 	}
-	if b.attr == 0 && !b.star && native_module_known(intern_get(b.native)) && (b.name in ld_modules[mi].defined) {
+	if b.attr == 0 && !b.star && native_module_known(intern_get(b.native)) && (b.name in ld_modules[mi].exports) {
 		// The module also assigns to this name (e.g. shutil.py: `posix = None; if ...: import posix`). Keep it as a variable.
 		return
 	}
@@ -4040,7 +4040,7 @@ ld_site_assigns :: proc(stmt: u32, out: ^[dynamic]u32) {
 ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32, in_place: bool) {
 	pos := nodes[stmt].pos
 	text := intern_get(b.native)
-	if b.attr == 0 && !b.star && native_module_known(text) && (rw_in_func != 0 || (b.name in ld_modules[site.mi].defined)) {
+	if b.attr == 0 && !b.star && native_module_known(text) && (rw_in_func != 0 || (b.name in ld_modules[site.mi].exports)) {
 		alias_nm := intern(strings.concatenate({"__canopy_natmod_", text}))
 		key := fmt.tprintf("%s|0|%d|false", text, alias_nm)
 		if !ld_native_done[key] {
