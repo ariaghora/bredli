@@ -334,6 +334,8 @@ int descr_kind(rt_val v);
 rt_val cls_dict_snapshot(rt_class *c);
 rt_val cls_type_call(rt_val *a, int64_t n);
 bool obj_native_attr(rt_val recv, const rt_name *n, rt_val *out);
+rt_val rt_slice_new(rt_val start, rt_val stop, rt_val step);
+bool rt_slice_unpack(rt_val v, rt_val *start, rt_val *stop, rt_val *step);
 
 /* ---------- rt_exc.c ---------- */
 extern bool rt_exc_inited;

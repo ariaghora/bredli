@@ -777,6 +777,9 @@ static _Noreturn void index_type_error(const char *what, rt_val i)
 
 rt_val rt_val_getitem(rt_val x, rt_val i)
 {
+    rt_val sa, sb, sc;
+    if (i.tag == RT_T_OBJ && x.tag != RT_T_DICT && x.tag != RT_T_OBJ && x.tag != RT_T_CLASS && rt_slice_unpack(i, &sa, &sb, &sc))
+        return rt_val_slice(x, sa, sb, sc);
     switch (x.tag) {
     case RT_T_LIST: if (!IS_INTLIKE(i)) i = index_coerce("list", i); return rt_list_get(x.v.l, vidx(i));
     case RT_T_TUPLE: if (!IS_INTLIKE(i)) i = index_coerce("tuple", i); return rt_tuple_get(x.v.t, vidx(i));
@@ -802,6 +805,11 @@ rt_val rt_val_getitem(rt_val x, rt_val i)
 
 void rt_val_setitem(rt_val x, rt_val i, rt_val v)
 {
+    rt_val sa, sb, sc;
+    if (i.tag == RT_T_OBJ && x.tag != RT_T_DICT && x.tag != RT_T_OBJ && rt_slice_unpack(i, &sa, &sb, &sc)) {
+        rt_val_setslice(x, sa, sb, sc, v);
+        return;
+    }
     switch (x.tag) {
     case RT_T_LIST: if (!IS_INTLIKE(i)) i = index_coerce("list", i); rt_list_set(x.v.l, vidx(i), v); return;
     case RT_T_DICT: rt_dict_set(x.v.d, i, v); return;
@@ -813,6 +821,11 @@ void rt_val_setitem(rt_val x, rt_val i, rt_val v)
 
 void rt_val_delitem(rt_val x, rt_val i)
 {
+    rt_val sa, sb, sc;
+    if (i.tag == RT_T_OBJ && x.tag != RT_T_DICT && x.tag != RT_T_OBJ && rt_slice_unpack(i, &sa, &sb, &sc)) {
+        rt_val_delslice(x, sa, sb, sc);
+        return;
+    }
     switch (x.tag) {
     case RT_T_LIST: if (!IS_INTLIKE(i)) i = index_coerce("list", i); rt_list_delete(x.v.l, vidx(i)); return;
     case RT_T_DICT: rt_dict_delete(x.v.d, i); return;
@@ -847,7 +860,12 @@ rt_val rt_val_slice(rt_val x, rt_val a, rt_val b, rt_val c)
         sb_putc(')');
         rt_fail_str("KeyError", sb_take(mark));
     }
-    if (x.tag == RT_T_OBJ && rt_cls_ops) (void)rt_cls_ops->pl_slice_payload(&x);               /* an instance of a class that derives from list, tuple, str, bytes: its payload is sliced */
+    if (x.tag == RT_T_OBJ) {
+        if (!(rt_cls_ops && rt_cls_ops->pl_slice_payload(&x))) {
+            rt_val sl = rt_slice_new(a, b, c), r;
+            if (obj_dunder(x, "__getitem__", &sl, 1, &r)) return r;
+        }
+    }
     if (x.tag != RT_T_LIST && x.tag != RT_T_TUPLE && x.tag != RT_T_STR && x.tag != RT_T_RANGE && !RT_BYTESLIKE_P(x)) {
         rt_fail_fmt("TypeError", "'%s' object is not subscriptable", tag_name(x));
     }
@@ -915,6 +933,10 @@ static rt_list *slice_source(rt_val v)
 
 void rt_val_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v)
 {
+    if (x.tag == RT_T_OBJ) {
+        rt_val args[2] = { rt_slice_new(a, b, c), v }, r;
+        if (obj_dunder(x, "__setitem__", args, 2, &r)) return;
+    }
     if (x.tag == RT_T_BYTEARRAY || x.tag == RT_T_MEMVIEW) { rt_bytes_ops->setslice(x, a, b, c, v, false); return; }
     if (x.tag != RT_T_LIST) slice_change_fail(x, a, b, c, false);
     int64_t start, stop, step;
@@ -933,6 +955,10 @@ void rt_val_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v)
 
 void rt_val_delslice(rt_val x, rt_val a, rt_val b, rt_val c)
 {
+    if (x.tag == RT_T_OBJ) {
+        rt_val sl = rt_slice_new(a, b, c), r;
+        if (obj_dunder(x, "__delitem__", &sl, 1, &r)) return;
+    }
     if (x.tag == RT_T_BYTEARRAY || x.tag == RT_T_MEMVIEW) { rt_bytes_ops->setslice(x, a, b, c, rt_val_none(), true); return; }
     if (x.tag != RT_T_LIST) slice_change_fail(x, a, b, c, true);
     int64_t start, stop, step;

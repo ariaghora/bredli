@@ -1459,6 +1459,17 @@ static rt_val type_construct_slice(rt_val *a, int64_t n) {
     return ov;
 }
 rt_class rt_type_slice = { .name = "slice", .construct = type_construct_slice, .ready = RT_CLS_BUILTIN };
+rt_val rt_slice_new(rt_val start, rt_val stop, rt_val step) {
+    rt_val a[3] = { start, stop, step };
+    return type_construct_slice(a, 3);
+}
+bool rt_slice_unpack(rt_val v, rt_val *start, rt_val *stop, rt_val *step) {
+    if (v.tag != RT_T_OBJ || v.v.o->cls != &rt_type_slice) return false;
+    if (!rt_obj_extra_get(v.v.o, rt_name_c("start"), start)) *start = rt_val_none();
+    if (!rt_obj_extra_get(v.v.o, rt_name_c("stop"), stop)) *stop = rt_val_none();
+    if (!rt_obj_extra_get(v.v.o, rt_name_c("step"), step)) *step = rt_val_none();
+    return true;
+}
 static rt_val sentinel_repr_fn(rt_val *a, int64_t n) {
     (void)n;
     rt_val r;
@@ -1629,7 +1640,8 @@ rt_bool rt_obj_contains(rt_val o, rt_val item)
     if (obj_dunder(o, "__contains__", &item, 1, &r)) return rt_val_truthy(r);
     rt_val fn;
     rt_class *c = o.tag == RT_T_CLASS ? cls_meta(o.v.c) : o.v.o->cls;
-    if ((o.tag == RT_T_CLASS && c == &rt_type_type) || !mro_method(c, rt_name_c("__iter__"), &fn)) rt_fail_fmt("TypeError", "argument of type '%s' is not iterable", tag_name(o));
+    if ((o.tag == RT_T_CLASS && c == &rt_type_type) || (!mro_method(c, rt_name_c("__iter__"), &fn) && !(o.tag == RT_T_OBJ && mro_method(c, rt_name_c("__getitem__"), &fn))))
+        rt_fail_fmt("TypeError", "argument of type '%s' is not iterable", tag_name(o));
     rt_iter it = rt_obj_iter(o);
     rt_val x;
     while (rt_iter_next(&it, &x)) if (rt_val_eq(x, item)) return true;
@@ -1660,6 +1672,34 @@ int64_t rt_obj_hash(rt_val o, const char **bad)
     return mix64((uint64_t)(uintptr_t)o.v.o);
 }
 
+typedef struct { rt_obj base; rt_val seq; int64_t idx; } rt_seq_iter;
+static rt_val seq_iter_self(rt_val *a, int64_t n) { (void)n; return a[0]; }
+static rt_val seq_iter_next(rt_val *a, int64_t n)
+{
+    (void)n;
+    rt_seq_iter *si = (rt_seq_iter *)a[0].v.o;
+    rt_val idx = rt_val_int(si->idx);
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val r = rt_obj_getitem(si->seq, idx);
+        rt_try_pop(&t);
+        si->idx++;
+        return r;
+    }
+    rt_val exc = rt_try_caught(&t);
+    if (rt_exc_match(exc, &rt_exc_IndexError) || rt_exc_match(exc, &rt_exc_StopIteration))
+        rt_fail("StopIteration", "");
+    rt_raise_val(exc);
+}
+static rt_func seq_iter_f_iter = { .fn = seq_iter_self, .name = "iterator.__iter__", .nparams = -1 };
+static rt_func seq_iter_f_next = { .fn = seq_iter_next, .name = "iterator.__next__", .nparams = -1 };
+static rt_slot seq_iter_slots[] = {
+    { "__iter__", { RT_T_FUNC, { .fn = &seq_iter_f_iter } }, 1, 0, NULL },
+    { "__next__", { RT_T_FUNC, { .fn = &seq_iter_f_next } }, 1, 0, NULL },
+};
+static rt_class seq_iter_cls = { .name = "iterator", .slots = seq_iter_slots, .nslots = 2, .size = sizeof(rt_seq_iter), .ready = RT_CLS_BUILTIN };
+
 rt_iter rt_obj_iter(rt_val o)
 {
     rt_val r;
@@ -1668,6 +1708,17 @@ rt_iter rt_obj_iter(rt_val o)
         if (o.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_iter(o, &pit)) return pit;   /* the payload of an instance of a class that derives from a builtin type */
     }
     if (!obj_dunder(o, "__iter__", NULL, 0, &r)) {
+        rt_val gfn;
+        if (o.tag == RT_T_OBJ && mro_method(o.v.o->cls, rt_name_c("__getitem__"), &gfn)) {
+            rt_seq_iter *si = (rt_seq_iter *)rt_obj_new(&seq_iter_cls, sizeof(rt_seq_iter));
+            si->seq = o;
+            si->idx = 0;
+            rt_iter it;
+            memset(&it, 0, sizeof it);
+            it.kind = RT_IT_OBJ;
+            it.u.o = &si->base;
+            return it;
+        }
         if (rt_unpack_mode) rt_fail_fmt("TypeError", "cannot unpack non-iterable %s object", tag_name(o));
         rt_fail_fmt("TypeError", "'%s' object is not iterable", tag_name(o));
     }
