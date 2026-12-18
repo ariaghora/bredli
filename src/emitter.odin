@@ -5154,6 +5154,10 @@ emc_attr_load_from :: proc(tn: Node, obj: string) -> string {
 			return em_temp(TY_VALUE, fmt.tprintf("rt_super_attr_v(%s, %s, %s)", rcls, em_box(self, nodes[nodes[tn.a].b].type), emc_name(tn.b)))
 		}
 		return em_temp(TY_VALUE, fmt.tprintf("rt_super_attr(&cls_%s_desc, %s, %s)", emc_cls(tn.c), em_box(self, nodes[nodes[tn.a].b].type), emc_name(tn.b)))
+	case ATTR_NATIVE:
+		mod_name := intern_get(tn.c)
+		em_use_native_mod(mod_name)
+		return em_temp(TY_VALUE, fmt.tprintf("rt_native_attr(%s, %s)", emf_c_lit(mod_name), emf_c_lit(intern_get(tn.b))))
 	}
 	em_internal(tn.pos, "an attribute access the emitter does not know")
 }
@@ -5180,6 +5184,10 @@ emc_attr_store_to :: proc(tn: Node, obj: string, v: string, vt: Type_Id) {
 		cn := fmt.tprintf("cls_%s_cattrs[%d]", emc_cls(tn.c), tn.e)
 		em_ln(cn, ".value = ", bv, ";")
 		em_ln(cn, ".present = 1;")
+	case ATTR_NATIVE:
+		mod_name := intern_get(tn.c)
+		em_use_native_mod(mod_name)
+		em_ln("rt_val_setattr(rt_native_module(", emf_c_lit(mod_name), "), ", emc_name(tn.b), ", ", bv, ");")
 	case ATTR_CLASS_SLOT:
 		slot := -1
 		slot_idx := 0
@@ -5241,6 +5249,11 @@ emc_attr_del :: proc(tn: Node) {
 	case ATTR_DYNAMIC:
 		obj := em_lower(tn.a)
 		em_ln("rt_val_delattr(", em_box(obj, nodes[tn.a].type), ", ", emc_name(tn.b), ");")
+		return
+	case ATTR_NATIVE:
+		mod_name := intern_get(tn.c)
+		em_use_native_mod(mod_name)
+		em_ln("rt_val_delattr(rt_native_module(", emf_c_lit(mod_name), "), ", emc_name(tn.b), ");")
 		return
 	}
 	em_internal(tn.pos, "a del of an attribute the emitter does not know")

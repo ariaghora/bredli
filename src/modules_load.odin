@@ -1955,7 +1955,15 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 			case .Import:
 				words := list_get(nd.a)
 				for i := 0; i + 1 < len(words); i += 2 {
-					m[words[i + 1] if words[i + 1] != 0 else words[i]] = true
+					nm := words[i + 1]
+					if nm == 0 {
+						text := intern_get(words[i])
+						if dot := strings.index_byte(text, '.'); dot >= 0 {
+							text = text[:dot]
+						}
+						nm = intern(text)
+					}
+					m[nm] = true
 				}
 			case .Import_From:
 				if nd.d == 0 {
@@ -2102,7 +2110,14 @@ ld_declare_lib_dead_names :: proc(mi: int) {
 			case .Import:
 				words := list_get(nd.a)
 				for i := 0; i + 1 < len(words); i += 2 {
-					nm := words[i + 1] if words[i + 1] != 0 else words[i]
+					nm := words[i + 1]
+					if nm == 0 {
+						text := intern_get(words[i])
+						if dot := strings.index_byte(text, '.'); dot >= 0 {
+							text = text[:dot]
+						}
+						nm = intern(text)
+					}
 					if m != nil {
 						m[nm] = true
 					} else if !dead_seen[nm] {
