@@ -761,7 +761,7 @@
                               "type": "text",
                               "id": "KfhqSV1vOI",
                               "name": "Wheel Title",
-                              "runs": [{"text": "Third-Party C-API Wheels (.so / .pyd)"}],
+                              "runs": [{"text": "Third-Party Wheels (.so/.pyd)"}],
                               "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
                             },
                             {
@@ -835,7 +835,7 @@
                               "type": "frame",
                               "id": "pGGHvH7eNw",
                               "name": "Default Tag",
-                              "fills": [{"type": "solid", "color": "$color.nativeAccent"}],
+                              "fills": [{"type": "solid", "color": "$color.nativeInk"}],
                               "layout": "flex",
                               "flexDirection": "row",
                               "padding": [4, 8],
@@ -921,7 +921,7 @@
                               "type": "frame",
                               "id": "nWU4fA2rWH",
                               "name": "Opt-In Tag",
-                              "fills": [{"type": "solid", "color": "$color.bridgeAccent"}],
+                              "fills": [{"type": "solid", "color": "$color.bridgeInk"}],
                               "layout": "flex",
                               "flexDirection": "row",
                               "padding": [4, 8],
@@ -1075,6 +1075,1357 @@
                       "route": "orthogonal",
                       "markerStart": "none",
                       "markerEnd": "triangle"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "muukjBV9oh",
+              "name": "Band 2 — Runtime Architecture (Two Worlds + Thin Bridge)",
+              "width": "fill",
+              "fills": [{"type": "solid", "color": "$color.bandBg"}],
+              "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+              "layout": "flex",
+              "flexDirection": "column",
+              "gap": 16,
+              "padding": 20,
+              "alignItems": "stretch",
+              "cornerRadius": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "FKkE2MyAte",
+                  "name": "BAND 2 Header",
+                  "width": "fill",
+                  "layout": "flex",
+                  "flexDirection": "row",
+                  "justifyContent": "space-between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "dr5e95dGPC",
+                      "name": "BAND 2 Title Group",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "1JkqPDyD2X",
+                          "name": "BAND 2 Badge",
+                          "fills": [{"type": "solid", "color": "$color.ink"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "kcDKDZKzER",
+                              "name": "BAND 2 Badge Text",
+                              "runs": [{"text": "BAND 2"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "d5N4erRkJU",
+                          "name": "BAND 2 Title",
+                          "runs": [{"text": "Runtime Architecture — Two Worlds \u0026 Thin C Boundary"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 16, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "Ekjqmg0SNd",
+                      "name": "BAND 2 Hint",
+                      "runs": [{"text": "Native C11 execution stays isolated from CPython refcounting and the GIL"}],
+                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 500, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkMuted"}]}
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "2Fn3mwg4Vw",
+                  "name": "Band 2 Diagram Canvas",
+                  "width": 1496,
+                  "height": 432,
+                  "layout": "free",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "kTpVbKR2NR",
+                      "name": "Left Zone — Canopy Native C11 Runtime",
+                      "x": 0,
+                      "y": 0,
+                      "width": 432,
+                      "height": 432,
+                      "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "zBz3POcpUq",
+                          "name": "Left Zone Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [0, 0, 4, 0],
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "1Kp4No3n0p",
+                              "name": "Left Zone Title",
+                              "runs": [{"text": "Canopy Native C11 Runtime"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "01f5s9mzwT",
+                              "name": "Native World Badge",
+                              "fills": [{"type": "solid", "color": "$color.nativeInk"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "pvGY6NvHD5",
+                                  "name": "Native World Badge Text",
+                                  "runs": [{"text": "NATIVE WORLD"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "60tx5nSSlI",
+                          "name": "Compiled App \u0026 Hot Loops",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "E59h7Q8wVq",
+                              "name": "Compiled App \u0026 Hot Loops Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "NLsw31HCxN",
+                                  "name": "Compiled App \u0026 Hot Loops Title",
+                                  "runs": [{"text": "Compiled App \u0026 Hot Loops"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "Azteltr1BQ",
+                                  "name": "Compiled App \u0026 Hot Loops Tag",
+                                  "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "UVJXg4GbVw",
+                                      "name": "Compiled App \u0026 Hot Loops Tag Text",
+                                      "runs": [{"text": "ISO C11"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "QsBmCeltUJ",
+                              "name": "Compiled App \u0026 Hot Loops Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Ahead-of-time ISO C11 route handlers, domain logic \u0026 hot numeric loops"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Gt3anuXVBq",
+                          "name": "Tagged \u0026 Unboxed Values",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "9H2H8ySGrS",
+                              "name": "Tagged \u0026 Unboxed Values Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "TIZ04LL8SA",
+                                  "name": "Tagged \u0026 Unboxed Values Title",
+                                  "runs": [{"text": "Tagged rt_val + Unboxed Primitives"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "eROiLHBGVq",
+                                  "name": "Tagged \u0026 Unboxed Values Tag",
+                                  "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "7RYgECPLAL",
+                                      "name": "Tagged \u0026 Unboxed Values Tag Text",
+                                      "runs": [{"text": "rt_val"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "nWcT8DgSil",
+                              "name": "Tagged \u0026 Unboxed Values Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Tagged rt_val alongside unboxed int, float \u0026 list[int] specialization"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "orr5Msz75H",
+                          "name": "Mark-Sweep GC",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "tjrzEZjXoL",
+                              "name": "Mark-Sweep GC Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "LASHj475vQ",
+                                  "name": "Mark-Sweep GC Title",
+                                  "runs": [{"text": "Mark-Sweep GC"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "XGXFQ0hyIC",
+                                  "name": "Mark-Sweep GC Tag",
+                                  "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "zFB1aEW2Js",
+                                      "name": "Mark-Sweep GC Tag Text",
+                                      "runs": [{"text": "rt_gc.inc"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "PPsJ0svDjR",
+                              "name": "Mark-Sweep GC Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Deterministic heap sweep; invokes registered finalizers on unreachable handles"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "BFEpWCbsK7",
+                          "name": "Native Exceptions",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "XOsocowDxG",
+                              "name": "Native Exceptions Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "FtH2ruRk5w",
+                                  "name": "Native Exceptions Title",
+                                  "runs": [{"text": "setjmp / longjmp Exceptions"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "qhsUE8YIPq",
+                                  "name": "Native Exceptions Tag",
+                                  "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "LXu85vaLlF",
+                                      "name": "Native Exceptions Tag Text",
+                                      "runs": [{"text": "rt_exc.c"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "inMoTQn0sK",
+                              "name": "Native Exceptions Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Zero-overhead native unwinding via rt_exc_raise \u0026 try/except frames"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "3whZMNIkhE",
+                          "name": "Modular Stdlib Cores",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "oZu9DmmLI1",
+                              "name": "Modular Stdlib Cores Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "SjmKFhj0j7",
+                                  "name": "Modular Stdlib Cores Title",
+                                  "runs": [{"text": "Modular Stdlib C Cores"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "3x03skYxTP",
+                                  "name": "Modular Stdlib Cores Tag",
+                                  "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "vfqTDYpO7g",
+                                      "name": "Modular Stdlib Cores Tag Text",
+                                      "runs": [{"text": "rt_core_*.o"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "OmHyP5h281",
+                              "name": "Modular Stdlib Cores Desc",
+                              "width": "fill",
+                              "runs": [{"text": "In-process C11 cores (_io, _sre, cmath, _socket) with zero CPython overhead"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "aOfjC48Eqg",
+                      "name": "Center Zone — rt_pybridge.c Boundary",
+                      "x": 528,
+                      "y": 0,
+                      "width": 440,
+                      "height": 432,
+                      "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2, "align": "inside", "dash": [8, 4]}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "tu4X3m6XmM",
+                          "name": "Center Zone Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [0, 0, 4, 0],
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "GhbaHSH7aS",
+                              "name": "Center Zone Title",
+                              "runs": [{"text": "rt_pybridge.c Boundary"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "NGyOwtWljs",
+                              "name": "Thin Bridge Badge",
+                              "fills": [{"type": "solid", "color": "$color.bridgeInk"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "SqDu5IUivg",
+                                  "name": "Thin Bridge Badge Text",
+                                  "runs": [{"text": "THIN OPT-IN BRIDGE"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "XGLMy1x0XS",
+                          "name": "RT_T_PYOBJ Tag",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "RiRAJ2T7vx",
+                              "name": "RT_T_PYOBJ Tag Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "1pvQEGil6V",
+                                  "name": "RT_T_PYOBJ Tag Title",
+                                  "runs": [{"text": "RT_T_PYOBJ Value Tag"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "BycUzAYNKp",
+                                  "name": "RT_T_PYOBJ Tag Tag",
+                                  "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "Ol6ab5yj26",
+                                      "name": "RT_T_PYOBJ Tag Tag Text",
+                                      "runs": [{"text": "PyObject*"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "M06SYzpBa0",
+                              "name": "RT_T_PYOBJ Tag Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Wraps PyObject* in Canopy rt_val; GC finalizer automatically calls Py_DECREF"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "IAPZssYCnu",
+                          "name": "Primitive Marshaler",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "x9bDlOGgdn",
+                              "name": "Primitive Marshaler Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "HHm0tRSvpP",
+                                  "name": "Primitive Marshaler Title",
+                                  "runs": [{"text": "Bidirectional Primitive Marshaler"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "FERmD6mMK0",
+                                  "name": "Primitive Marshaler Tag",
+                                  "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "UXXDEoSS6J",
+                                      "name": "Primitive Marshaler Tag Text",
+                                      "runs": [{"text": "to/from Py"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "UEeUrQC1Xn",
+                              "name": "Primitive Marshaler Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Direct conversion for int, float, str, bytes, bool, and None at call boundary"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "QyT4W5tSxP",
+                          "name": "Opaque Handle Pass-Through",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "bS78cbLdLW",
+                              "name": "Opaque Handle Pass-Through Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "0AsP4ac30P",
+                                  "name": "Opaque Handle Pass-Through Title",
+                                  "runs": [{"text": "Opaque Handle Pass-Through"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "f4Yj8XLHbm",
+                                  "name": "Opaque Handle Pass-Through Tag",
+                                  "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "zCIIl2f2dS",
+                                      "name": "Opaque Handle Pass-Through Tag Text",
+                                      "runs": [{"text": "zero-copy"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "GXoK0xsUzg",
+                              "name": "Opaque Handle Pass-Through Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Zero-copy forwarding for large NumPy arrays, DataFrames \u0026 Pydantic models"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "DmUHgpMBU3",
+                          "name": "Callback Proxy",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "KbFM4GxWUP",
+                              "name": "Callback Proxy Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "5nNScbYSNt",
+                                  "name": "Callback Proxy Title",
+                                  "runs": [{"text": "Callback Proxy (PyCFunction)"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "uLtaA8N5Vb",
+                                  "name": "Callback Proxy Tag",
+                                  "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "BYpT5YeZeW",
+                                      "name": "Callback Proxy Tag Text",
+                                      "runs": [{"text": "PyCFunction"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "aKrTjtD2x7",
+                              "name": "Callback Proxy Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Wraps Canopy callables so CPython extensions can invoke compiled functions"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "G7NWMwEh1r",
+                          "name": "Exception Bridge",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "i0GaPL8VYi",
+                              "name": "Exception Bridge Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "2jiou3uu2k",
+                                  "name": "Exception Bridge Title",
+                                  "runs": [{"text": "Exception Bridge"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "6U8T0xycib",
+                                  "name": "Exception Bridge Tag",
+                                  "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "jJH5kOd8fi",
+                                      "name": "Exception Bridge Tag Text",
+                                      "runs": [{"text": "PyErr ↔ exc"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "vrj4PvGhQO",
+                              "name": "Exception Bridge Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Translates CPython PyErr_Fetch ↔ Canopy rt_exc_raise across ABI boundary"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "qbZfBKu0r8",
+                      "name": "Right Zone — Embedded libpython (via dlopen)",
+                      "x": 1064,
+                      "y": 0,
+                      "width": 432,
+                      "height": 432,
+                      "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 12,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "SBPAL9tiyI",
+                          "name": "Right Zone Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [0, 0, 4, 0],
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "UXc5yJ5uzn",
+                              "name": "Right Zone Title",
+                              "runs": [{"text": "Embedded libpython (via dlopen)"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Ifc2B83dut",
+                              "name": "CPython World Badge",
+                              "fills": [{"type": "solid", "color": "$color.cpythonInk"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "0A6Tzw1MNK",
+                                  "name": "CPython World Badge Text",
+                                  "runs": [{"text": "CPYTHON WORLD"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "cQbCAqGmNN",
+                          "name": "Lazy Runtime Bootstrap",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "W03nmmRkVv",
+                              "name": "Lazy Runtime Bootstrap Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "rskFUCriqj",
+                                  "name": "Lazy Runtime Bootstrap Title",
+                                  "runs": [{"text": "Lazy Runtime Initialization"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "p57kSspFIm",
+                                  "name": "Lazy Runtime Bootstrap Tag",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "7h4rpEaZqJ",
+                                      "name": "Lazy Runtime Bootstrap Tag Text",
+                                      "runs": [{"text": "dlopen()"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "oi0f8hc1Wr",
+                              "name": "Lazy Runtime Bootstrap Desc",
+                              "width": "fill",
+                              "runs": [{"text": "First bridge call dlopen()s libpython, runs Py_InitializeEx(0), and adds .venv/site-packages to sys.path"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "0e3lhH5pAE",
+                          "name": "Precompiled C-API Wheels",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 8,
+                          "padding": [12, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "cqSKvQ2NAN",
+                              "name": "Wheels Card Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "LMhz08PwQp",
+                                  "name": "Wheels Card Title",
+                                  "runs": [{"text": "Precompiled .so / .pyd Wheels"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "G9QbgnmuWl",
+                                  "name": "Import Tag",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "1j9KjKHfxL",
+                                      "name": "Import Tag Text",
+                                      "runs": [{"text": "PyImport_ImportModule"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "Lzdoi4DcOb",
+                              "name": "Wheels Card Desc",
+                              "width": "fill",
+                              "runs": [{"text": "Unmodified CPython C-API binary wheels loaded directly from the virtualenv:"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "ZqJyoseVtu",
+                              "name": "Wheel Chips Row",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "flexWrap": "wrap",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "qHwqNKhwCE",
+                                  "name": "Wheel pydantic_core",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [4, 8],
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "eJ91gWMUSA",
+                                      "name": "Wheel pydantic_core Text",
+                                      "runs": [{"text": "pydantic_core"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "fn3voyMxhd",
+                                  "name": "Wheel numpy",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [4, 8],
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "ljfW0hR7P3",
+                                      "name": "Wheel numpy Text",
+                                      "runs": [{"text": "numpy"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "HnbyNn3XKn",
+                                  "name": "Wheel orjson",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [4, 8],
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "3pLYcjwXwu",
+                                      "name": "Wheel orjson Text",
+                                      "runs": [{"text": "orjson"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "F1dYALpqKK",
+                                  "name": "Wheel asyncpg",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [4, 8],
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "6lHf9gzAEa",
+                                      "name": "Wheel asyncpg Text",
+                                      "runs": [{"text": "asyncpg"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "fp2VvQ8YGO",
+                          "name": "Refcounting \u0026 GIL",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "column",
+                          "gap": 4,
+                          "padding": [8, 12],
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "FEUfkimheH",
+                              "name": "Refcounting \u0026 GIL Head",
+                              "width": "fill",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "justifyContent": "space-between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "hhQYMKTg4h",
+                                  "name": "Refcounting \u0026 GIL Title",
+                                  "runs": [{"text": "CPython Refcounting \u0026 GIL"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "zaHhOJwZOo",
+                                  "name": "Refcounting \u0026 GIL Tag",
+                                  "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                                  "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "padding": [2, 6],
+                                  "alignItems": "center",
+                                  "cornerRadius": 4,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "LE0H523fW6",
+                                      "name": "Refcounting \u0026 GIL Tag Text",
+                                      "runs": [{"text": "GIL isolated"}],
+                                      "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "TEPzvqKQlQ",
+                              "name": "Refcounting \u0026 GIL Desc",
+                              "width": "fill",
+                              "runs": [{"text": "PyObject* reference counts, CPython allocator \u0026 Global Interpreter Lock remain strictly confined to this side"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "RnN9E8rZQD",
+                          "name": "Isolation Guarantee",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "#e0e7ff"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "padding": [8, 12],
+                          "alignItems": "center",
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "X8B1KdF4WM",
+                              "name": "Shield Icon",
+                              "width": 16,
+                              "height": 16,
+                              "strokes": [{"paint": {"type": "solid", "color": "#3730a3"}, "width": 2, "align": "center"}],
+                              "d": "M20 13C20 18 16.5 20.5 12.34 21.95C12.122 22.024 11.886 22.02 11.67 21.94C7.5 20.5 4 18 4 13L4 6C4 5.448 4.448 5 5 5C7 5 9.5 3.8 11.24 2.28C11.678 1.906 12.322 1.906 12.76 2.28C14.51 3.81 17 5 19 5C19.552 5 20 5.448 20 6ZM9 12L11 14L15 10",
+                              "viewBox": [0, 0, 24, 24],
+                              "source": "lucide/shield-check"
+                            },
+                            {
+                              "type": "text",
+                              "id": "0mxGX0zCTW",
+                              "name": "Isolation Text",
+                              "width": "fill",
+                              "runs": [{"text": "Zero startup cost until a bridged C-API module is actually imported"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.35, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "path",
+                      "id": "18YicwzM5i",
+                      "name": "Arrow Native to Bridge",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2.5, "align": "center"}],
+                      "from": [432, 152],
+                      "to": [528, 152],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Q81VJsg9Cp",
+                      "name": "Label Native to Bridge",
+                      "x": 440,
+                      "y": 120,
+                      "fills": [{"type": "solid", "color": "#ffffff"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "padding": [4, 8],
+                      "alignItems": "center",
+                      "cornerRadius": 6,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "lCnVIxCCOt",
+                          "name": "Label Native to Bridge Text",
+                          "runs": [{"text": "rt_val / call"}],
+                          "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "path",
+                      "id": "WMoyNBgFue",
+                      "name": "Arrow Bridge to Native",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2.5, "align": "center"}],
+                      "from": [528, 288],
+                      "to": [432, 288],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "2q3zmF08FN",
+                      "name": "Label Bridge to Native",
+                      "x": 440,
+                      "y": 256,
+                      "fills": [{"type": "solid", "color": "#ffffff"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "padding": [4, 8],
+                      "alignItems": "center",
+                      "cornerRadius": 6,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "ijtVUe05li",
+                          "name": "Label Bridge to Native Text",
+                          "runs": [{"text": "val / rt_exc"}],
+                          "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "path",
+                      "id": "i0tOLzeOav",
+                      "name": "Arrow Bridge to CPython",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2.5, "align": "center"}],
+                      "from": [968, 152],
+                      "to": [1064, 152],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "E2Ne9SazRg",
+                      "name": "Label Bridge to CPython",
+                      "x": 980,
+                      "y": 120,
+                      "fills": [{"type": "solid", "color": "#ffffff"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "padding": [4, 8],
+                      "alignItems": "center",
+                      "cornerRadius": 6,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "CZu4tvLk99",
+                          "name": "Label Bridge to CPython Text",
+                          "runs": [{"text": "C-API call"}],
+                          "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "path",
+                      "id": "DfOFu16GuE",
+                      "name": "Arrow CPython to Bridge",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonAccent"}, "width": 2.5, "align": "center"}],
+                      "from": [1064, 288],
+                      "to": [968, 288],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "tyaUR5DkYH",
+                      "name": "Label CPython to Bridge",
+                      "x": 980,
+                      "y": 256,
+                      "fills": [{"type": "solid", "color": "#ffffff"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "padding": [4, 8],
+                      "alignItems": "center",
+                      "cornerRadius": 6,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "Nb7Ds1sUZF",
+                          "name": "Label CPython to Bridge Text",
+                          "runs": [{"text": "PyObject*"}],
+                          "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                        }
+                      ]
                     }
                   ]
                 }
