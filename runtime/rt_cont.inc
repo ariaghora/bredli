@@ -502,9 +502,9 @@ int64_t rt_val_hash(rt_val v)
 static int64_t dict_key_hash(rt_val key)
 {
     const char *bad = NULL;
-    int64_t h = val_hash(key, &bad);
+    int64_t h = py_hash(key, &bad);
     if (bad) rt_fail_fmt("TypeError", "cannot use '%s' as a dict key (unhashable type: '%s')", tag_name(key), bad);
-    return h;
+    return mix64((uint64_t)h);
 }
 
 /* ---------- dict: dense entries (insertion order) + open addressing index, like CPython 3.7+ ---------- */

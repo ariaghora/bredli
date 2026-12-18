@@ -158,7 +158,7 @@ int64_t py_hash(rt_val v, const char **bad)
     case RT_T_OBJ: {
         int64_t ph;
         if (rt_cls_ops && rt_cls_ops->pl_obj_py_hash(v, bad, &ph)) return ph;
-        return val_hash(v, bad);
+        return rt_obj_hash(v, bad);
     }
     default: return val_hash(v, bad);
     }

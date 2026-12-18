@@ -2010,19 +2010,30 @@ int64_t rt_obj_hash(rt_val o, const char **bad)
     if (rt_cls_ops && rt_cls_ops->pl_base_kind(c)) return rt_cls_ops->pl_obj_hash(o, bad);     /* an instance of a class that derives from a builtin type: the __hash__ of a class of the program, else the builtin's */
     for (int32_t k = 0; k < c->nmro; k++) {
         rt_class *m = c->mro[k];
-        bool has_eq = false;
+        if (m == &rt_type_object) break;
+        bool has_hash = false, has_eq = false;
+        rt_val hfn = rt_val_none();
         for (int32_t i = 0; i < m->nslots; i++) {
             if (!m->slots[i].set) continue;
-            if (m->slots[i].id == hash_name) {
-                rt_val r = call_self(m->slots[i].fn, o, NULL, 0);
-                if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail("TypeError", "__hash__ method should return an integer");
-                return r.v.i == -1 ? -2 : r.v.i;
-            }
-            if (m->slots[i].id == eq_name) has_eq = true;
+            if (m->slots[i].id == hash_name) { hfn = m->slots[i].fn; has_hash = true; }
+            else if (m->slots[i].id == eq_name) has_eq = true;
+        }
+        if (m->extra) {
+            const ntab_ent *he = ntab_find((const ntab *)m->extra, hash_name);
+            if (he) { hfn = he->v; has_hash = true; }
+            if (!has_hash && ntab_find((const ntab *)m->extra, eq_name)) has_eq = true;
+        }
+        if (has_hash) {
+            if (hfn.tag == RT_T_NONE) { *bad = c->name; return 0; }
+            rt_val r = call_special(o, c, hfn, NULL, 0);
+            if (r.tag == RT_T_BIG) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
+            if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail("TypeError", "__hash__ method should return an integer");
+            return r.v.i == -1 ? -2 : r.v.i;
         }
         if (has_eq) { *bad = c->name; return 0; }
     }
-    return mix64((uint64_t)(uintptr_t)o.v.o);
+    int64_t h = mix64((uint64_t)(uintptr_t)o.v.o);
+    return h == -1 ? -2 : h;
 }
 
 typedef struct { rt_obj base; rt_val seq; int64_t idx; } rt_seq_iter;

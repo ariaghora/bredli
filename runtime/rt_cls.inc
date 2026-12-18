@@ -689,7 +689,11 @@ static bool cls_super_fallback(rt_val self, const rt_name *n, rt_val *args, int6
         if (is_name(n, "__getattribute__") && nargs == 1) { *out = rt_val_getattr(self, ond_attr_name(args[0])); return true; }
         if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
         if (is_name(n, "__eq__") && nargs == 1) { *out = rt_val_is(self, args[0]) ? rt_val_bool(1) : rt_not_implemented(); return true; }
-        if (is_name(n, "__hash__") && nargs == 0) { *out = rt_val_int(rt_val_hash(self)); return true; }
+        if (is_name(n, "__hash__") && nargs == 0) {
+            int64_t h = self.tag == RT_T_OBJ ? mix64((uint64_t)(uintptr_t)self.v.o) : rt_val_hash(self);
+            *out = rt_val_int(h == -1 ? -2 : h);
+            return true;
+        }
         return false;
     }
     if (self.tag != RT_T_CLASS) return false;
@@ -730,7 +734,12 @@ static rt_val ond_ne(rt_val *a, int64_t n)
     return rt_val_is(a[0], a[1]) ? rt_val_bool(0) : rt_not_implemented();
 }
 static rt_val ond_order(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); return rt_not_implemented(); }
-static rt_val ond_hash(rt_val *a, int64_t n) { ond_argc(n, 0); return rt_val_int(rt_val_hash(a[0])); }
+static rt_val ond_hash(rt_val *a, int64_t n)
+{
+    ond_argc(n, 0);
+    int64_t h = a[0].tag == RT_T_OBJ ? mix64((uint64_t)(uintptr_t)a[0].v.o) : rt_val_hash(a[0]);
+    return rt_val_int(h == -1 ? -2 : h);
+}
 static rt_val ond_repr(rt_val *a, int64_t n)
 {
     ond_argc(n, 0);

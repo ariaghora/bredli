@@ -287,11 +287,12 @@ static int64_t pl_obj_hash(rt_val o, const char **bad)
     rt_class *c = o.v.o->cls;
     if (!mro_method(c, rt_name_c("__hash__"), &fn)) return mix64((uint64_t)(uintptr_t)o.v.o);
     if (fn.tag == RT_T_FUNC && fn.v.fn == pl_funcs[PL_hash]) {
-        int64_t h = val_hash(((rt_pobj *)o.v.o)->payload, bad);
+        int64_t h = py_hash(((rt_pobj *)o.v.o)->payload, bad);
         if (*bad) *bad = c->name;
         return h;
     }
     rt_val r = call_self(fn, o, NULL, 0);
+    if (r.tag == RT_T_BIG) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
     if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail("TypeError", "__hash__ method should return an integer");
     return r.v.i == -1 ? -2 : r.v.i;
 }
