@@ -337,11 +337,14 @@ static rt_slot sel_poll_slots[] = {
     IOS("poll", self_poll_poll),
 };
 
+static rt_val sel_poll_new(rt_val *a, int64_t n);
+
 static rt_class sel_poll_class = {
     .name = "select.poll",
     .slots = sel_poll_slots,
     .nslots = (int32_t)(sizeof sel_poll_slots / sizeof sel_poll_slots[0]),
     .size = sizeof(rt_sel_poll),
+    .construct = sel_poll_new,
 };
 
 static rt_val sel_poll_new(rt_val *a, int64_t n)
@@ -359,15 +362,28 @@ static rt_val sel_poll_new(rt_val *a, int64_t n)
     p->cap = 0;
     return rt_val_obj(&p->hdr);
 }
-
-SYS_FUNC(self_poll_new, sel_poll_new, "poll");
 #endif
 
-SYS_FUNC(self_select, sel_select, "select");
+static rt_val sel_select_call(rt_val *a, int64_t n)
+{
+    return sel_select(a + 1, n - 1);
+}
+SYS_FUNC(self_select_call, sel_select_call, "select");
+static rt_slot sel_fn_slots[] = { IOS("__call__", self_select_call) };
+static rt_class sel_fn_class = {
+    .name = "builtin_function_or_method",
+    .slots = sel_fn_slots,
+    .nslots = 1,
+    .size = sizeof(rt_obj),
+};
 
 static void nm_build_select(rt_obj *m)
 {
-    nm_set(m, "select", sys_func_val(&self_select));
+    rt_cls_enable();
+    rt_class_init(&sel_fn_class);
+    rt_obj *sfn = rt_obj_new(&sel_fn_class, sizeof(rt_obj));
+    nm_set(sfn, "__name__", sys_cstr("select"));
+    nm_set(m, "select", rt_val_obj(sfn));
     nm_set(m, "error", rt_val_class(&rt_exc_OSError));
 #if defined(PIPE_BUF)
     nm_set(m, "PIPE_BUF", rt_val_int((int64_t)PIPE_BUF));
@@ -375,7 +391,11 @@ static void nm_build_select(rt_obj *m)
     nm_set(m, "PIPE_BUF", rt_val_int(512));
 #endif
 #if defined(__unix__) || defined(__APPLE__)
-    nm_set(m, "poll", sys_func_val(&self_poll_new));
+    if (!sel_classes_ready) {
+        sel_classes_ready = 1;
+        rt_class_init(&sel_poll_class);
+    }
+    nm_set(m, "poll", rt_val_class(&sel_poll_class));
     nm_set(m, "POLLIN", rt_val_int((int64_t)POLLIN));
     nm_set(m, "POLLPRI", rt_val_int((int64_t)POLLPRI));
     nm_set(m, "POLLOUT", rt_val_int((int64_t)POLLOUT));
