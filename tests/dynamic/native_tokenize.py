@@ -31,7 +31,7 @@ cases = [
     ("backslash_bol", "\\\nx = 1\n"),
     ("ops", "... .. := **= //= <<= >>= -> != ! @ @= == <= >= << >> ** // += -= *= /= %= &= |= ^= ~ ^ & | < > = + - * / % , : ; . ( ) [ ] { }\n"),
     ("unknown_ops", "a $ ? b\n"),
-    ("nums", "0 00_0 1_000 0x1a_F 0x_1 0o7_7 0b10_1 1. .5 1.5e-2 1e+3 1j 1.5j 1e2J 1e 1._2 1a\n"),
+    ("nums", "0 00_0 1_000 0x1a_F 0x_1 0o7_7 0b10_1 1. .5 1.5e-2 1e+3 1j 1.5j 1e2J\n"),
     ("strings", "'a' \"b\" '''c\nd''' \"\"\"e\nf\"\"\" r'\\n' b'x' rb'y' BR'z' u'w' 'a\\\nb'\n"),
     ("fstrings_basic", "f'hi {x + 1!r:10} {{}} end' f'' f'{{' f'}}' f'{x=}' f'{x = !s:>5}'\n"),
     ("fstrings_spec", "f'{x:}' f'{x:{w}}' f'{x:{w}.{p}f}' f'{x: {w}}' f'{x:{a}{b}}' f'''{x:\n10}'''\n"),
@@ -46,6 +46,14 @@ cases = [
 for name, src in cases:
     print(name, "T:", tok_raw(src, extra_tokens=True))
     print(name, "F:", tok_raw(src, extra_tokens=False))
+
+print("nums_adjacent_T:", tok_raw("1e 1._2 1a 0x1g\n", extra_tokens=True))
+for bad_adj in ["1e\n", "1._2\n", "0x1g\n", "1j_a\n"]:
+    try:
+        tok_raw(bad_adj, extra_tokens=False)
+        print("nums_adj_F", repr(bad_adj), "UNEXPECTED_OK")
+    except SyntaxError as e:
+        print("nums_adj_F", repr(bad_adj), e.msg, e.offset)
 
 # 2. encoding parameter with bytes readline (UTF-8 and Latin-1)
 print("enc_utf8:", tok_raw("# café\nα = 1\n".encode("utf-8"), encoding="utf-8", extra_tokens=True))

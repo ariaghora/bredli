@@ -991,6 +991,13 @@ static rt_val tok_scan_number(rt_tok_iter *s)
                 tok_raise_syntax(s, &rt_exc_SyntaxError, "invalid hexadecimal literal",
                                  s->lineno, (int)s->col, s->cur_line, 1);
             }
+            if (!s->extra_tokens && s->pos < s->cur_line.len) {
+                int nstep = 1;
+                if (tok_is_ident_start(tok_peek_cp(&s->cur_line, s->pos, &nstep))) {
+                    tok_raise_syntax(s, &rt_exc_SyntaxError, "invalid hexadecimal literal",
+                                     s->lineno, (int)s->col, s->cur_line, 1);
+                }
+            }
             return tok_make_tuple(TOK_NUMBER, make_str(s->cur_line.p + start_pos, (size_t)(s->pos - start_pos)),
                                   srow, start_col, s->lineno, s->col, s->cur_line);
         }
@@ -1026,6 +1033,13 @@ static rt_val tok_scan_number(rt_tok_iter *s)
                 tok_raise_syntax(s, &rt_exc_SyntaxError, "invalid binary literal",
                                  s->lineno, (int)s->col, s->cur_line, 1);
             }
+            if (!s->extra_tokens && s->pos < s->cur_line.len) {
+                int nstep = 1;
+                if (tok_is_ident_start(tok_peek_cp(&s->cur_line, s->pos, &nstep))) {
+                    tok_raise_syntax(s, &rt_exc_SyntaxError, "invalid binary literal",
+                                     s->lineno, (int)s->col, s->cur_line, 1);
+                }
+            }
             return tok_make_tuple(TOK_NUMBER, make_str(s->cur_line.p + start_pos, (size_t)(s->pos - start_pos)),
                                   srow, start_col, s->lineno, s->col, s->cur_line);
         }
@@ -1060,6 +1074,13 @@ static rt_val tok_scan_number(rt_tok_iter *s)
             if (digits == 0 || prev_under) {
                 tok_raise_syntax(s, &rt_exc_SyntaxError, "invalid octal literal",
                                  s->lineno, (int)s->col, s->cur_line, 1);
+            }
+            if (!s->extra_tokens && s->pos < s->cur_line.len) {
+                int nstep = 1;
+                if (tok_is_ident_start(tok_peek_cp(&s->cur_line, s->pos, &nstep))) {
+                    tok_raise_syntax(s, &rt_exc_SyntaxError, "invalid octal literal",
+                                     s->lineno, (int)s->col, s->cur_line, 1);
+                }
             }
             return tok_make_tuple(TOK_NUMBER, make_str(s->cur_line.p + start_pos, (size_t)(s->pos - start_pos)),
                                   srow, start_col, s->lineno, s->col, s->cur_line);
@@ -1105,9 +1126,18 @@ static rt_val tok_scan_number(rt_tok_iter *s)
     }
 
     /* Optional imaginary suffix */
+    int is_imag = 0;
     if (s->pos < s->cur_line.len && (s->cur_line.p[s->pos] == 'j' || s->cur_line.p[s->pos] == 'J')) {
         s->pos++;
         s->col++;
+        is_imag = 1;
+    }
+    if (!s->extra_tokens && s->pos < s->cur_line.len) {
+        int nstep = 1;
+        if (tok_is_ident_start(tok_peek_cp(&s->cur_line, s->pos, &nstep))) {
+            tok_raise_syntax(s, &rt_exc_SyntaxError, is_imag ? "invalid imaginary literal" : "invalid decimal literal",
+                             s->lineno, (int)s->col, s->cur_line, 1);
+        }
     }
 
     return tok_make_tuple(TOK_NUMBER, make_str(s->cur_line.p + start_pos, (size_t)(s->pos - start_pos)),
