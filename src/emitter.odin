@@ -1209,7 +1209,11 @@ em_temp_c :: proc(ctype: string, expr: string) -> string {
 	em_tmp += 1
 	if em_gen.active && em_gen.frame_temps {
 		field := emg_field(ctype)
-		em_ln(field, " = ", expr, ";")
+		if strings.has_prefix(expr, "{") {
+			em_ln(field, " = (", ctype, ")", expr, ";")
+		} else {
+			em_ln(field, " = ", expr, ";")
+		}
 		return field
 	}
 	name := fmt.tprintf("t%d", em_tmp)
