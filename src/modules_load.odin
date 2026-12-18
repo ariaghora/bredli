@@ -1637,6 +1637,9 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 	ld_modules[idx].node_end = u32(len(nodes))
 	ld_modules[idx].loading = false
 	ld_static_names(idx, nodes[module_root].a)
+	if ld_in_lib(f.path) {
+		ld_declare_lib_dead_names(idx)
+	}
 	source = saved_source
 	source_path = saved_path
 	module_root = saved_root
@@ -1766,13 +1769,143 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 	out := make([dynamic]u32, 0, len(stmts) + len(needed), context.temp_allocator)
 	for nm in needed {
 		lhs := node_add(Node{kind = .Name, pos = pos, a = nm})
+		ann := node_add(Node{kind = .Name, pos = pos, a = intern("object")})
 		rhs := node_add(Node{kind = .None_Lit, pos = pos})
-		append(&out, node_add(Node{kind = .Assign, pos = pos, a = lhs, b = rhs}))
+		append(&out, node_add(Node{kind = .Ann_Assign, pos = pos, a = lhs, b = ann, c = rhs}))
 	}
 	for s in stmts {
 		append(&out, s)
 	}
 	nodes[root].a = list_add(out[:])
+}
+
+// Declare placeholders (`nm: object = None`) for names bound only inside statically-dead platform branches
+// of a CPython Lib module (e.g. `if _MS_WINDOWS: import winreg` in importlib._bootstrap_external, or
+// `if _mswindows: import msvcrt, _winapi` in subprocess) so unreachable Windows-only methods still type-check.
+ld_declare_lib_dead_names :: proc(mi: int) {
+	root := ld_modules[mi].root
+	stmts := list_get(nodes[root].a)
+	live_def := make(map[u32]bool, 32, context.temp_allocator)
+	dead_list := make([dynamic]u32, 0, 16, context.temp_allocator)
+	dead_seen := make(map[u32]bool, 16, context.temp_allocator)
+	add_target :: proc(t: u32, m: ^map[u32]bool, out: ^[dynamic]u32, seen: ^map[u32]bool) {
+		if t == 0 {
+			return
+		}
+		nd := nodes[t]
+		#partial switch nd.kind {
+		case .Name:
+			if m != nil {
+				m[nd.a] = true
+			} else if !seen[nd.a] {
+				seen[nd.a] = true
+				append(out, nd.a)
+			}
+		case .Starred:
+			add_target(nd.a, m, out, seen)
+		case .Tuple_Display, .List_Display:
+			for item in list_get(nd.a) {
+				add_target(item, m, out, seen)
+			}
+		}
+	}
+	collect :: proc(mi: int, block: u32, is_dead: bool, live: ^map[u32]bool, dead_out: ^[dynamic]u32, dead_seen: ^map[u32]bool) {
+		m: ^map[u32]bool = nil if is_dead else live
+		for s in list_get(block) {
+			nd := nodes[s]
+			#partial switch nd.kind {
+			case .Func_Def, .Class_Def:
+				if m != nil {
+					m[nd.a] = true
+				} else if !dead_seen[nd.a] {
+					dead_seen[nd.a] = true
+					append(dead_out, nd.a)
+				}
+			case .Assign:
+				add_target(nd.a, m, dead_out, dead_seen)
+				for t in list_get(nd.c) {
+					add_target(t, m, dead_out, dead_seen)
+				}
+			case .Ann_Assign, .Aug_Assign:
+				add_target(nd.a, m, dead_out, dead_seen)
+			case .Import:
+				words := list_get(nd.a)
+				for i := 0; i + 1 < len(words); i += 2 {
+					nm := words[i + 1] if words[i + 1] != 0 else words[i]
+					if m != nil {
+						m[nm] = true
+					} else if !dead_seen[nm] {
+						dead_seen[nm] = true
+						append(dead_out, nm)
+					}
+				}
+			case .Import_From:
+				if nd.d == 0 {
+					names := list_get(nd.c)
+					for i := 0; i + 1 < len(names); i += 2 {
+						nm := names[i + 1] if names[i + 1] != 0 else names[i]
+						if m != nil {
+							m[nm] = true
+						} else if !dead_seen[nm] {
+							dead_seen[nm] = true
+							append(dead_out, nm)
+						}
+					}
+				}
+			case .If:
+				if is_dead {
+					collect(mi, nd.b, true, live, dead_out, dead_seen)
+					collect(mi, nd.c, true, live, dead_out, dead_seen)
+				} else {
+					switch ld_main_guard(mi, nd.a) {
+					case 1:
+						collect(mi, nd.b, true, live, dead_out, dead_seen)
+						collect(mi, nd.c, false, live, dead_out, dead_seen)
+					case 2:
+						collect(mi, nd.b, false, live, dead_out, dead_seen)
+						collect(mi, nd.c, true, live, dead_out, dead_seen)
+					case:
+						collect(mi, nd.b, false, live, dead_out, dead_seen)
+						collect(mi, nd.c, false, live, dead_out, dead_seen)
+					}
+				}
+			case .While:
+				collect(mi, nd.b, is_dead, live, dead_out, dead_seen)
+			case .For:
+				add_target(nd.a, m, dead_out, dead_seen)
+				collect(mi, nd.c, is_dead, live, dead_out, dead_seen)
+				collect(mi, nd.d, is_dead, live, dead_out, dead_seen)
+			case .Try:
+				for blk in ck_try_blocks(nd) {
+					collect(mi, blk, is_dead, live, dead_out, dead_seen)
+				}
+			}
+		}
+	}
+	collect(mi, nodes[root].a, false, &live_def, &dead_list, &dead_seen)
+	needed := make([dynamic]u32, 0, len(dead_list), context.temp_allocator)
+	for nm in dead_list {
+		if !live_def[nm] {
+			append(&needed, nm)
+		}
+	}
+	if len(needed) == 0 {
+		return
+	}
+	pos := nodes[root].pos
+	out := make([dynamic]u32, 0, len(stmts) + len(needed), context.temp_allocator)
+	for nm in needed {
+		lhs := node_add(Node{kind = .Name, pos = pos, a = nm})
+		ann := node_add(Node{kind = .Name, pos = pos, a = intern("object")})
+		rhs := node_add(Node{kind = .None_Lit, pos = pos})
+		append(&out, node_add(Node{kind = .Ann_Assign, pos = pos, a = lhs, b = ann, c = rhs}))
+		ld_modules[mi].defined[nm] = true
+	}
+	for s in stmts {
+		append(&out, s)
+	}
+	nodes[root].a = list_add(out[:])
+	ld_modules[mi].node_end = u32(len(nodes))
 }
 
 // Expand CPython Lib `def _makecodes(*names): ... globals().update(...); return items` followed by `OPCODES = _makecodes('A', 'B', ...)`.
