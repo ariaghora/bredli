@@ -3563,7 +3563,8 @@ ld_compute_site :: proc(mi: int, stmt: u32, site: ^Ld_Site) {
 				ld_compute_attr(mi, stmt, Ld_Bind{kind = .Attr, name = nm, target = b.target, attr = nm})
 			}
 		case .Native:
-			// Already computed before recursing into site.chain in ld_compute.
+			// Re-apply in statement order so `from _warnings import warn` overrides an earlier `from _py_warnings import warn`.
+			ld_compute_native(mi, site, b)
 		}
 	}
 }

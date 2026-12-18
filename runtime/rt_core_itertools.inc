@@ -478,6 +478,29 @@ static rt_val map_next(rt_val *a, int64_t n)
     return rt_val_call(s->a, args, s->n);
 }
 
+static rt_val filter_init(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &rt_type_filter, "__init__");
+    if (n != 3) rt_fail_fmt("TypeError", "filter expected 2 arguments, got %lld", (long long)(n - 1));
+    s->a = a[1];
+    s->it = rt_val_iter(a[2]);
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val filter_next(rt_val *a, int64_t n)
+{
+    rt_it_obj *s = itl_self(a, n, &rt_type_filter, "__next__");
+    if (!s->ready) itl_stop();
+    rt_val item;
+    while (rt_iter_next(&s->it, &item)) {
+        rt_val keep = (s->a.tag == RT_T_NONE) ? item : rt_val_call(s->a, &item, 1);
+        if (rt_val_truthy(keep)) return item;
+    }
+    s->ready = 0;
+    itl_stop();
+}
+
 /* ---------- the class descriptors ---------- */
 
 #define ITL_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
@@ -547,6 +570,11 @@ ITL_FUNC(itf_map_init, map_init, "map.__init__");
 ITL_FUNC(itf_map_next, map_next, "map.__next__");
 static rt_slot itl_map_slots[] = { ITL_SLOT("__init__", itf_map_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_map_next) };
 rt_class rt_type_map = { .name = "map", .slots = itl_map_slots, .nslots = 3, .size = sizeof(rt_it_obj), .ready = RT_CLS_BUILTIN };
+
+ITL_FUNC(itf_filter_init, filter_init, "filter.__init__");
+ITL_FUNC(itf_filter_next, filter_next, "filter.__next__");
+static rt_slot itl_filter_slots[] = { ITL_SLOT("__init__", itf_filter_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_filter_next) };
+rt_class rt_type_filter = { .name = "filter", .slots = itl_filter_slots, .nslots = 3, .size = sizeof(rt_it_obj), .ready = RT_CLS_BUILTIN };
 
 static rt_class itc_count = { .name = "count", .slots = itl_count_slots, .nslots = 4, .size = sizeof(rt_it_obj) };
 static rt_class itc_repeat = { .name = "repeat", .slots = itl_repeat_slots, .nslots = 4, .size = sizeof(rt_it_obj) };

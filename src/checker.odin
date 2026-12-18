@@ -1279,6 +1279,7 @@ CK_NEW_BUILTINS := [?]struct {
 	{"sentinel", .Sentinel_Cls},
 	{"vars", .Vars},
 	{"map", .Map},
+	{"filter", .Filter},
 	{"open", .Open},
 	{"__canopy_prepare", .Cls_Prepare},
 	{"__canopy_ns_req", .Cls_Ns_Req},
@@ -1345,7 +1346,7 @@ ck_init :: proc() {
 	for entry in CK_NEW_BUILTINS {
 		// any and all take two symbol ids (and two interned names): register them only when the program mentions the names, so that every
 		// other program keeps the symbol numbers, and the C names built from them, that it had before they existed
-		if (entry.builtin == .Any || entry.builtin == .All || entry.builtin == .Bytes_Lit || entry.builtin == .Bytes || entry.builtin == .Bytearray || entry.builtin == .Memoryview || entry.builtin == .Misc_Fn || entry.builtin == .Yield || entry.builtin == .Yield_From || entry.builtin == .Next || entry.builtin == .Iter || entry.builtin == .With_Fn || entry.builtin == .Await || entry.builtin == .Map || entry.builtin == .Open) && entry.text not_in intern_map {
+		if (entry.builtin == .Any || entry.builtin == .All || entry.builtin == .Bytes_Lit || entry.builtin == .Bytes || entry.builtin == .Bytearray || entry.builtin == .Memoryview || entry.builtin == .Misc_Fn || entry.builtin == .Yield || entry.builtin == .Yield_From || entry.builtin == .Next || entry.builtin == .Iter || entry.builtin == .With_Fn || entry.builtin == .Await || entry.builtin == .Map || entry.builtin == .Filter || entry.builtin == .Open) && entry.text not_in intern_map {
 			continue
 		}
 		id := intern(entry.text)
@@ -4697,7 +4698,7 @@ ck_type_class_name :: proc(name: u32) -> string {
 	text := intern_get(name)
 	switch text {
 	case "int", "float", "bool", "str", "list", "dict", "tuple", "set", "frozenset", "bytes", "bytearray", "memoryview", "type",
-	     "property", "classmethod", "staticmethod", "range", "frozendict", "complex", "super", "slice", "sentinel", "object", "map":
+	     "property", "classmethod", "staticmethod", "range", "frozendict", "complex", "super", "slice", "sentinel", "object", "map", "filter":
 		return text
 	case "__canopy_type":
 		return "type"
@@ -7698,6 +7699,18 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 			fatal(nd.pos, "map() must have at least two arguments.")
 		}
 		for a in map_args {
+			ck_expr_view(a, true)
+		}
+		return TY_VALUE
+	case .Filter:
+		if nd.c != 0 {
+			fatal(nd.pos, "filter() takes no keyword arguments")
+		}
+		flt_args := list_get(nd.b)
+		if len(flt_args) != 2 {
+			fatal(nd.pos, "filter expected 2 arguments, got %d", len(flt_args))
+		}
+		for a in flt_args {
 			ck_expr_view(a, true)
 		}
 		return TY_VALUE

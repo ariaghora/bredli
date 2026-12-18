@@ -443,6 +443,7 @@ Builtin :: enum u8 {
 	Compile, // compile(source, filename, mode, flags=0, dont_inherit=False, optimize=-1)
 	Object_Cls, // the name `object` where it is a value or a call (`object()`, `object.__new__`); a symbol made on first use (ck_object_symbol)
 	Map, // the name `map`: the class value, and map(f, it, ...) a call of it (runtime/rt_core_itertools.inc)
+	Filter, // the name `filter`: the class value, and filter(f, it) a call of it (runtime/rt_core_itertools.inc)
 	Open, // the builtin `open(...)`: native _io.open (runtime/rt_core_io.inc)
 	Cls_Prepare, // hidden `__canopy_prepare(meta, name, bases, **kw)` for PEP 3115 metaclass __prepare__
 	Cls_Ns_Req, // hidden `__canopy_ns_req(ns, key)` for class-body LOAD_NAME with no enclosing binding

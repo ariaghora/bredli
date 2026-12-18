@@ -3258,6 +3258,8 @@ em_call :: proc(n: Node) -> string {
 		return emc_call_kw(n, "rt_val_class(&rt_type_object)")
 	case .Map:
 		return emc_call_kw(n, "rt_val_class(&rt_type_map)")
+	case .Filter:
+		return emc_call_kw(n, "rt_val_class(&rt_type_filter)")
 	case .Open:
 		em_use_native_mod("_io")
 		return emc_call_kw(n, "rt_io_open_val()")

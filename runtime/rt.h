@@ -795,6 +795,7 @@ rt_val rt_f3_divmod(rt_val *a, int64_t n);  rt_val rt_f3_pow(rt_val *a, int64_t 
 rt_val rt_f3_bin(rt_val *a, int64_t n);  rt_val rt_f3_oct(rt_val *a, int64_t n);  rt_val rt_f3_hex(rt_val *a, int64_t n);  rt_val rt_f3_ascii(rt_val *a, int64_t n);
 rt_val rt_f3_dir(rt_val *a, int64_t n);                                  /* dir(m) of a native module: the sorted attribute names */
 extern rt_class rt_type_map;                                             /* the class `map` (runtime/rt_core_itertools.inc) */
+extern rt_class rt_type_filter;                                          /* the class `filter` (runtime/rt_core_itertools.inc) */
 rt_bool rt_f3_isinstance(rt_val x, rt_val spec);                         /* isinstance(x, spec) with spec computed at run time: a class or a nested tuple of classes */
 rt_list *rt_unpack(rt_val x, int64_t n, int64_t star);                   /* tuple unpacking: n values of the iterable x as a list; star = index of the starred target or -1; the starred slot holds a list; CPython's ValueError / TypeError texts */
 extern int rt_unpack_mode;                                               /* set while rt_unpack builds its iterator: a non-iterable is `cannot unpack non-iterable T object` */
