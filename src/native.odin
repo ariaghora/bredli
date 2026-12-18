@@ -262,7 +262,12 @@ NATIVE_MODULES := [?]Native_Module {
 	{
 		name = "_typing",
 		exports = []string{"_idfunc", "TypeVar", "ParamSpec", "TypeVarTuple", "ParamSpecArgs", "ParamSpecKwargs", "TypeAliasType", "Generic", "Union", "NoDefault"},
-		methods = []string{"has_default", "args", "kwargs", "evaluate_bound", "evaluate_constraints", "evaluate_default", "evaluate_value"},
+		methods = []string{
+			"has_default", "args", "kwargs", "evaluate_bound", "evaluate_constraints", "evaluate_default", "evaluate_value",
+			"type_repr", "Format", "ForwardRef", "get_annotations", "get_annotate_from_class_namespace",
+			"call_annotate_function", "annotations_to_string", "VALUE", "VALUE_WITH_FAKE_GLOBALS", "FORWARDREF", "STRING",
+		},
+		hidden = []string{"_annotationlib", "_getattr_static"},
 	},
 	{
 		name = "_tokenize",

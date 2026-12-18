@@ -71,15 +71,18 @@ static rt_class typ_pskwargs_cls;
 static rt_class typ_tvt_cls;
 static rt_class typ_typealias_cls;
 static rt_class typ_generic_cls;
+static rt_class typ_forwardref_cls;
 static int typ_classes_ready;
 static int typ_roots_registered;
 static rt_val typ_nodefault_val;
+static rt_val typ_annotationlib_val;
 
 static void typ_ensure_roots(void)
 {
     if (typ_roots_registered) return;
     typ_roots_registered = 1;
     rt_gc_add_root(&typ_nodefault_val, sizeof typ_nodefault_val);
+    rt_gc_add_root(&typ_annotationlib_val, sizeof typ_annotationlib_val);
 }
 
 static bool typ_typing_attr(const char *attr, rt_val *out)
@@ -1152,6 +1155,163 @@ static rt_val typ_generic_init_subclass(rt_val *a, int64_t n)
     return rt_val_call(fn, buf, pos->len + 1);
 }
 
+/* ---------- _getattr_static and _annotationlib helpers for Lib/typing.py ---------- */
+
+static rt_val typ_getattr_static(rt_val *a, int64_t n)
+{
+    if (n < 2 || n > 3) rt_fail_fmt("TypeError", "getattr_static() takes 2 or 3 arguments (%lld given)", (long long)n);
+    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "attribute name must be string, not '%s'", tag_name(a[1]));
+    const rt_name *nm = rt_name_intern(*a[1].v.s);
+    rt_val out;
+    bool bind = false;
+    if (a[0].tag == RT_T_CLASS) {
+        if (class_find(a[0].v.c, nm, &out)) return out;
+    } else if (a[0].tag == RT_T_OBJ) {
+        if (obj_find(a[0], nm, &out, &bind)) return out;
+    } else {
+        rt_val tc = rt_val_type(a[0]);
+        if (tc.tag == RT_T_CLASS && class_find(tc.v.c, nm, &out)) return out;
+    }
+    if (n == 3) return a[2];
+    rt_fail_fmt("AttributeError", "%s", nm->s.p);
+}
+
+static rt_val typ_ann_type_repr(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "type_repr() takes exactly one argument (%lld given)", (long long)n);
+    rt_val v = a[0];
+    if (v.tag == RT_T_CLASS || v.tag == RT_T_FUNC) {
+        rt_val qual = rt_val_getattr_default(v, rt_name_c("__qualname__"), rt_val_getattr_default(v, rt_name_c("__name__"), cstr_val("?")));
+        rt_val mod = rt_val_getattr_default(v, rt_name_c("__module__"), rt_val_none());
+        if (mod.tag == RT_T_NONE || (mod.tag == RT_T_STR && mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
+            return qual;
+        }
+        if (mod.tag == RT_T_STR && qual.tag == RT_T_STR) {
+            typ_buf b = { NULL, 0, 0 };
+            typ_put_str(&b, *mod.v.s);
+            typ_put_c(&b, ".");
+            typ_put_str(&b, *qual.v.s);
+            return rt_val_str((rt_str){ b.p, (int64_t)b.len });
+        }
+        return qual;
+    }
+    if (rt_is_ellipsis(v)) return cstr_val("...");
+    return rt_val_str(rt_val_repr(v));
+}
+
+static rt_val typ_ann_to_string(rt_val *a, int64_t n)
+{
+    if (n != 1 || a[0].tag != RT_T_DICT) rt_fail("TypeError", "annotations_to_string() expects a dict");
+    rt_dict *src = a[0].v.d;
+    rt_dict *dst = rt_dict_new();
+    for (int64_t i = 0; i < src->nent; i++) {
+        if (src->ent[i].key.tag == RT_T_DUMMY) continue;
+        rt_val v = src->ent[i].value;
+        if (v.tag != RT_T_STR) {
+            rt_val arg = v;
+            v = typ_ann_type_repr(&arg, 1);
+        }
+        rt_dict_set(dst, src->ent[i].key, v);
+    }
+    return rt_val_dict(dst);
+}
+
+static rt_val typ_ann_get_from_ns(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail("TypeError", "get_annotate_from_class_namespace() takes 1 argument");
+    if (a[0].tag == RT_T_DICT) {
+        rt_val v;
+        if (rt_dict_lookup(a[0].v.d, cstr_val("__annotate__"), &v)) return v;
+        if (rt_dict_lookup(a[0].v.d, cstr_val("__annotate_func__"), &v)) return v;
+    }
+    return rt_val_none();
+}
+
+static rt_val typ_ann_call_annotate(rt_val *a, int64_t n)
+{
+    /* rt_sig: a[0]=annotate, a[1]=format, a[2]=owner, a[3]=_is_evaluate */
+    (void)n;
+    rt_val fmt = a[1];
+    return rt_val_call(a[0], &fmt, 1);
+}
+
+static rt_val typ_ann_get_annotations(rt_val *a, int64_t n)
+{
+    /* rt_sig: a[0]=obj, a[1]=globals, a[2]=locals, a[3]=eval_str, a[4]=format */
+    (void)n;
+    rt_val obj = a[0];
+    int64_t fmt = (a[4].tag == RT_T_INT || a[4].tag == RT_T_BOOL) ? a[4].v.i : 1;
+    rt_val miss;
+    memset(&miss, 0, sizeof miss);
+    miss.tag = RT_T_DUMMY;
+    rt_val ann = rt_val_getattr_default(obj, rt_name_c("__annotations__"), miss);
+    if (ann.tag != RT_T_DICT) {
+        rt_val afn = rt_val_getattr_default(obj, rt_name_c("__annotate__"), miss);
+        if (afn.tag != RT_T_DUMMY && afn.tag != RT_T_NONE) {
+            rt_val fv = rt_val_int(fmt);
+            ann = rt_val_call(afn, &fv, 1);
+        }
+    }
+    if (ann.tag != RT_T_DICT) return rt_val_dict(rt_dict_new());
+    if (fmt == 4) return typ_ann_to_string(&ann, 1);
+    rt_dict *copy = rt_dict_new();
+    for (int64_t i = 0; i < ann.v.d->nent; i++) {
+        if (ann.v.d->ent[i].key.tag != RT_T_DUMMY) rt_dict_set(copy, ann.v.d->ent[i].key, ann.v.d->ent[i].value);
+    }
+    return rt_val_dict(copy);
+}
+
+static rt_val typ_fref_init(rt_val *a, int64_t n)
+{
+    /* rt_sig: a[0]=self, a[1]=arg, a[2]=module, a[3]=owner, a[4]=is_argument, a[5]=is_class */
+    (void)n;
+    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "Forward reference must be a string -- got %s", tag_name(a[1]));
+    rt_val mod = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
+    rt_val owner = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
+    rt_val is_arg = a[4].tag == RT_T_DUMMY ? rt_val_bool(true) : rt_val_bool(rt_val_truthy(a[4]));
+    rt_val is_cls = a[5].tag == RT_T_DUMMY ? rt_val_bool(false) : rt_val_bool(rt_val_truthy(a[5]));
+    rt_raw_setattr(a[0], rt_name_c("__forward_arg__"), a[1]);
+    rt_raw_setattr(a[0], rt_name_c("__forward_module__"), mod);
+    rt_raw_setattr(a[0], rt_name_c("__owner__"), owner);
+    rt_raw_setattr(a[0], rt_name_c("__forward_is_argument__"), is_arg);
+    rt_raw_setattr(a[0], rt_name_c("__forward_is_class__"), is_cls);
+    rt_raw_setattr(a[0], rt_name_c("__forward_evaluated__"), rt_val_bool(false));
+    rt_raw_setattr(a[0], rt_name_c("__forward_value__"), rt_val_none());
+    return rt_val_none();
+}
+
+static rt_val typ_fref_repr(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__repr__' requires a 'ForwardRef' object");
+    rt_val arg = rt_val_getattr(a[0], rt_name_c("__forward_arg__"));
+    rt_val mod = rt_val_getattr_default(a[0], rt_name_c("__forward_module__"), rt_val_none());
+    typ_buf b = { NULL, 0, 0 };
+    typ_put_c(&b, "ForwardRef(");
+    typ_put_str(&b, rt_val_repr(arg));
+    if (mod.tag != RT_T_NONE) {
+        typ_put_c(&b, ", module=");
+        typ_put_str(&b, rt_val_repr(mod));
+    }
+    typ_put_c(&b, ")");
+    return rt_val_str((rt_str){ b.p, (int64_t)b.len });
+}
+
+static rt_val typ_fref_eq(rt_val *a, int64_t n)
+{
+    if (n != 2 || a[0].tag != RT_T_OBJ || a[1].tag != RT_T_OBJ || a[1].v.o->cls != &typ_forwardref_cls) return rt_not_implemented();
+    return rt_val_bool(rt_val_eq(rt_val_getattr(a[0], rt_name_c("__forward_arg__")), rt_val_getattr(a[1], rt_name_c("__forward_arg__"))) &&
+                       rt_val_eq(rt_val_getattr(a[0], rt_name_c("__forward_module__")), rt_val_getattr(a[1], rt_name_c("__forward_module__"))));
+}
+
+static rt_val typ_fref_hash(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__hash__' requires a 'ForwardRef' object");
+    const char *bad = NULL;
+    int64_t h = val_hash(rt_val_getattr(a[0], rt_name_c("__forward_arg__")), &bad) ^ val_hash(rt_val_getattr(a[0], rt_name_c("__forward_module__")), &bad);
+    if (bad) rt_fail_fmt("TypeError", "unhashable type: '%s'", bad);
+    return rt_val_int(h);
+}
+
 /* ---------- Signatures, slots, class initialization & module registration ---------- */
 
 static const char *const tv_init_pnames[] = { "self", "name", "bound", "covariant", "contravariant", "infer_variance", "default" };
@@ -1192,6 +1352,38 @@ static rt_func typf_generic_isc = {
     .fn = typ_generic_init_subclass, .name = "Generic.__init_subclass__", .nparams = 1, .ndefaults = 0, .defaults = NULL,
     .pnames = gen_isc_pnames, .sig = &gen_isc_sig,
 };
+
+static const char *const ann_call_pnames[] = { "annotate", "format", "owner", "_is_evaluate" };
+static const uint8_t ann_call_kwhasdef[] = { 1, 1 };
+static const rt_sig ann_call_sig = { .nposonly = 0, .nkwonly = 2, .kwhasdef = ann_call_kwhasdef };
+static rt_func typf_ann_call = {
+    .fn = typ_ann_call_annotate, .name = "call_annotate_function", .nparams = 2, .ndefaults = 0, .defaults = NULL,
+    .pnames = ann_call_pnames, .sig = &ann_call_sig,
+};
+
+static const char *const ann_get_pnames[] = { "obj", "globals", "locals", "eval_str", "format" };
+static const uint8_t ann_get_kwhasdef[] = { 1, 1, 1, 1 };
+static const rt_sig ann_get_sig = { .nposonly = 0, .nkwonly = 4, .kwhasdef = ann_get_kwhasdef };
+static rt_func typf_ann_get = {
+    .fn = typ_ann_get_annotations, .name = "get_annotations", .nparams = 1, .ndefaults = 0, .defaults = NULL,
+    .pnames = ann_get_pnames, .sig = &ann_get_sig,
+};
+
+static const char *const fref_init_pnames[] = { "self", "arg", "module", "owner", "is_argument", "is_class" };
+static const uint8_t fref_init_kwhasdef[] = { 1, 1, 1, 1 };
+static const rt_sig fref_init_sig = { .nposonly = 2, .nkwonly = 4, .kwhasdef = fref_init_kwhasdef };
+static rt_func typf_fref_init = {
+    .fn = typ_fref_init, .name = "ForwardRef.__init__", .nparams = 2, .ndefaults = 0, .defaults = NULL,
+    .pnames = fref_init_pnames, .sig = &fref_init_sig,
+};
+
+SYS_FUNC(typf_getattr_static, typ_getattr_static, "getattr_static");
+SYS_FUNC(typf_ann_type_repr, typ_ann_type_repr, "type_repr");
+SYS_FUNC(typf_ann_to_string, typ_ann_to_string, "annotations_to_string");
+SYS_FUNC(typf_ann_from_ns, typ_ann_get_from_ns, "get_annotate_from_class_namespace");
+SYS_FUNC(typf_fref_repr, typ_fref_repr, "ForwardRef.__repr__");
+SYS_FUNC(typf_fref_eq, typ_fref_eq, "ForwardRef.__eq__");
+SYS_FUNC(typf_fref_hash, typ_fref_hash, "ForwardRef.__hash__");
 
 SYS_FUNC(typf_idfunc, typ_idfunc, "_idfunc");
 SYS_FUNC(typf_nd_repr, typ_nodefault_repr, "NoDefaultType.__repr__");
@@ -1327,6 +1519,17 @@ static rt_class typ_generic_cls = {
     .size = sizeof(rt_obj),
 };
 
+static rt_slot typ_fref_slots[] = {
+    IOS("__init__", typf_fref_init), IOS("__repr__", typf_fref_repr),
+    IOS("__eq__", typf_fref_eq), IOS("__hash__", typf_fref_hash),
+    IOS("__or__", typf_u_or), IOS("__ror__", typf_u_ror),
+};
+static rt_class typ_forwardref_cls = {
+    .name = "ForwardRef", .qual = "ForwardRef",
+    .slots = typ_fref_slots, .nslots = (int32_t)(sizeof typ_fref_slots / sizeof typ_fref_slots[0]),
+    .size = sizeof(rt_obj),
+};
+
 static rt_slot typ_union_slots[] = {
     IOS("__repr__", typf_u_repr), IOS("__eq__", typf_u_eq), IOS("__ne__", typf_u_ne),
     IOS("__hash__", typf_u_hash), IOS("__or__", typf_u_or), IOS("__ror__", typf_u_ror),
@@ -1389,6 +1592,25 @@ static void typ_init_classes(void)
     ntab_put((ntab **)&rt_type_union.extra, rt_name_c("__class_getitem__"), rt_classmethod_new(sys_func_val(&typf_u_cgi)));
     io_set_prop(&rt_type_union, "__origin__", &typf_u_origin);
     io_set_prop(&rt_type_union, "__parameters__", &typf_u_params);
+
+    rt_class_init(&typ_forwardref_cls);
+    typ_set_mod(&typ_forwardref_cls, "annotationlib");
+
+    rt_val amod = rt_mod_new((rt_str){ "annotationlib", 13 });
+    rt_class_init(&itl_ns_class);
+    rt_obj *fmt_ns = rt_obj_new(&itl_ns_class, sizeof(rt_obj));
+    nm_set(fmt_ns, "VALUE", rt_val_int(1));
+    nm_set(fmt_ns, "VALUE_WITH_FAKE_GLOBALS", rt_val_int(2));
+    nm_set(fmt_ns, "FORWARDREF", rt_val_int(3));
+    nm_set(fmt_ns, "STRING", rt_val_int(4));
+    nm_set(amod.v.o, "Format", rt_val_obj(fmt_ns));
+    nm_set(amod.v.o, "ForwardRef", rt_val_class(&typ_forwardref_cls));
+    nm_set(amod.v.o, "type_repr", sys_func_val(&typf_ann_type_repr));
+    nm_set(amod.v.o, "annotations_to_string", sys_func_val(&typf_ann_to_string));
+    nm_set(amod.v.o, "get_annotate_from_class_namespace", sys_func_val(&typf_ann_from_ns));
+    nm_set(amod.v.o, "call_annotate_function", sys_func_val(&typf_ann_call));
+    nm_set(amod.v.o, "get_annotations", sys_func_val(&typf_ann_get));
+    typ_annotationlib_val = amod;
 }
 
 static void nm_build__typing(rt_obj *m)
@@ -1404,6 +1626,8 @@ static void nm_build__typing(rt_obj *m)
     nm_set(m, "Generic", rt_val_class(&typ_generic_cls));
     nm_set(m, "Union", rt_val_class(&rt_type_union));
     nm_set(m, "NoDefault", typ_nodefault_val);
+    nm_set(m, "_annotationlib", typ_annotationlib_val);
+    nm_set(m, "_getattr_static", sys_func_val(&typf_getattr_static));
 }
 
 void rt_reg_mod__typing(void) { rt_native_register("_typing", nm_build__typing); }

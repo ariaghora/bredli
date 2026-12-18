@@ -2781,6 +2781,11 @@ ld_resolve_site :: proc(ctx: Ld_Ctx, stmt: u32) {
 
 ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u32, alias: u32) {
 	text := intern_get(dotted)
+	if text == "annotationlib" && ld_modules[ctx.mi].name_text == "typing" {
+		bound := alias if alias != 0 else dotted
+		append(&site.binds, Ld_Bind{kind = .Native, name = bound, attr = intern("_annotationlib"), native = intern("_typing"), alias = alias})
+		return
+	}
 	if ld_native_text(text) {
 		bound := alias if alias != 0 else dotted
 		append(&site.binds, Ld_Bind{kind = .Native, name = bound, native = dotted, alias = alias})
@@ -2837,6 +2842,11 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 		}
 	}
 	names := list_get(nd.c)
+	if nd.b == 0 && text == "inspect" && ld_modules[ctx.mi].name_text == "typing" && nd.d == 0 && len(names) == 2 && intern_get(names[0]) == "getattr_static" {
+		bound := names[1] if names[1] != 0 else names[0]
+		append(&site.binds, Ld_Bind{kind = .Native, name = bound, attr = intern("_getattr_static"), native = intern("_typing"), alias = names[1]})
+		return
+	}
 	if nd.b == 0 && (ld_native_text(text) || (text == "typing" && ld_is_static_typing_from(ctx, stmt, site))) {
 		native := intern(text)
 		if nd.d == 1 {
