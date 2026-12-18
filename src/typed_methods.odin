@@ -53,11 +53,11 @@ TM_KW_SORT := [?]string{"key", "reverse"}
 // `*xs` or `**d` may name one on a receiver of unknown or builtin static type; the run time finds it, or raises CPython's AttributeError.
 TM_BOUND_NAMES := [?]string {
 	"__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__",
-	"add", "discard", "append", "as_integer_ratio", "bit_count", "bit_length", "center", "clear", "conjugate", "copy", "count", "endswith", "expandtabs",
+	"add", "discard", "append", "as_integer_ratio", "bit_count", "bit_length", "center", "clear", "conjugate", "copy", "count", "decode", "endswith", "expandtabs",
 	"extend", "fromkeys", "find", "format", "get", "index", "insert", "is_integer", "isascii", "isspace", "items", "join", "keys", "ljust",
 	"lower", "lstrip", "partition", "pop", "popitem", "remove", "removeprefix", "removesuffix", "replace", "reverse", "rfind", "rindex",
 	"rjust", "rpartition", "rsplit", "rstrip", "setdefault", "sort", "split", "splitlines", "startswith", "strip", "update", "upper",
-	"values", "zfill", "capitalize", "casefold", "isalnum", "isalpha", "isdecimal", "isdigit", "isidentifier", "islower", "isnumeric",
+	"values", "zfill", "capitalize", "casefold", "hex", "isalnum", "isalpha", "isdecimal", "isdigit", "isidentifier", "islower", "isnumeric",
 	"isprintable", "istitle", "isupper", "swapcase", "title", "translate",
 }
 

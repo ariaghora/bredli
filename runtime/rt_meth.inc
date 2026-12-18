@@ -39,6 +39,17 @@ const char *const *known_methods(rt_val v)
 }
 static const char *const set_impl[] = { "__contains__", "__len__", "add", "clear", "copy", "discard", "pop", "remove", "update", NULL };   /* the set methods that have a bound-method value (BM_NAMES) */
 static const char *const range_impl[] = { "__contains__", "__getitem__", "__len__", "count", "index", NULL };
+static const char *const bytes_impl[] = {
+    "__contains__", "__getitem__", "__len__", "capitalize", "center", "count", "decode", "endswith", "expandtabs", "find", "hex", "index",
+    "isalnum", "isalpha", "isascii", "isdigit", "islower", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
+    "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
+    "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
+static const char *const bytearray_impl[] = {
+    "__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__", "append", "capitalize", "center", "clear", "copy", "count",
+    "decode", "endswith", "expandtabs", "extend", "find", "hex", "index", "insert", "isalnum", "isalpha", "isascii", "isdigit", "islower",
+    "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip", "partition", "pop", "remove", "removeprefix", "removesuffix",
+    "replace", "reverse", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip",
+    "swapcase", "title", "translate", "upper", "zfill", NULL };
 
 static const char *const *impl_methods(rt_val v)
 {
@@ -49,6 +60,8 @@ static const char *const *impl_methods(rt_val v)
     case RT_T_TUPLE: return tuple_impl;
     case RT_T_SET: return set_impl;
     case RT_T_RANGE: return range_impl;
+    case RT_T_BYTES: return bytes_impl;
+    case RT_T_BYTEARRAY: return bytearray_impl;
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return int_impl;
     case RT_T_FLOAT: return float_impl;
     default: return NULL;
@@ -99,11 +112,11 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
 
 #define BM_NAMES(X) \
     X(__contains__) X(__delitem__) X(__getitem__) X(__len__) X(__setitem__) \
-    X(add) X(discard) X(append) X(as_integer_ratio) X(bit_count) X(bit_length) X(center) X(clear) X(conjugate) X(copy) X(count) X(endswith) X(expandtabs) \
+    X(add) X(discard) X(append) X(as_integer_ratio) X(bit_count) X(bit_length) X(center) X(clear) X(conjugate) X(copy) X(count) X(decode) X(endswith) X(expandtabs) \
     X(extend) X(fromkeys) X(find) X(format) X(get) X(index) X(insert) X(is_integer) X(isascii) X(isspace) X(items) X(join) X(keys) X(ljust) X(lower) \
     X(lstrip) X(partition) X(pop) X(popitem) X(remove) X(removeprefix) X(removesuffix) X(replace) X(reverse) X(rfind) X(rindex) X(rjust) \
     X(rpartition) X(rsplit) X(rstrip) X(setdefault) X(sort) X(split) X(splitlines) X(startswith) X(strip) X(update) X(upper) X(values) X(zfill) \
-    X(capitalize) X(casefold) X(isalnum) X(isalpha) X(isdecimal) X(isdigit) X(isidentifier) X(islower) X(isnumeric) X(isprintable) \
+    X(capitalize) X(casefold) X(hex) X(isalnum) X(isalpha) X(isdecimal) X(isdigit) X(isidentifier) X(islower) X(isnumeric) X(isprintable) \
     X(istitle) X(isupper) X(swapcase) X(title) X(translate)
 
 #define BM_DEFINE(id) \

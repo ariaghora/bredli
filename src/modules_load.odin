@@ -2644,7 +2644,7 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 		setattr_nm := intern("setattr")
 		nameerr_nm := intern("NameError")
 		for nm in rec.export_order {
-			if nm == u32(Name_Id.Dunder_Name) || nm in rec.native_absent || nm in rec.non_value_exports {
+			if nm == u32(Name_Id.Dunder_Name) || (nm in rec.native_absent && !rec.defined[nm]) || nm in rec.non_value_exports {
 				continue
 			}
 			exp, found := rec.exports[nm]
@@ -2652,14 +2652,18 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 				continue
 			}
 			if ld_in_lib(rec.path) && exp.kind == .Func {
+				in_funcs := false
 				is_scanned := false
 				for f in ld_funcs {
-					if f.mi == target && f.cls == 0 && f.name == nm && f.scanned {
-						is_scanned = true
-						break
+					if f.mi == target && f.cls == 0 && f.name == nm {
+						in_funcs = true
+						if f.scanned {
+							is_scanned = true
+							break
+						}
 					}
 				}
-				if !is_scanned {
+				if in_funcs && !is_scanned {
 					continue
 				}
 			}
