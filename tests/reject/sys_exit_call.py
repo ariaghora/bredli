@@ -1,3 +1,3 @@
-# expect-error: 'sys.exit(...)' is not supported
+# expect-error: 'sys.getrefcount(...)' is not supported
 import sys
-sys.exit(0)
+sys.getrefcount(0)
