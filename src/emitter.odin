@@ -2126,8 +2126,9 @@ em_range_arg :: proc(i: u32) -> string {
 		return em_temp_c("rt_pint", em_as_int(v, t))
 	case .Num, .Value:
 		return em_temp_c("rt_pint", fmt.tprintf("rt_range_arg(%s)", v))
+	case:
+		return em_temp_c("rt_pint", fmt.tprintf("rt_range_arg(%s)", em_box(v, t)))
 	}
-	em_internal(0, "a range() argument that is not an int")
 }
 
 // Emit the head of a loop over the iterable node `it` and open its block (em_ind is one deeper); the caller

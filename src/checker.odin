@@ -1225,6 +1225,7 @@ ck_types_mark:  int // len(types) before the first function type
 ck_changed:     bool // a slot became Num in this round
 ck_cur_func:    u32 // Func_Def node being checked, 0 at module level
 ck_cur_fi:      int // index in ck_funcs of the function being checked
+ck_flow_base:   u32 // symbol base offset for per-function ck_flow bitsets (0 at module level)
 ck_cur_ret:     Type_Id
 ck_depth:       int // block nesting depth (0 = statements directly in the module)
 ck_flow:        Ck_Flow
@@ -1481,16 +1482,24 @@ ck_flow_clone :: proc(f: Ck_Flow) -> Ck_Flow {
 }
 
 ck_bits_set :: proc(bits: ^[dynamic]u64, sym: u32) {
-	word := int(sym / 64)
+	if sym < ck_flow_base {
+		return
+	}
+	idx := sym - ck_flow_base
+	word := int(idx / 64)
 	for len(bits) <= word {
 		append(bits, 0)
 	}
-	bits[word] |= u64(1) << (sym % 64)
+	bits[word] |= u64(1) << (idx % 64)
 }
 
 ck_bits_has :: proc(bits: []u64, sym: u32) -> bool {
-	word := int(sym / 64)
-	return word < len(bits) && bits[word] & (u64(1) << (sym % 64)) != 0
+	if sym < ck_flow_base {
+		return false
+	}
+	idx := sym - ck_flow_base
+	word := int(idx / 64)
+	return word < len(bits) && bits[word] & (u64(1) << (idx % 64)) != 0
 }
 
 ck_flow_set :: proc(f: ^Ck_Flow, sym: u32) {
@@ -2837,6 +2846,8 @@ ck_check_func :: proc(fi: int) {
 	ftype := types[symbols[fn.sym].type]
 	ck_cur_func = fn.node
 	ck_cur_fi = fi
+	ck_flow_base = u32(len(symbols))
+	defer ck_flow_base = 0
 	ck_cur_ret = ftype.a
 	ck_cbody_ns_sym = 0
 	ck_spec = fn.spec
@@ -8352,7 +8363,7 @@ ck_range_call :: proc(it: u32) {
 	for arg in args {
 		arg_type := ck_expr(arg, false)
 		num_int := types[arg_type].kind == .Num && (ck_is_index(arg_type) || (types[arg_type].a & NUM_INT) != 0)
-		if arg_type != TY_INT && arg_type != TY_VALUE && arg_type != TY_INVALID && !num_int {
+		if arg_type != TY_INT && arg_type != TY_VALUE && arg_type != TY_INVALID && !num_int && !ld_pos_is_lib_or_tp(nodes[arg].pos) {
 			ck_unsupported(nodes[arg].pos, "range() arguments must be of type int (got %s); bool and float are not accepted", type_name(arg_type))
 		}
 	}

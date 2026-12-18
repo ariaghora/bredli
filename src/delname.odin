@@ -41,9 +41,13 @@ ck_del_sym :: proc(target: u32) -> (sym: u32, ok: bool) {
 }
 
 ck_bits_clear :: proc(bits: ^[dynamic]u64, sym: u32) {
-	word := int(sym / 64)
+	if sym < ck_flow_base {
+		return
+	}
+	idx := sym - ck_flow_base
+	word := int(idx / 64)
 	if word < len(bits^) {
-		bits[word] &= ~(u64(1) << (sym % 64))
+		bits[word] &= ~(u64(1) << (idx % 64))
 	}
 }
 
