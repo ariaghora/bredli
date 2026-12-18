@@ -1644,6 +1644,9 @@ em_lower :: proc(i: u32) -> string {
 		}
 		return em_int_lit(node_i64(n))
 	case .Float_Lit:
+		if .Imag_Lit in n.flags {
+			return em_temp(TY_COMPLEX, fmt.tprintf("rt_val_complex(0.0, %s)", em_float_lit(n.pos, node_f64(n))))
+		}
 		return em_float_lit(n.pos, node_f64(n))
 	case .Str_Lit:
 		return em_str_lit(n.a)
@@ -3036,6 +3039,9 @@ em_call :: proc(n: Node) -> string {
 		case .Num:
 			return em_num_result(em_temp(TY_NUM, fmt.tprintf("rt_num_abs(%s)", a)), n.type)
 		case .Value:
+			if n.type == TY_FLOAT {
+				return em_temp(TY_FLOAT, fmt.tprintf("rt_complex_abs(%s)", a))
+			}
 			return em_temp(TY_VALUE, fmt.tprintf("rt_val_abs(%s)", a))
 		}
 		em_internal(n.pos, "abs() of an unsupported type")
@@ -3429,8 +3435,8 @@ em_isinstance :: proc(n: Node) -> string {
 		spec := em_lower(args[1])
 		return em_temp(TY_BOOL, fmt.tprintf("rt_f3_isinstance(%s, %s)", xv, em_box(spec, nodes[args[1]].type)))
 	}
-	bits := [11]u32{ISA_INT, ISA_FLOAT, ISA_BOOL, ISA_STR, ISA_LIST, ISA_DICT, ISA_TUPLE, ISA_BYTES, ISA_BYTEARRAY, ISA_MEMVIEW, ISA_NONE}
-	tags := [11]string{"RT_T_INT", "RT_T_FLOAT", "RT_T_BOOL", "RT_T_STR", "RT_T_LIST", "RT_T_DICT", "RT_T_TUPLE", "RT_T_BYTES", "RT_T_BYTEARRAY", "RT_T_MEMVIEW", "RT_T_NONE"}
+	bits := [12]u32{ISA_INT, ISA_FLOAT, ISA_BOOL, ISA_STR, ISA_LIST, ISA_DICT, ISA_TUPLE, ISA_BYTES, ISA_BYTEARRAY, ISA_MEMVIEW, ISA_NONE, ISA_COMPLEX}
+	tags := [12]string{"RT_T_INT", "RT_T_FLOAT", "RT_T_BOOL", "RT_T_STR", "RT_T_LIST", "RT_T_DICT", "RT_T_TUPLE", "RT_T_BYTES", "RT_T_BYTEARRAY", "RT_T_MEMVIEW", "RT_T_NONE", "RT_T_COMPLEX"}
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	for bit, k in bits {
@@ -4913,7 +4919,16 @@ emc_attr_load_from :: proc(tn: Node, obj: string) -> string {
 		cid := types[nodes[tn.a].type].a
 		return emc_read_field(obj, cid, classes[cid].fields[tn.e])
 	case ATTR_DYNAMIC:
-		return em_temp(TY_VALUE, fmt.tprintf("rt_val_getattr(%s, %s)", em_box(obj, nodes[tn.a].type), emc_name(tn.b)))
+		ot := nodes[tn.a].type
+		if tn.type == TY_FLOAT && ot == TY_COMPLEX {
+			fn := "rt_complex_real" if intern_get(tn.b) == "real" else "rt_complex_imag"
+			return em_temp(TY_FLOAT, fmt.tprintf("%s(%s)", fn, obj))
+		}
+		v := em_temp(TY_VALUE, fmt.tprintf("rt_val_getattr(%s, %s)", em_box(obj, ot), emc_name(tn.b)))
+		if tn.type != TY_VALUE && tn.type != TY_INVALID && types[tn.type].kind != .Value {
+			return em_coerce_atom(v, TY_VALUE, tn.type, tn.pos)
+		}
+		return v
 	case ATTR_CLASS_ATTR:
 		return emc_read_cattr(tn.c, tn.e)
 	case ATTR_SUPER:

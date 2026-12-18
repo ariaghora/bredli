@@ -41,6 +41,14 @@ TM_TUPLE := [?]Tm_Entry {
 	{"count", TY_INT}, {"index", TY_INT},
 }
 
+TM_FLOAT := [?]Tm_Entry {
+	{"conjugate", TY_FLOAT}, {"is_integer", TY_BOOL}, {"as_integer_ratio", TY_TUPLE},
+}
+
+TM_NUM := [?]Tm_Entry {
+	{"conjugate", TY_VALUE}, {"is_integer", TY_BOOL}, {"as_integer_ratio", TY_TUPLE},
+}
+
 // Methods that CPython's str has and that this compiler rejects at compile time (the runtime does not implement them).
 TM_STR_UNIMPL := [?]string{"format_map", "maketrans"}
 
@@ -82,6 +90,10 @@ tm_table :: proc(kind: Type_Kind) -> []Tm_Entry {
 		return TM_TUPLE[:]
 	case .Int, .Bool:
 		return TM_INT[:]
+	case .Float:
+		return TM_FLOAT[:]
+	case .Num:
+		return TM_NUM[:]
 	}
 	return nil
 }

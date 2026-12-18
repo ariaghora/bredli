@@ -488,6 +488,7 @@ ISA_MEMVIEW :: u32(1024)
 ISA_DYN :: u32(2048) // the type argument is computed at run time (a variable, type(x), a nested tuple, a literal): rt_f3_isinstance decides; Call.e stays 0
 ISA_OBJECT :: u32(4096) // the type argument has `object` as a member: every value is an instance (Call.e = 1)
 ISA_NONE :: u32(8192) // the type argument has `None` as a member of a PEP 604 union (`int | None`): a None value is an instance (NoneType)
+ISA_COMPLEX :: u32(16384) // the type argument has `complex` as a member
 
 Node_Flag :: enum u8 {
 	Cond, // set by the checker: the value of this expression is only used for its truth
@@ -497,6 +498,7 @@ Node_Flag :: enum u8 {
 	Global_Target, // set by src/closures.odin on a Name that is the target of an assignment in a scope that declares the name `global`: the target is the module variable
 	Decorated, // set by the parser on a Class_Def whose body had decorated members (descriptors stored on the class by statements after it): the class is a hierarchy class (`dyn`)
 	Big_Lit, // set by the parser on an Int_Lit that does not fit in int64: `c` is the interned decimal text (with a leading '-'), a/b hold the nearest i64 (saturated)
+	Imag_Lit, // set by the parser on a Float_Lit that represents an imaginary literal (`1j`, `3.5j`): payload is the imaginary part f64
 	Generator, // set by the parser on a Func_Def whose body holds a `yield` / `yield from` (F9): the function is a generator function; the yields are the hidden calls `__canopy_yield(v)` / `__canopy_yield_from(it)`
 	Coroutine, // F12: set by the parser on the Func_Def of an `async def` (also flagged Generator: the body is a frame like a generator's): the call returns a coroutine object
 	Async_Gen, // F12: an `async def` whose body holds a `yield`: the call returns an async generator object
@@ -625,6 +627,9 @@ TY_VIEW :: Type_Id(12)
 // A set or frozenset: a Value (kind .Value, C type rt_val, tag RT_T_SET) with its own id, so that the checker knows `{1, 2}`, `set(x)`
 // and a `set[int]` annotation hold a set (the runtime tells set and frozenset apart).
 TY_SET :: Type_Id(13)
+// A complex number: a Value (kind .Value, C type rt_val, tag RT_T_COMPLEX) with its own id, so that imaginary literals, `complex(...)`,
+// `complex` annotations, `z.real`/`z.imag`/`z.conjugate()`, `abs(z)`, and complex `**`/`pow` have precise static knowledge.
+TY_COMPLEX :: Type_Id(14)
 
 // Tag bits of a Num type's mask (docs/DESIGN.md "tag sets"). `types[t].a` of a Type_Kind.Num entry holds the mask
 // (0 in the generic TY_NUM entry means {int, float}). A mask with one bit is the plain type, never a Num entry.
@@ -672,6 +677,7 @@ types_init :: proc() {
 	append(&types, Type{.Type_Obj, 0, 0})
 	append(&types, Type{.Value, 1, 0})
 	append(&types, Type{.Value, 2, 0})
+	append(&types, Type{.Value, 3, 0})
 }
 
 // Function types are not shared: every def gets its own entry.
@@ -700,7 +706,13 @@ type_name :: proc(t: Type_Id) -> string {
 	case .Num:
 		return "float"
 	case .Value:
-		return "set" if t == TY_SET else "object"
+		if t == TY_SET {
+			return "set"
+		}
+		if t == TY_COMPLEX {
+			return "complex"
+		}
+		return "object"
 	case .List:
 		return "list"
 	case .Dict:

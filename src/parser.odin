@@ -415,7 +415,26 @@ p_parse_number :: proc() -> u32 {
 	text := p_text()
 	p_advance()
 	if p_is_imag_text(text) {
-		p_fail(pos, "complex numbers (imaginary literals such as 1j) are not supported")
+		b := strings.builder_make(context.temp_allocator)
+		for k in 0 ..< len(text) - 1 {
+			if text[k] != '_' {
+				strings.write_byte(&b, text[k])
+			}
+		}
+		v, ok := strconv.parse_f64(strings.to_string(b))
+		if math.is_inf(v) {
+			p_fail(pos, "imaginary literal is too large: it overflows to infinity")
+		}
+		if !ok {
+			p_fail(pos, "invalid imaginary literal")
+		}
+		n := Node {
+			kind  = .Float_Lit,
+			flags = {.Imag_Lit},
+			pos   = pos,
+		}
+		node_set_bits(&n, transmute(u64)v)
+		return node_add(n)
 	}
 	if p_is_float_text(text) {
 		b := strings.builder_make(context.temp_allocator)

@@ -2293,6 +2293,8 @@ ck_annotation :: proc(n: u32) -> Type_Id {
 				result = TY_TUPLE
 			} else if nd.a == ck_nm.set_ || nd.a == ck_nm.frozenset_ {
 				result = TY_SET
+			} else if intern_get(nd.a) == "complex" {
+				result = TY_COMPLEX
 			} else if cid, is_class := ck_class_ids[nd.a]; is_class {
 				result = classes[cid].inst_type
 			} else if ck_is_exc_name(intern_get(nd.a)) || intern_get(nd.a) == "object" || intern_get(nd.a) == "bytes" || intern_get(nd.a) == "bytearray" || intern_get(nd.a) == "memoryview" {
@@ -3925,6 +3927,9 @@ ck_const_num :: proc(n: u32) -> (ok: bool, is_float: bool, iv: i64, fv: f64) {
 		}
 		return true, false, v, 0
 	case .Float_Lit:
+		if .Imag_Lit in nodes[cur].flags {
+			return
+		}
 		f := node_f64(nodes[cur])
 		if neg {
 			f = -f
@@ -3939,12 +3944,15 @@ ck_const_num :: proc(n: u32) -> (ok: bool, is_float: bool, iv: i64, fv: f64) {
 ck_pow_const :: proc(n: u32) -> (ok: bool, is_float: bool, iv: i64, fv: f64) {
 	nd := nodes[n]
 	if nd.kind == .Int_Lit || nd.kind == .Float_Lit {
+		if nd.kind == .Float_Lit && .Imag_Lit in nd.flags {
+			return
+		}
 		return ck_const_num(n)
 	}
 	if nd.kind == .Unary && nd.op == .Neg {
 		operand := nodes[nd.a]
 		// The parser folds `-2` into Int_Lit(-2): a Neg of a negative int literal is a second minus sign.
-		if operand.kind == .Float_Lit || (operand.kind == .Int_Lit && node_i64(operand) >= 0) {
+		if (operand.kind == .Float_Lit && .Imag_Lit not_in operand.flags) || (operand.kind == .Int_Lit && node_i64(operand) >= 0) {
 			return ck_const_num(n)
 		}
 	}
@@ -4052,6 +4060,12 @@ ck_dyn_binary :: proc(op: Op, lt, rt: Type_Id, pos: u32) -> Type_Id {
 		}
 		return ck_bad_operands(op, lt, rt, pos)
 	}
+	if lt == TY_COMPLEX || rt == TY_COMPLEX {
+		if (op == .Add || op == .Sub || op == .Mul || op == .Div || op == .Pow) && (lt == TY_COMPLEX || ck_mask(lt) != 0) && (rt == TY_COMPLEX || ck_mask(rt) != 0) {
+			return TY_COMPLEX
+		}
+		return TY_VALUE
+	}
 	if lt == TY_VALUE || rt == TY_VALUE || lk == .Instance || rk == .Instance {
 		return TY_VALUE
 	}
@@ -4087,7 +4101,7 @@ ck_binary_type :: proc(op: Op, lt, rt: Type_Id, lhs, rhs: u32, pos: u32) -> Type
 		}
 	}
 	if ck_is_dyn(lt) || ck_is_dyn(rt) {
-		if op == .Pow && (lt == TY_VALUE || rt == TY_VALUE) && !ck_dyn_pow_ok(rt, lhs, rhs) && !(source_is_combined && ld_in_lib(path_at(pos))) {
+		if op == .Pow && (lt == TY_VALUE || rt == TY_VALUE) && lt != TY_COMPLEX && rt != TY_COMPLEX && !ck_dyn_pow_ok(rt, lhs, rhs) && !(source_is_combined && ld_in_lib(path_at(pos))) {
 			return ck_unsupported(pos, "** with a Value operand needs a non-negative literal base, an int exponent or a constant whole-number exponent (a negative base with a fractional float exponent is a complex number in Python)")
 		}
 		return ck_dyn_binary(op, lt, rt, pos)
@@ -4149,7 +4163,7 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 	case .Int_Lit:
 		ty = TY_INT
 	case .Float_Lit:
-		ty = TY_FLOAT
+		ty = TY_COMPLEX if .Imag_Lit in nd.flags else TY_FLOAT
 	case .Str_Lit:
 		ty = TY_STR
 	case .Bool_Lit:
@@ -4482,7 +4496,7 @@ ck_unary :: proc(nd: Node) -> Type_Id {
 		return TY_BOOL
 	case .Neg, .Pos:
 		ot := ck_expr(nd.a, false)
-		if ot == TY_INVALID || ot == TY_VALUE {
+		if ot == TY_INVALID || ot == TY_VALUE || ot == TY_COMPLEX {
 			return ot
 		}
 		m := ck_mask(ot)
@@ -4492,7 +4506,7 @@ ck_unary :: proc(nd: Node) -> Type_Id {
 		return type_num(ck_neg_mask(m))
 	case .Invert:
 		ot := ck_expr(nd.a, false)
-		if ot == TY_INVALID || ot == TY_VALUE {
+		if ot == TY_INVALID || ot == TY_VALUE || ot == TY_COMPLEX {
 			return ot
 		}
 		if ot == TY_INT {
@@ -4559,7 +4573,7 @@ ck_identity_kinds :: proc(t: Type_Id) -> u8 {
 	case .Num:
 		return 3
 	case .Value:
-		if t == TY_VIEW || t == TY_SET {
+		if t == TY_VIEW || t == TY_SET || t == TY_COMPLEX {
 			return 0
 		}
 		return 15
@@ -4588,6 +4602,8 @@ ck_identity_basic :: proc(t: Type_Id) -> int {
 		return 8
 	case TY_SET:
 		return 9
+	case TY_COMPLEX:
+		return 10
 	}
 	return 0
 }
@@ -4953,6 +4969,21 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 		nodes[n].d = u32(Method.Value_Method)
 		return set_result
 	}
+	if rt == TY_COMPLEX {
+		if text == "conjugate" {
+			args := ck_args(nd, "conjugate", 0, 0)
+			for arg in args {
+				ck_expr(arg, false)
+			}
+			nodes[n].d = u32(Method.Value_Method)
+			return TY_COMPLEX
+		}
+		for arg in list_get(nd.b) {
+			ck_expr(arg, false)
+		}
+		nodes[n].d = u32(Method.Value_Method)
+		return TY_VALUE
+	}
 	method := Method.None
 	result := TY_INVALID
 	nargs := 0
@@ -5000,7 +5031,7 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 	typed_call := false
 	if !ok && rt != TY_INVALID {
 		#partial switch types[rt].kind {
-		case .List, .Dict, .Str, .Tuple, .Int, .Bool:
+		case .List, .Dict, .Str, .Tuple, .Int, .Bool, .Float, .Num:
 			if typed_result, found := tm_lookup(types[rt].kind, text); found {
 				ok = true
 				typed_call = true
@@ -6406,6 +6437,10 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 		}
 		return ck_instance_attr(n, int(types[ot].a), mode)
 	case .Value:
+		if ot == TY_COMPLEX && mode == .Load && (text == "real" || text == "imag") {
+			nodes[n].d = ATTR_DYNAMIC
+			return TY_FLOAT
+		}
 		if mode == .Load && (ck_py_only_name(name) || ck_unimpl_name(name)) && !(tm_bound_name(text) && !ck_unimpl_name(name)) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
 			fatal(nd.pos, "attribute '.%s' of a builtin type is not supported: a value of unknown type could hold an int, str, list or dict, whose '%s' is not implemented", text, text)
 		}
@@ -6418,6 +6453,20 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 		}
 		return TY_VALUE
 	case .None, .Bool, .Int, .Float, .Str, .List, .Dict, .Tuple, .Num:
+		if mode == .Load {
+			if (types[ot].kind == .Int || types[ot].kind == .Bool) && (text == "real" || text == "imag" || text == "numerator" || text == "denominator") {
+				nodes[n].d = ATTR_DYNAMIC
+				return TY_INT
+			}
+			if types[ot].kind == .Float && (text == "real" || text == "imag") {
+				nodes[n].d = ATTR_DYNAMIC
+				return TY_FLOAT
+			}
+			if types[ot].kind == .Num && (text == "real" || text == "imag") {
+				nodes[n].d = ATTR_DYNAMIC
+				return TY_VALUE
+			}
+		}
 		// A file of the Lib may keep a bound method in a variable (heapq.merge: `h_append = h.append`): the run time binds it (BM_NAMES)
 		if mode == .Load && (text == "__new__" || ((n == ck_method_value_node || (source_is_combined && ld_in_lib(path_at(nd.pos)))) && tm_bound_name(text))) {
 			nodes[n].d = ATTR_DYNAMIC
@@ -6553,6 +6602,10 @@ ck_attr_builtin :: proc(n: u32, b: Builtin, fname: string) -> Type_Id {
 				numeric_data = text == "real" || text == "imag" || text == "numerator" || text == "denominator"
 			case .Float, .Num:
 				numeric_data = text == "real" || text == "imag"
+			case .Value:
+				if ot == TY_COMPLEX {
+					numeric_data = text == "real" || text == "imag"
+				}
 			}
 		}
 	}
@@ -7223,6 +7276,8 @@ ck_isa_bit :: proc(t: u32) -> u32 {
 				bit = ISA_BYTEARRAY
 			case "memoryview":
 				bit = ISA_MEMVIEW
+			case "complex":
+				bit = ISA_COMPLEX
 			}
 		}
 		if bit != 0 {
@@ -7287,7 +7342,7 @@ ck_isa_static_name :: proc(m: u32) -> bool {
 		return true
 	}
 	switch intern_get(mn.a) {
-	case "bytes", "bytearray", "memoryview":
+	case "bytes", "bytearray", "memoryview", "complex":
 		return true
 	case "object":
 		return true
@@ -7452,14 +7507,14 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		return TY_VALUE
 	case .Complex_Cls:
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) {
-			args := ck_args(nd, name, 0, 2)
-			for a in args {
-				ck_expr(a, false)
-			}
-			return TY_VALUE
+		for a in list_get(nd.b) {
+			ck_expr(a, false)
 		}
-		fatal(nd.pos, "complex() is not supported: canopy has no complex values; the name is only a class value")
+		ckws := list_get(nd.c)
+		for k := 0; k + 1 < len(ckws); k += 2 {
+			ck_expr(ckws[k + 1], false)
+		}
+		return TY_COMPLEX
 	case .Super_Cls:
 		fatal(nd.pos, "super() is only supported inside a method body")
 	case .Slice_Cls:
@@ -7573,6 +7628,9 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		abs_mask := ck_mask(arg_type)
 		if abs_mask == 0 {
+			if arg_type == TY_COMPLEX {
+				return TY_FLOAT
+			}
 			if types[arg_type].kind == .Value {
 				if source_is_combined && ld_in_lib(path_at(nodes[args[0]].pos)) {
 					return TY_VALUE

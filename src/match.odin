@@ -174,7 +174,13 @@ pm_literal :: proc() -> (expr: u32, singleton: bool) {
 		}
 	}
 	if expr != 0 && !singleton && p_kind() == .Op && (p_text() == "+" || p_text() == "-") {
-		p_fail(p_pos(), "complex literal patterns are not supported")
+		op := Op.Add if p_text() == "+" else Op.Sub
+		p_advance()
+		if p_kind() != .Number || !p_is_imag_text(p_text()) {
+			p_fail(p_pos(), "expected imaginary literal after '+' or '-' in pattern")
+		}
+		imag := p_parse_number()
+		expr = node_add(Node{kind = .Binary, op = op, pos = pos, a = expr, b = imag})
 	}
 	return
 }

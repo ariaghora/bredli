@@ -2274,7 +2274,7 @@ w_expr_uncached :: proc(n: u32) -> ^WType {
 	case .Int_Lit:
 		return wn_int
 	case .Float_Lit:
-		return wn_float
+		return wn_unknown if .Imag_Lit in nd.flags else wn_float
 	case .Str_Lit:
 		return wn_str
 	case .Bool_Lit:

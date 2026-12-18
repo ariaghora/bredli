@@ -457,7 +457,7 @@ cv_qual_sep :: proc(sc: ^Cv_Scope) -> string {
 // The builtin types a class of the program cannot derive from (an instance would need the layout of the builtin value).
 rtc_builtin_type_name :: proc(text: string) -> bool {
 	switch text {
-	case "complex", "bool", "range", "memoryview", "slice", "super", "enumerate", "zip", "map", "filter", "reversed":
+	case "bool", "range", "memoryview", "slice", "super", "enumerate", "zip", "map", "filter", "reversed":
 		return true
 	}
 	return false

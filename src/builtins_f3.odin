@@ -15,6 +15,9 @@ ck_pow_builtin_complex :: proc(lt, rt: Type_Id, lhs, rhs: u32, pos: u32) {
 	if lt == TY_INVALID || rt == TY_INVALID {
 		return
 	}
+	if lt == TY_COMPLEX || rt == TY_COMPLEX {
+		return
+	}
 	if ck_is_dyn(lt) || ck_is_dyn(rt) {
 		if (lt == TY_VALUE || rt == TY_VALUE) && !ck_dyn_pow_ok(rt, lhs, rhs) && !(source_is_combined && ld_in_lib(path_at(pos))) {
 			_ = ck_unsupported(pos, "pow() with a Value operand needs a non-negative literal base, an int exponent or a constant whole-number exponent (a negative base with a fractional float exponent is a complex number in Python)")
