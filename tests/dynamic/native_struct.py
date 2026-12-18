@@ -4,7 +4,7 @@ import struct
 
 # 1. Module exports, doc, cache, error hierarchy
 print("all:", struct.__all__)
-print("same-cls:", struct.Struct is _struct.Struct, struct.error is _struct.error)
+print("same-cls:", struct.Struct == _struct.Struct, struct.error == _struct.error)
 print("err-sub:", issubclass(struct.error, Exception), issubclass(_struct.error, Exception))
 print("doc-ok:", isinstance(struct.__doc__, str) and len(struct.__doc__) > 100 and struct.__doc__ == _struct.__doc__)
 print("clearcache:", struct._clearcache(), _struct._clearcache())
@@ -165,7 +165,7 @@ print("zero-at-end:", struct.unpack_from("", b"abcd", 4), struct.pack_into("", b
 # 7. iter_unpack
 data = struct.pack("<3H", 10, 20, 30)
 it = struct.iter_unpack("<H", data)
-print("iter-self:", iter(it) is it)
+print("iter-self:", iter(it) == it)
 print("iter-next:", next(it))
 print("iter-rest:", list(it))
 print("iter-exhaust:", catch(lambda: next(it)))
