@@ -428,6 +428,7 @@ static rt_str fmt_run(rt_str fmt, rt_val args, bool bm)
     memset(&c, 0, sizeof c);
     c.s = fmt.p;
     c.n = fmt.len;
+    if (args.tag == RT_T_OBJ && rt_cls_ops) (void)rt_cls_ops->pl_unwrap_tag(&args, RT_T_TUPLE);
     c.args = args;
     c.dict = rt_val_none();
     c.bm = bm;
