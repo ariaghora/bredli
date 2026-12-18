@@ -2850,7 +2850,7 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 				nodes[h].c = list_add([]u32{node_add(Node{kind = .Raise, pos = nodes[h].pos})})
 			}
 		}
-		if ld_guarded_depth > 0 && ctx.func == 0 && body_ctx.guarded && ld_body_raises_at_import(nd.a) && ld_import_handler_reraises(nd) {
+		if ld_guarded_depth > 0 && ctx.func == 0 && !ctx.guarded && body_ctx.guarded && ld_body_raises_at_import(nd.a) && ld_import_handler_reraises(nd) {
 			ld_guarded_abort = true
 			return
 		}
