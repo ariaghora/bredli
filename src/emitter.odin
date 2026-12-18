@@ -82,6 +82,7 @@ emit_c :: proc() -> string {
 		}
 	}
 	em_ln()
+	clear(&em_dflt_links)
 	emf_decls()
 	em_ln()
 	emf_bodies(stmts)
@@ -412,6 +413,16 @@ emf_decls :: proc() {
 		defaults := emf_param_defaults(inst.node)
 		if defaults > 0 {
 			em_ln("static rt_val ", inst.cname, fmt.tprintf("__dflt[%d];", defaults))
+			npos := param_npos(params)
+			first := npos - defaults
+			for k in first ..< npos {
+				_, def := param_split(params[3 * k + 1])
+				if nodes[def].kind == .Name && nodes[def].b != 0 && symbols[nodes[def].b].kind == .Global {
+					links := em_dflt_links[nodes[def].b]
+					append(&links, Em_Dflt_Link{cname = inst.cname, slot = k - first})
+					em_dflt_links[nodes[def].b] = links
+				}
+			}
 		}
 	}
 	free_all(context.temp_allocator)
@@ -1367,6 +1378,14 @@ em_store :: proc(target: u32, v: string, vt: Type_Id) {
 	if tn.b != 0 && symbols[tn.b].needs_set_flag {
 		em_ln(em_flag_name(tn.b), " = true;")
 	}
+	if tn.b != 0 {
+		if links, ok := em_dflt_links[tn.b]; ok {
+			boxed := em_box(name, em_name_type(target))
+			for lk in links {
+				em_ln(lk.cname, fmt.tprintf("__dflt[%d] = ", lk.slot), boxed, ";")
+			}
+		}
+	}
 }
 
 em_unbound_check :: proc(n: Node) {
@@ -1524,6 +1543,12 @@ em_function :: proc(fn: u32, cname := "") {
 }
 
 em_cbody_ns_sym: u32
+
+Em_Dflt_Link :: struct {
+	cname: string,
+	slot:  int,
+}
+em_dflt_links: map[u32][dynamic]Em_Dflt_Link
 
 em_name_plain_type :: proc(n: Node) -> Type_Id {
 	if n.b == 0 {
