@@ -2700,6 +2700,25 @@ p_parse_class :: proc(out: ^[dynamic]u32, decs: []u32) {
 	flags: Node_Flags
 	for s in list_get(body) { // `x = property(getx)` in the class body: a descriptor too, whatever the way it was written
 		sn := nodes[s]
+		if sn.kind == .Func_Def {
+			mparams := list_get(sn.b)
+			if len(mparams) >= 3 && (param_flags(mparams[1]) & PF_VARARGS) != 0 {
+				orig_args := mparams[0]
+				self_nm := intern("__canopy_self")
+				rest_nm := intern("__canopy_vrest")
+				np := make([dynamic]u32, 0, len(mparams) + 3, context.temp_allocator)
+				append(&np, self_nm, 0, 0, rest_nm, mparams[1], mparams[2])
+				append(&np, ..mparams[3:])
+				nodes[s].b = list_add(np[:])
+				tup := p_mk(.Tuple_Display, sn.pos, list_add([]u32{p_mk(.Name, sn.pos, self_nm)}))
+				concat := node_add(Node{kind = .Binary, op = .Add, pos = sn.pos, a = tup, b = p_mk(.Name, sn.pos, rest_nm)})
+				bind := node_add(Node{kind = .Assign, pos = sn.pos, a = p_mk(.Name, sn.pos, orig_args), b = concat})
+				nb := make([dynamic]u32, 0, len(list_get(sn.c)) + 1, context.temp_allocator)
+				append(&nb, bind)
+				append(&nb, ..list_get(sn.c))
+				nodes[s].c = list_add(nb[:])
+			}
+		}
 		if sn.kind == .Assign && nodes[sn.b].kind == .Call {
 			callee := nodes[sn.b].a
 			if p_deco_is_name(callee, "property") || p_deco_is_name(callee, "classmethod") || p_deco_is_name(callee, "staticmethod") {
