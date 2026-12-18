@@ -341,6 +341,10 @@ NATIVE_MODULES := [?]Native_Module {
 		},
 		hidden = []string{"_is_abstract", "__doc__"},
 	},
+	{
+		name = "marshal",
+		exports = []string{"dump", "dumps", "load", "loads", "version"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.

@@ -1100,6 +1100,7 @@ void rt_reg_mod_unicodedata(void);
 void rt_reg_mod_array(void);
 void rt_reg_mod__ast(void);
 void rt_reg_mod__warnings(void);
+void rt_reg_mod_marshal(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with
