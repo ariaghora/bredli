@@ -5469,6 +5469,8 @@ ck_glob_read_names:  map[u32]bool // module-level names that a constant-key glob
 ck_glob_write_names: map[u32]bool // module-level names that a constant-key globals()[...] store addresses
 ck_glob_read_any:    bool // a computed-key read exists
 ck_glob_write_any:   bool // a computed-key store exists
+ck_glob_read_any_lib:  bool // a computed-key read exists in a Lib or third-party module (does not reach user globals)
+ck_glob_write_any_lib: bool // a computed-key store exists in a Lib or third-party module (does not reach user globals)
 ck_eval_globals:     bool // reachable eval()/exec() may read/write module globals
 ck_eval_used:        bool // program calls or references eval()/exec() (can create dynamic classes/attrs)
 ck_eval_func_indices: map[int]bool // ck_funcs indices containing default-globals eval()/exec()
@@ -5509,6 +5511,10 @@ ck_class_prepare :: proc() {
 	native_register_attr_names()
 	ck_glob_read_names = make(map[u32]bool)
 	ck_glob_write_names = make(map[u32]bool)
+	ck_glob_read_any = false
+	ck_glob_write_any = false
+	ck_glob_read_any_lib = false
+	ck_glob_write_any_lib = false
 	ck_eval_globals = false
 	ck_eval_used = false
 	ck_eval_func_indices = make(map[int]bool)
@@ -6968,7 +6974,12 @@ ck_globals_subscript :: proc(n: u32, mode: Ck_Sub_Mode) -> Type_Id {
 			ck_changed = true
 		}
 	} else if store {
-		if !ck_glob_write_any {
+		if source_is_combined && ld_pos_is_lib_or_tp(nd.pos) {
+			if !ck_glob_write_any_lib {
+				ck_glob_write_any_lib = true
+				ck_changed = true
+			}
+		} else if !ck_glob_write_any {
 			ck_glob_write_any = true
 			ck_changed = true
 		}
@@ -6977,7 +6988,12 @@ ck_globals_subscript :: proc(n: u32, mode: Ck_Sub_Mode) -> Type_Id {
 			ck_changed = true
 		}
 	} else {
-		if !ck_glob_read_any {
+		if source_is_combined && ld_pos_is_lib_or_tp(nd.pos) {
+			if !ck_glob_read_any_lib {
+				ck_glob_read_any_lib = true
+				ck_changed = true
+			}
+		} else if !ck_glob_read_any {
 			ck_glob_read_any = true
 			ck_changed = true
 		}
@@ -6993,21 +7009,24 @@ ck_globals_subscript :: proc(n: u32, mode: Ck_Sub_Mode) -> Type_Id {
 ck_class_finish :: proc() {
 	for name, sym in ck_globals {
 		s := &symbols[sym]
+		is_lib_sym := ck_has_prefix(intern_get(name), "__canopy_") || (s.node != 0 && ld_pos_is_lib_or_tp(nodes[s.node].pos))
+		read_any := ck_glob_read_any || (is_lib_sym && ck_glob_read_any_lib)
+		write_any := ck_glob_write_any || (is_lib_sym && ck_glob_write_any_lib)
 		eval_vis := ck_eval_globals && !ck_has_prefix(intern_get(name), "__canopy_") &&
 			!(source_is_combined && s.node != 0 && ld_in_lib(path_at(nodes[s.node].pos)))
 		if s.kind == .Class {
 			// registered when a read can address the class, or a computed store could (the runtime aborts a store that names it)
-			s.glob = GLOB_READ if ck_glob_read_any || ck_glob_read_names[name] || ck_glob_write_any || eval_vis else 0
+			s.glob = GLOB_READ if read_any || ck_glob_read_names[name] || write_any || eval_vis else 0
 			continue
 		}
 		if s.kind != .Global && s.kind != .Func {
 			continue
 		}
 		bits: u8
-		if ck_glob_read_any || ck_glob_read_names[name] || eval_vis {
+		if read_any || ck_glob_read_names[name] || eval_vis {
 			bits |= GLOB_READ
 		}
-		if ck_glob_write_any || ck_glob_write_names[name] || eval_vis {
+		if write_any || ck_glob_write_names[name] || eval_vis {
 			bits |= GLOB_WRITE
 		}
 		s.glob = bits
@@ -7018,19 +7037,19 @@ ck_class_finish :: proc() {
 			s.needs_set_flag = true // globals()[name] before the first assignment is a KeyError: the emitter registers the flag
 		}
 		if ck_declared[sym] {
-			if ck_has_prefix(intern_get(name), "__canopy_") || (s.node != 0 && ld_pos_is_lib_or_tp(nodes[s.node].pos)) {
+			if is_lib_sym {
 				if s.type != TY_VALUE {
 					ck_force_value_sym(sym)
 					ck_changed = true
 				}
 				continue
 			}
-			explicit_glob := ck_glob_read_any || ck_glob_write_any || ck_glob_read_names[name] || ck_glob_write_names[name]
+			explicit_glob := read_any || write_any || ck_glob_read_names[name] || ck_glob_write_names[name]
 			if explicit_glob {
 				if bits & GLOB_READ != 0 && s.type != TY_VALUE {
 					fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be read through globals(): remove its annotation", intern_get(name))
 				}
-				if ck_glob_write_any {
+				if write_any {
 					fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be replaced through globals() with a computed key: remove its annotation", intern_get(name))
 				}
 			} else if eval_vis && s.type != TY_VALUE {
