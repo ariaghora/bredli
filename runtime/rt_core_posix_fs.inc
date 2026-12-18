@@ -702,6 +702,21 @@ static void posix_fs_build(rt_obj *m)
     nm_set(m, "O_EXCL", rt_val_int(O_EXCL));
     nm_set(m, "O_TRUNC", rt_val_int(O_TRUNC));
     nm_set(m, "O_CLOEXEC", rt_val_int(O_CLOEXEC));
+#ifdef O_NOFOLLOW
+    nm_set(m, "O_NOFOLLOW", rt_val_int(O_NOFOLLOW));
+#endif
+#ifdef O_DIRECTORY
+    nm_set(m, "O_DIRECTORY", rt_val_int(O_DIRECTORY));
+#endif
+#ifdef O_NOCTTY
+    nm_set(m, "O_NOCTTY", rt_val_int(O_NOCTTY));
+#endif
+#ifdef O_SYNC
+    nm_set(m, "O_SYNC", rt_val_int(O_SYNC));
+#endif
+#ifdef O_DSYNC
+    nm_set(m, "O_DSYNC", rt_val_int(O_DSYNC));
+#endif
     nm_set(m, "F_OK", rt_val_int(F_OK));
     nm_set(m, "R_OK", rt_val_int(R_OK));
     nm_set(m, "W_OK", rt_val_int(W_OK));
