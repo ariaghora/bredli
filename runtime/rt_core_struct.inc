@@ -467,6 +467,9 @@ static void st_compile_str(rt_struct_obj *s, rt_str fmt)
         }
 
         char c = p[pos++];
+        if (c == 'Z' && pos < n && (p[pos] == 'f' || p[pos] == 'd')) {
+            c = (p[pos++] == 'f') ? 'F' : 'D';
+        }
         int64_t item_sz = 0, align = 1;
         if (!st_lookup_code(c, native, &item_sz, &align)) {
             st_error("bad char in struct format");

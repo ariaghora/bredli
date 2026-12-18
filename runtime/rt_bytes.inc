@@ -12,7 +12,19 @@ _Noreturn void by_not_contiguous(void) { rt_fail("BufferError", "memoryview: und
 
 bool by_flat(rt_val v, const unsigned char **p, int64_t *n)
 {
-    if (!RT_BYTESLIKE_P(v)) return false;
+    if (!RT_BYTESLIKE_P(v)) {
+        if (rt_ctypes_get_buf) {
+            unsigned char *cp = NULL;
+            int64_t clen = 0;
+            int cro = 0;
+            if (rt_ctypes_get_buf(v, &cp, &clen, &cro)) {
+                *p = cp;
+                *n = clen;
+                return true;
+            }
+        }
+        return false;
+    }
     const rt_bytes *b = v.v.by;
     if (!by_strided(v)) { *p = b->p; *n = b->len; return true; }
     unsigned char *c = rt_alloc_atomic((size_t)b->len + 1);
@@ -95,7 +107,20 @@ rt_val rt_bytes_lit(const char *p, int64_t n)
 
 bool by_buf(rt_val v, const unsigned char **p, int64_t *n)
 {
-    if (!RT_BYTESLIKE_P(v) || by_strided(v)) return false;
+    if (!RT_BYTESLIKE_P(v)) {
+        if (rt_ctypes_get_buf) {
+            unsigned char *cp = NULL;
+            int64_t clen = 0;
+            int cro = 0;
+            if (rt_ctypes_get_buf(v, &cp, &clen, &cro)) {
+                *p = cp;
+                *n = clen;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (by_strided(v)) return false;
     *p = v.v.by->p;
     *n = v.v.by->len;
     return true;
@@ -1566,6 +1591,12 @@ rt_val rt_bytes_new_call(int tag, rt_val *a, int64_t n)
         rt_val dv;
         if (by_dunder_bytes(x, &dv)) return dv;
     }
+    if (rt_ctypes_get_buf) {
+        unsigned char *cp = NULL;
+        int64_t clen = 0;
+        int cro = 0;
+        if (rt_ctypes_get_buf(x, &cp, &clen, &cro)) return by_new(tag, cp, clen);
+    }
     if (x.tag == RT_T_OBJ) {                                   /* __index__ gives a count like an int; an object that cannot be iterated cannot be converted */
         rt_val xi;
         rt_val itfn;
@@ -1617,7 +1648,23 @@ rt_val rt_memoryview_new(rt_val *a, int64_t n)
 {
     if (!rt_bytes_ops) rt_bytes_ops = &by_ops_table;
     if (n != 1) rt_fail_fmt("TypeError", "memoryview() takes exactly 1 argument (%lld given)", (long long)n);
-    if (!RT_BYTESLIKE_P(a[0])) rt_fail_fmt("TypeError", "memoryview: a bytes-like object is required, not '%s'", tag_name(a[0]));
+    if (!RT_BYTESLIKE_P(a[0])) {
+        if (rt_ctypes_get_buf) {
+            unsigned char *cp = NULL;
+            int64_t clen = 0;
+            int cro = 0;
+            if (rt_ctypes_get_buf(a[0], &cp, &clen, &cro)) {
+                rt_bytes *v = rt_alloc(sizeof *v);
+                v->len = clen;
+                v->cap = clen;
+                v->p = cp;
+                v->ro = cro;
+                v->stride = 1;
+                return by_val(RT_T_MEMVIEW, v);
+            }
+        }
+        rt_fail_fmt("TypeError", "memoryview: a bytes-like object is required, not '%s'", tag_name(a[0]));
+    }
     rt_bytes *v = rt_alloc(sizeof *v);
     *v = *a[0].v.by;
     v->ro = a[0].tag == RT_T_BYTES || a[0].v.by->ro;

@@ -1731,7 +1731,8 @@ rt_bool rt_obj_special(rt_val o, const char *name, rt_val *args, int64_t nargs, 
 static bool binop_try(rt_val self, const char *m, rt_val other, rt_val *out)
 {
     rt_val fn;
-    if (self.tag != RT_T_OBJ || !mro_method(self.v.o->cls, rt_name_c(m), &fn)) return false;
+    rt_class *c = self.tag == RT_T_OBJ ? self.v.o->cls : (self.tag == RT_T_CLASS && cls_live ? cls_meta(self.v.c) : NULL);
+    if (!c || (self.tag == RT_T_CLASS && c == &rt_type_type) || !mro_method(c, rt_name_c(m), &fn)) return false;
     rt_val r = call_self(fn, self, &other, 1);
     if (is_not_impl(r)) return false;
     *out = r;
@@ -1740,8 +1741,10 @@ static bool binop_try(rt_val self, const char *m, rt_val other, rt_val *out)
 
 rt_bool rt_obj_binop(const char *m, const char *rm, rt_val a, rt_val b, rt_val *out)
 {
-    bool same = a.tag == RT_T_OBJ && b.tag == RT_T_OBJ && a.v.o->cls == b.v.o->cls;
-    bool b_first = a.tag == RT_T_OBJ && b.tag == RT_T_OBJ && !same && rt_class_is_subclass(b.v.o->cls, a.v.o->cls);
+    rt_class *ca = a.tag == RT_T_OBJ ? a.v.o->cls : (a.tag == RT_T_CLASS && cls_live ? cls_meta(a.v.c) : NULL);
+    rt_class *cb = b.tag == RT_T_OBJ ? b.v.o->cls : (b.tag == RT_T_CLASS && cls_live ? cls_meta(b.v.c) : NULL);
+    bool same = ca && cb && ca == cb;
+    bool b_first = ca && cb && !same && rt_class_is_subclass(cb, ca);
     if (b_first && binop_try(b, rm, a, out)) return true;
     if (binop_try(a, m, b, out)) return true;
     if (!b_first && !same && binop_try(b, rm, a, out)) return true;

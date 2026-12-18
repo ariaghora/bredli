@@ -196,6 +196,7 @@ typedef struct {
     rt_val (*ga_getitem)(rt_val self, rt_val key);
 } rt_typing_ops_t;
 extern const rt_typing_ops_t *rt_typing_ops;
+extern bool (*rt_ctypes_get_buf)(rt_val v, unsigned char **p, int64_t *len, int *ro);
 void rt_cls_enable(void);
 
 int rt_class_is_builtin(rt_class *c);

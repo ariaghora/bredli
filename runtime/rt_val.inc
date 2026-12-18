@@ -507,7 +507,7 @@ static _Noreturn void unsupported_op(const char *op, rt_val a, rt_val b)
     rt_fail_fmt("TypeError", "unsupported operand type(s) for %s: '%s' and '%s'", op, tag_name(a), tag_name(b));
 }
 
-#define OBJ_BINOP(m, rm) do { if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ) { rt_val r_ = obj_binop_val(m, rm, a, b); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
+#define OBJ_BINOP(m, rm) do { if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ || (cls_live && (a.tag == RT_T_CLASS || b.tag == RT_T_CLASS))) { rt_val r_ = obj_binop_val(m, rm, a, b); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
 #define OBJ_UNARY(m) do { if (a.tag == RT_T_OBJ) { rt_val r_ = obj_unary_val(a, m); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
 
 /* | & - ^ with a keys() / items() view on either side (dictviews_or, _PyDictView_Intersect, dictviews_sub, dictviews_xor): the result is a set and

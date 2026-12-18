@@ -10,6 +10,9 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/utsname.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -722,6 +725,94 @@ static rt_class pfs_terminal_size_class = {
     .nbases = 1,
 };
 
+static rt_class pfs_uname_result_class;
+
+static rt_val pfs_uname_init(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "posix.uname_result() takes 1 argument (%lld given)", (long long)(n - 1));
+    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_uname_result_class))
+        rt_fail("TypeError", "descriptor '__init__' requires a 'posix.uname_result' object");
+    rt_iter it = rt_val_iter(a[1]);
+    rt_val item, vals[5];
+    int64_t cnt = 0;
+    while (rt_iter_next(&it, &item)) {
+        if (cnt < 5) vals[cnt] = item;
+        cnt++;
+    }
+    if (cnt != 5) rt_fail_fmt("TypeError", "posix.uname_result() takes a 5-sequence (%lld-sequence given)", (long long)cnt);
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    po->payload = rt_val_tuple(rt_tuple_from(5, vals));
+    pfs_put(a[0].v.o, "sysname", vals[0]);
+    pfs_put(a[0].v.o, "nodename", vals[1]);
+    pfs_put(a[0].v.o, "release", vals[2]);
+    pfs_put(a[0].v.o, "version", vals[3]);
+    pfs_put(a[0].v.o, "machine", vals[4]);
+    return rt_val_none();
+}
+
+static rt_val pfs_uname_repr(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_uname_result_class))
+        rt_fail("TypeError", "descriptor '__repr__' requires a 'posix.uname_result' object");
+    static const char *const fnames[5] = { "sysname", "nodename", "release", "version", "machine" };
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    size_t mark = g_sb.len;
+    sb_puts("posix.uname_result(");
+    for (int i = 0; i < 5; i++) {
+        if (i > 0) sb_puts(", ");
+        sb_puts(fnames[i]);
+        sb_putc('=');
+        rt_val fv = (po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 5) ? po->payload.v.t->items[i] : sys_cstr("");
+        rt_str fr = rt_val_repr(fv);
+        sb_put(fr.p, (size_t)fr.len);
+    }
+    sb_putc(')');
+    return rt_val_str(sb_take(mark));
+}
+
+PFS_FUNC(pfsf_uname_init, pfs_uname_init, "uname_result.__init__");
+PFS_FUNC(pfsf_uname_repr, pfs_uname_repr, "uname_result.__repr__");
+static rt_slot pfs_uname_slots[] = {
+    PFS_SLOT("__init__", pfsf_uname_init),
+    PFS_SLOT("__repr__", pfsf_uname_repr),
+};
+static rt_class pfs_uname_result_class = {
+    .name = "uname_result",
+    .slots = pfs_uname_slots,
+    .nslots = 2,
+    .size = sizeof(rt_pobj),
+    .bases = pfs_ts_bases,
+    .nbases = 1,
+};
+
+static rt_val posix_uname(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "uname() takes no arguments (%lld given)", (long long)n);
+#if defined(__unix__) || defined(__APPLE__)
+    struct utsname u;
+    if (uname(&u) != 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    rt_val vals[5] = {
+        sys_cstr(u.sysname),
+        sys_cstr(u.nodename),
+        sys_cstr(u.release),
+        sys_cstr(u.version),
+        sys_cstr(u.machine),
+    };
+#else
+    rt_val vals[5] = { sys_cstr(""), sys_cstr(""), sys_cstr(""), sys_cstr(""), sys_cstr("") };
+#endif
+    rt_pobj *po = (rt_pobj *)rt_obj_new(&pfs_uname_result_class, sizeof(rt_pobj));
+    po->payload = rt_val_tuple(rt_tuple_from(5, vals));
+    pfs_put(&po->hdr, "sysname", vals[0]);
+    pfs_put(&po->hdr, "nodename", vals[1]);
+    pfs_put(&po->hdr, "release", vals[2]);
+    pfs_put(&po->hdr, "version", vals[3]);
+    pfs_put(&po->hdr, "machine", vals[4]);
+    return rt_val_obj(&po->hdr);
+}
+SYS_FUNC(posixf_uname, posix_uname, "uname");
+
 static void posix_fs_build(rt_obj *m)
 {
     nm_set(m, "stat", sys_func_val(&posixf_stat));
@@ -763,6 +854,12 @@ static void posix_fs_build(rt_obj *m)
     ntab_put((ntab **)&pfs_terminal_size_class.extra, rt_name_c("n_sequence_fields"), rt_val_int(2));
     ntab_put((ntab **)&pfs_terminal_size_class.extra, rt_name_c("n_unnamed_fields"), rt_val_int(0));
     nm_set(m, "terminal_size", rt_val_class(&pfs_terminal_size_class));
+    rt_class_init(&pfs_uname_result_class);
+    ntab_put((ntab **)&pfs_uname_result_class.extra, rt_name_c("n_fields"), rt_val_int(5));
+    ntab_put((ntab **)&pfs_uname_result_class.extra, rt_name_c("n_sequence_fields"), rt_val_int(5));
+    ntab_put((ntab **)&pfs_uname_result_class.extra, rt_name_c("n_unnamed_fields"), rt_val_int(0));
+    nm_set(m, "uname_result", rt_val_class(&pfs_uname_result_class));
+    nm_set(m, "uname", sys_func_val(&posixf_uname));
     nm_set(m, "DirEntry", rt_val_class(&pfs_entry_class));
     nm_set(m, "O_RDONLY", rt_val_int(O_RDONLY));
     nm_set(m, "O_WRONLY", rt_val_int(O_WRONLY));
