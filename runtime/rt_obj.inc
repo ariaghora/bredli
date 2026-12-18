@@ -1715,15 +1715,83 @@ static rt_val slice_hash_fn(rt_val *a, int64_t n) {
     if (!rt_slice_unpack(a[0], &s[0], &s[1], &s[2])) return rt_val_int(0);
     return rt_val_int(rt_val_hash(rt_val_tuple(rt_tuple_from(3, s))));
 }
+static int64_t slice_idx_int(rt_val v, const char *err_msg, int *clamped) {
+    if (clamped) *clamped = 0;
+    if (v.tag == RT_T_INT) return v.v.i;
+    if (v.tag == RT_T_BOOL) return v.v.b ? 1 : 0;
+    if (v.tag == RT_T_BIG) {
+        if (clamped) *clamped = v.v.bg->neg ? -1 : 1;
+        return v.v.bg->neg ? INT64_MIN : INT64_MAX;
+    }
+    if (v.tag == RT_T_OBJ) {
+        rt_val idx;
+        if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
+            if (idx.tag == RT_T_INT) return idx.v.i;
+            if (idx.tag == RT_T_BOOL) return idx.v.b ? 1 : 0;
+            if (idx.tag == RT_T_BIG) {
+                if (clamped) *clamped = idx.v.bg->neg ? -1 : 1;
+                return idx.v.bg->neg ? INT64_MIN : INT64_MAX;
+            }
+            rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));
+        }
+    }
+    rt_fail("TypeError", err_msg);
+}
+static rt_val slice_indices_fn(rt_val *a, int64_t n) {
+    if (n != 2) rt_fail_fmt("TypeError", "slice.indices() takes exactly one argument (%lld given)", (long long)(n - 1));
+    int lclamp = 0;
+    int64_t length = slice_idx_int(a[1], "'slice.indices' argument cannot be interpreted as an integer", &lclamp);
+    if (lclamp < 0 || length < 0) rt_fail("ValueError", "length should not be negative");
+    rt_val vs0, vs1, vs2;
+    if (!rt_slice_unpack(a[0], &vs0, &vs1, &vs2)) rt_fail("TypeError", "descriptor 'indices' requires a 'slice' object");
+    int step_clamp = 0;
+    int64_t step = 1;
+    if (vs2.tag != RT_T_NONE) {
+        step = slice_idx_int(vs2, "slice indices must be integers or None or have an __index__ method", &step_clamp);
+        if (step_clamp == 0 && step == 0) rt_fail("ValueError", "slice step cannot be zero");
+    }
+    bool neg = step_clamp < 0 || (step_clamp == 0 && step < 0);
+    int64_t defstart = neg ? length - 1 : 0;
+    int64_t defstop = neg ? -1 : length;
+    int64_t start, stop;
+    if (vs0.tag == RT_T_NONE) {
+        start = defstart;
+    } else {
+        int sc = 0;
+        start = slice_idx_int(vs0, "slice indices must be integers or None or have an __index__ method", &sc);
+        if (sc < 0) start = neg ? -1 : 0;
+        else if (sc > 0) start = neg ? length - 1 : length;
+        else {
+            if (start < 0) { start += length; if (start < 0) start = neg ? -1 : 0; }
+            else if (start >= length) start = neg ? length - 1 : length;
+        }
+    }
+    if (vs1.tag == RT_T_NONE) {
+        stop = defstop;
+    } else {
+        int ec = 0;
+        stop = slice_idx_int(vs1, "slice indices must be integers or None or have an __index__ method", &ec);
+        if (ec < 0) stop = neg ? -1 : 0;
+        else if (ec > 0) stop = neg ? length - 1 : length;
+        else {
+            if (stop < 0) { stop += length; if (stop < 0) stop = neg ? -1 : 0; }
+            else if (stop >= length) stop = neg ? length - 1 : length;
+        }
+    }
+    rt_val res[3] = { rt_val_int(start), rt_val_int(stop), step_clamp != 0 ? vs2 : rt_val_int(step) };
+    return rt_val_tuple(rt_tuple_from(3, res));
+}
 static rt_func slice_f_repr = { .fn = slice_repr_fn, .name = "slice.__repr__", .nparams = -1 };
 static rt_func slice_f_eq = { .fn = slice_eq_fn, .name = "slice.__eq__", .nparams = -1 };
 static rt_func slice_f_hash = { .fn = slice_hash_fn, .name = "slice.__hash__", .nparams = -1 };
+static rt_func slice_f_indices = { .fn = slice_indices_fn, .name = "slice.indices", .nparams = -1 };
 static rt_slot slice_slots[] = {
     { "__repr__", { RT_T_FUNC, { .fn = &slice_f_repr } }, 1, 0, NULL },
     { "__eq__",   { RT_T_FUNC, { .fn = &slice_f_eq } },   1, 0, NULL },
     { "__hash__", { RT_T_FUNC, { .fn = &slice_f_hash } }, 1, 0, NULL },
+    { "indices",  { RT_T_FUNC, { .fn = &slice_f_indices } }, 1, 0, NULL },
 };
-rt_class rt_type_slice = { .name = "slice", .slots = slice_slots, .nslots = 3, .construct = type_construct_slice, .ready = RT_CLS_BUILTIN };
+rt_class rt_type_slice = { .name = "slice", .slots = slice_slots, .nslots = 4, .construct = type_construct_slice, .ready = RT_CLS_BUILTIN };
 rt_val rt_slice_new(rt_val start, rt_val stop, rt_val step) {
     rt_val a[3] = { start, stop, step };
     return type_construct_slice(a, 3);
