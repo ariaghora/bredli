@@ -56,6 +56,7 @@ except RuntimeError:
     print("reenter: RuntimeError")
 
 with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    warnings.warn_explicit("hello warning", UserWarning, "test.py", 1, line="")
-print("warn-count:", len(caught))
+    warnings.simplefilter("ignore")
+    warnings.warn_explicit("ignored warning", UserWarning, "test.py", 1)
+    n_inner = len(warnings.filters)
+print("warn-count:", len(caught), "filtered:", n_inner > 0)
