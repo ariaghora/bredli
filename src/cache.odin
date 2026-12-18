@@ -99,6 +99,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_contextvars", "rt_core_contextvars.c", {"rt_core_contextvars.c", "rt_core_contextvars.inc"}},
 	{"rt_core_string", "rt_core_string.c", {"rt_core_string.c", "rt_core_string.inc"}},
 	{"rt_core_imp", "rt_core_imp.c", {"rt_core_imp.c", "rt_core_imp.inc"}},
+	{"rt_core_signal", "rt_core_signal.c", {"rt_core_signal.c", "rt_core_signal.inc"}},
 	{"rt_core_struct", "rt_core_struct.c", {"rt_core_struct.c", "rt_core_struct.inc"}},
 	{"rt_core__typing", "rt_core__typing.c", {"rt_core__typing.c", "rt_core__typing.inc"}},
 	{"rt_core_tokenize", "rt_core_tokenize.c", {"rt_core_tokenize.c", "rt_core_tokenize.inc"}},

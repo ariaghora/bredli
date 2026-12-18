@@ -217,6 +217,21 @@ NATIVE_MODULES := [?]Native_Module {
 		exports = []string{"formatter_parser", "formatter_field_name_split"},
 	},
 	{
+		name = "_signal",
+		exports = []string{
+			"SIG_DFL", "SIG_IGN", "NSIG",
+			"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGIOT", "SIGEMT",
+			"SIGFPE", "SIGKILL", "SIGBUS", "SIGSEGV", "SIGSYS", "SIGPIPE", "SIGALRM", "SIGTERM",
+			"SIGURG", "SIGSTOP", "SIGTSTP", "SIGCONT", "SIGCHLD", "SIGTTIN", "SIGTTOU", "SIGIO",
+			"SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGINFO", "SIGUSR1", "SIGUSR2",
+			"SIG_BLOCK", "SIG_UNBLOCK", "SIG_SETMASK",
+			"ITIMER_REAL", "ITIMER_VIRTUAL", "ITIMER_PROF", "ItimerError",
+			"default_int_handler", "signal", "getsignal", "raise_signal", "strsignal", "valid_signals",
+			"alarm", "pause", "set_wakeup_fd", "pthread_kill", "pthread_sigmask",
+			"sigpending", "sigwait", "siginterrupt", "getitimer", "setitimer",
+		},
+	},
+	{
 		name = "_imp",
 		exports = []string{
 			"acquire_lock", "release_lock", "lock_held", "is_builtin", "is_frozen", "is_frozen_package",

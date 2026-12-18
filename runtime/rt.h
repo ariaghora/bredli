@@ -1088,6 +1088,7 @@ void rt_reg_mod_cmath(void);
 void rt_reg_mod__contextvars(void);
 void rt_reg_mod__string(void);
 void rt_reg_mod__imp(void);
+void rt_reg_mod__signal(void);
 void rt_reg_mod__typing(void);
 void rt_reg_mod__struct(void);
 void rt_reg_mod__tokenize(void);
