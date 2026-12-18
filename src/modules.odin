@@ -292,7 +292,7 @@ ck_module_alias_of :: proc(n: u32) -> (Ck_Mod_Alias, bool) {
 
 ck_check_alias_use :: proc(n: u32) {
 	if alias, found := ck_module_alias_of(n); found {
-		if nodes[n].pos < alias.pos {
+		if nodes[n].pos < alias.pos && !(ck_cur_func != 0 && ld_pos_is_lib_or_tp(nodes[n].pos)) {
 			fatal(nodes[n].pos, "'%s' is used before its import", intern_get(nodes[n].a))
 		}
 	}
