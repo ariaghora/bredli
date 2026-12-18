@@ -185,6 +185,7 @@ typedef struct {
     int col;
     const char *text;   /* NUL-terminated identifier or raw token text */
     size_t len;
+    int str_flags;      /* bit 0: raw, bit 1: triple */
     rt_val lit;         /* pre-parsed literal for INT, FLOAT, STR, BYTES */
 } EvTok;
 
@@ -525,6 +526,279 @@ static EvTok ev_lex_number(EvLexer *L, int line, int col)
     return tok;
 }
 
+static void ev_lex_skip_fstr_body(EvLexer *L, int start_line, char q, int triple, int in_spec);
+
+static void ev_lex_skip_plain_str(EvLexer *L, int start_line)
+{
+    char q = ev_lex_adv(L);
+    int triple = 0;
+    if (ev_lex_ch(L) == q && ev_lex_ch_at(L, 1) == q) {
+        ev_lex_adv(L);
+        ev_lex_adv(L);
+        triple = 1;
+    }
+    while (L->pos < L->len) {
+        char c = ev_lex_ch(L);
+        if (c == q) {
+            if (!triple) { ev_lex_adv(L); return; }
+            if (ev_lex_ch_at(L, 1) == q && ev_lex_ch_at(L, 2) == q) {
+                ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+                return;
+            }
+        }
+        if (c == '\n' && !triple) ev_syntax_err(L->filename, start_line, "unterminated string literal");
+        if (c == '\\') {
+            ev_lex_adv(L);
+            if (L->pos >= L->len) ev_syntax_err(L->filename, start_line, "unterminated string literal");
+            ev_lex_adv(L);
+            continue;
+        }
+        ev_lex_adv(L);
+    }
+    ev_syntax_err(L->filename, start_line, triple ? "unterminated triple-quoted string literal" : "unterminated string literal");
+}
+
+static void ev_lex_skip_fstr_expr(EvLexer *L, int start_line, char outer_q, int outer_triple)
+{
+    rt_nest_enter();
+    int depth = 0;
+    while (L->pos < L->len) {
+        char c = ev_lex_ch(L);
+        if (c == '#') {
+            while (L->pos < L->len && ev_lex_ch(L) != '\n') ev_lex_adv(L);
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            ev_lex_skip_plain_str(L, L->line);
+            continue;
+        }
+        if (ev_is_ident_start((unsigned char)c)) {
+            char c1 = ev_lex_ch_at(L, 1);
+            char c2 = ev_lex_ch_at(L, 2);
+            if ((c == 'f' || c == 'F') && (c1 == '\'' || c1 == '"')) {
+                ev_lex_adv(L);
+                char nq = ev_lex_adv(L);
+                int nt = 0;
+                if (ev_lex_ch(L) == nq && ev_lex_ch_at(L, 1) == nq) {
+                    ev_lex_adv(L); ev_lex_adv(L); nt = 1;
+                }
+                ev_lex_skip_fstr_body(L, L->line, nq, nt, 0);
+                continue;
+            }
+            if ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U') &&
+                (c1 == '\'' || c1 == '"')) {
+                ev_lex_adv(L);
+                ev_lex_skip_plain_str(L, L->line);
+                continue;
+            }
+            if (c2 == '\'' || c2 == '"') {
+                char lc0 = (char)tolower((unsigned char)c);
+                char lc1 = (char)tolower((unsigned char)c1);
+                if ((lc0 == 'r' && lc1 == 'f') || (lc0 == 'f' && lc1 == 'r')) {
+                    ev_lex_adv(L); ev_lex_adv(L);
+                    char nq = ev_lex_adv(L);
+                    int nt = 0;
+                    if (ev_lex_ch(L) == nq && ev_lex_ch_at(L, 1) == nq) {
+                        ev_lex_adv(L); ev_lex_adv(L); nt = 1;
+                    }
+                    ev_lex_skip_fstr_body(L, L->line, nq, nt, 0);
+                    continue;
+                }
+                if ((lc0 == 'r' && lc1 == 'b') || (lc0 == 'b' && lc1 == 'r')) {
+                    ev_lex_adv(L); ev_lex_adv(L);
+                    ev_lex_skip_plain_str(L, L->line);
+                    continue;
+                }
+            }
+            while (L->pos < L->len && ev_is_ident_cont((unsigned char)ev_lex_ch(L))) ev_lex_adv(L);
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+            depth++;
+            ev_lex_adv(L);
+            continue;
+        }
+        if (c == ')' || c == ']') {
+            if (depth > 0) depth--;
+            ev_lex_adv(L);
+            continue;
+        }
+        if (c == '}') {
+            if (depth == 0) {
+                rt_nest_leave();
+                return;
+            }
+            depth--;
+            ev_lex_adv(L);
+            continue;
+        }
+        if (c == ':' && depth == 0) {
+            ev_lex_adv(L);
+            ev_lex_skip_fstr_body(L, start_line, outer_q, outer_triple, 1);
+            rt_nest_leave();
+            return;
+        }
+        ev_lex_adv(L);
+    }
+    rt_nest_leave();
+    ev_syntax_err(L->filename, start_line, "f-string: expecting '}'");
+}
+
+static void ev_lex_skip_fstr_body(EvLexer *L, int start_line, char q, int triple, int in_spec)
+{
+    rt_nest_enter();
+    while (L->pos < L->len) {
+        char c = ev_lex_ch(L);
+        if (in_spec && c == '}') {
+            rt_nest_leave();
+            return;
+        }
+        if (c == q) {
+            if (!triple) {
+                if (in_spec) {
+                    rt_nest_leave();
+                    ev_syntax_err(L->filename, start_line, "unterminated string literal");
+                }
+                ev_lex_adv(L);
+                rt_nest_leave();
+                return;
+            }
+            if (ev_lex_ch_at(L, 1) == q && ev_lex_ch_at(L, 2) == q) {
+                if (in_spec) {
+                    rt_nest_leave();
+                    ev_syntax_err(L->filename, start_line, "unterminated triple-quoted string literal");
+                }
+                ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+                rt_nest_leave();
+                return;
+            }
+        }
+        if (c == '\n' && !triple) {
+            rt_nest_leave();
+            ev_syntax_err(L->filename, start_line, "unterminated string literal");
+        }
+        if (c == '\\') {
+            ev_lex_adv(L);
+            if (L->pos >= L->len) {
+                rt_nest_leave();
+                ev_syntax_err(L->filename, start_line, "unterminated string literal");
+            }
+            ev_lex_adv(L);
+            continue;
+        }
+        if (c == '{') {
+            if (!in_spec && ev_lex_ch_at(L, 1) == '{') {
+                ev_lex_adv(L); ev_lex_adv(L);
+                continue;
+            }
+            ev_lex_adv(L);
+            ev_lex_skip_fstr_expr(L, start_line, q, triple);
+            if (ev_lex_ch(L) != '}') {
+                rt_nest_leave();
+                ev_syntax_err(L->filename, start_line, "f-string: expecting '}'");
+            }
+            ev_lex_adv(L);
+            continue;
+        }
+        if (c == '}' && !in_spec) {
+            if (ev_lex_ch_at(L, 1) == '}') {
+                ev_lex_adv(L); ev_lex_adv(L);
+                continue;
+            }
+            ev_lex_adv(L);
+            continue;
+        }
+        ev_lex_adv(L);
+    }
+    rt_nest_leave();
+    ev_syntax_err(L->filename, start_line, triple ? "unterminated triple-quoted string literal" : "unterminated string literal");
+}
+
+static void ev_decode_str_escapes(const char *src, size_t len, int is_raw, int is_bytes, const char *filename, int line, EvBuf *buf)
+{
+    size_t i = 0;
+    while (i < len) {
+        char c = src[i];
+        if (c == '\\') {
+            i++;
+            if (i >= len) {
+                ev_buf_putc(buf, '\\');
+                break;
+            }
+            char nc = src[i++];
+            if (is_raw) {
+                ev_buf_putc(buf, '\\');
+                ev_buf_putc(buf, nc);
+                continue;
+            }
+            switch (nc) {
+            case '\n': break;
+            case '\\': ev_buf_putc(buf, '\\'); break;
+            case '\'': ev_buf_putc(buf, '\''); break;
+            case '"':  ev_buf_putc(buf, '"'); break;
+            case 'a':  ev_buf_putc(buf, '\a'); break;
+            case 'b':  ev_buf_putc(buf, '\b'); break;
+            case 'f':  ev_buf_putc(buf, '\f'); break;
+            case 'n':  ev_buf_putc(buf, '\n'); break;
+            case 'r':  ev_buf_putc(buf, '\r'); break;
+            case 't':  ev_buf_putc(buf, '\t'); break;
+            case 'v':  ev_buf_putc(buf, '\v'); break;
+            case '0': case '1': case '2': case '3':
+            case '4': case '5': case '6': case '7': {
+                int val = nc - '0';
+                for (int k = 0; k < 2 && i < len; k++) {
+                    char oc = src[i];
+                    if (oc >= '0' && oc <= '7') {
+                        val = val * 8 + (oc - '0');
+                        i++;
+                    } else {
+                        break;
+                    }
+                }
+                if (is_bytes) ev_buf_putc(buf, (char)(val & 0xFF));
+                else ev_buf_put_utf8(buf, (uint32_t)(val & 0xFF));
+                break;
+            }
+            case 'x': {
+                int h1 = (i < len) ? ev_hex_val((unsigned char)src[i]) : -1;
+                int h2 = (h1 >= 0 && i + 1 < len) ? ev_hex_val((unsigned char)src[i + 1]) : -1;
+                if (h1 < 0 || h2 < 0) ev_syntax_err(filename, line, "(unicode error) truncated \\xXX escape");
+                i += 2;
+                uint32_t val = (uint32_t)((h1 << 4) | h2);
+                if (is_bytes) ev_buf_putc(buf, (char)val);
+                else ev_buf_put_utf8(buf, val);
+                break;
+            }
+            case 'u':
+            case 'U': {
+                if (is_bytes) {
+                    ev_buf_putc(buf, '\\');
+                    ev_buf_putc(buf, nc);
+                    break;
+                }
+                int nd = (nc == 'u') ? 4 : 8;
+                uint32_t cp = 0;
+                for (int k = 0; k < nd; k++) {
+                    int hv = (i < len) ? ev_hex_val((unsigned char)src[i]) : -1;
+                    if (hv < 0) ev_syntax_err(filename, line, "(unicode error) truncated \\uXXXX escape");
+                    cp = (cp << 4) | (uint32_t)hv;
+                    i++;
+                }
+                if (cp > 0x10FFFFu) ev_syntax_err(filename, line, "(unicode error) illegal Unicode character");
+                ev_buf_put_utf8(buf, cp);
+                break;
+            }
+            default:
+                ev_buf_putc(buf, '\\');
+                ev_buf_putc(buf, nc);
+                break;
+            }
+            continue;
+        }
+        ev_buf_putc(buf, src[i++]);
+    }
+}
+
 static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_bytes, int is_fstr)
 {
     EvTok tok;
@@ -540,21 +814,47 @@ static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_byt
         triple = 1;
     }
 
-    EvBuf buf;
-    ev_buf_init(&buf);
+    if (is_fstr) {
+        size_t body_start = L->pos;
+        ev_lex_skip_fstr_body(L, line, q, triple, 0);
+        size_t qlen = triple ? 3 : 1;
+        size_t body_len = (L->pos >= body_start + qlen) ? (L->pos - qlen - body_start) : 0;
+        tok.kind = EV_TOK_FSTRING;
+        tok.text = body_len > 0 ? ev_strndup(L->src + body_start, body_len) : "";
+        tok.len = body_len;
+        tok.str_flags = (is_raw ? 1 : 0) | (triple ? 2 : 0);
+        return tok;
+    }
 
+    size_t body_start = L->pos;
     while (L->pos < L->len) {
         char c = ev_lex_ch(L);
         if (c == q) {
             if (!triple) {
+                size_t raw_len = L->pos - body_start;
                 ev_lex_adv(L);
-                goto done_str;
+                EvBuf buf;
+                ev_buf_init(&buf);
+                ev_decode_str_escapes(L->src + body_start, raw_len, is_raw, is_bytes, L->filename, line, &buf);
+                const char *cp = buf.len > 0 ? ev_strndup(buf.data, buf.len) : "";
+                tok.kind = is_bytes ? EV_TOK_BYTES : EV_TOK_STR;
+                tok.lit = is_bytes ? rt_bytes_lit(cp, (int64_t)buf.len) : rt_val_str((rt_str){ cp, (int64_t)buf.len });
+                tok.text = cp;
+                tok.len = buf.len;
+                return tok;
             }
             if (ev_lex_ch_at(L, 1) == q && ev_lex_ch_at(L, 2) == q) {
-                ev_lex_adv(L);
-                ev_lex_adv(L);
-                ev_lex_adv(L);
-                goto done_str;
+                size_t raw_len = L->pos - body_start;
+                ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+                EvBuf buf;
+                ev_buf_init(&buf);
+                ev_decode_str_escapes(L->src + body_start, raw_len, is_raw, is_bytes, L->filename, line, &buf);
+                const char *cp = buf.len > 0 ? ev_strndup(buf.data, buf.len) : "";
+                tok.kind = is_bytes ? EV_TOK_BYTES : EV_TOK_STR;
+                tok.lit = is_bytes ? rt_bytes_lit(cp, (int64_t)buf.len) : rt_val_str((rt_str){ cp, (int64_t)buf.len });
+                tok.text = cp;
+                tok.len = buf.len;
+                return tok;
             }
         }
         if (c == '\n' && !triple) {
@@ -566,102 +866,12 @@ static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_byt
         if (c == '\\') {
             ev_lex_adv(L);
             if (L->pos >= L->len) ev_syntax_err(L->filename, line, "unterminated string literal");
-            char nc = ev_lex_adv(L);
-            if (is_raw) {
-                ev_buf_putc(&buf, '\\');
-                ev_buf_putc(&buf, nc);
-                continue;
-            }
-            switch (nc) {
-            case '\n': break;
-            case '\\': ev_buf_putc(&buf, '\\'); break;
-            case '\'': ev_buf_putc(&buf, '\''); break;
-            case '"':  ev_buf_putc(&buf, '"'); break;
-            case 'a':  ev_buf_putc(&buf, '\a'); break;
-            case 'b':  ev_buf_putc(&buf, '\b'); break;
-            case 'f':  ev_buf_putc(&buf, '\f'); break;
-            case 'n':  ev_buf_putc(&buf, '\n'); break;
-            case 'r':  ev_buf_putc(&buf, '\r'); break;
-            case 't':  ev_buf_putc(&buf, '\t'); break;
-            case 'v':  ev_buf_putc(&buf, '\v'); break;
-            case '0': case '1': case '2': case '3':
-            case '4': case '5': case '6': case '7': {
-                int val = nc - '0';
-                for (int k = 0; k < 2; k++) {
-                    char oc = ev_lex_ch(L);
-                    if (oc >= '0' && oc <= '7') {
-                        val = val * 8 + (oc - '0');
-                        ev_lex_adv(L);
-                    } else {
-                        break;
-                    }
-                }
-                if (is_bytes) ev_buf_putc(&buf, (char)(val & 0xFF));
-                else ev_buf_put_utf8(&buf, (uint32_t)(val & 0xFF));
-                break;
-            }
-            case 'x': {
-                int h1 = ev_hex_val((unsigned char)ev_lex_ch(L));
-                int h2 = (h1 >= 0) ? ev_hex_val((unsigned char)ev_lex_ch_at(L, 1)) : -1;
-                if (h1 < 0 || h2 < 0) ev_syntax_err(L->filename, L->line, "(unicode error) truncated \\xXX escape");
-                ev_lex_adv(L);
-                ev_lex_adv(L);
-                uint32_t val = (uint32_t)((h1 << 4) | h2);
-                if (is_bytes) ev_buf_putc(&buf, (char)val);
-                else ev_buf_put_utf8(&buf, val);
-                break;
-            }
-            case 'u':
-            case 'U': {
-                if (is_bytes) {
-                    ev_buf_putc(&buf, '\\');
-                    ev_buf_putc(&buf, nc);
-                    break;
-                }
-                int nd = (nc == 'u') ? 4 : 8;
-                uint32_t cp = 0;
-                for (int k = 0; k < nd; k++) {
-                    int hv = ev_hex_val((unsigned char)ev_lex_ch(L));
-                    if (hv < 0) ev_syntax_err(L->filename, L->line, "(unicode error) truncated \\uXXXX escape");
-                    cp = (cp << 4) | (uint32_t)hv;
-                    ev_lex_adv(L);
-                }
-                if (cp > 0x10FFFFu) ev_syntax_err(L->filename, L->line, "(unicode error) illegal Unicode character");
-                ev_buf_put_utf8(&buf, cp);
-                break;
-            }
-            default:
-                ev_buf_putc(&buf, '\\');
-                ev_buf_putc(&buf, nc);
-                break;
-            }
+            ev_lex_adv(L);
             continue;
         }
-        ev_buf_putc(&buf, ev_lex_adv(L));
+        ev_lex_adv(L);
     }
     ev_syntax_err(L->filename, line, triple ? "unterminated triple-quoted string literal" : "unterminated string literal");
-
-done_str:
-    if (is_fstr) {
-        tok.kind = EV_TOK_FSTRING;
-        tok.text = buf.data ? buf.data : "";
-        tok.len = buf.len;
-        return tok;
-    }
-    if (is_bytes) {
-        tok.kind = EV_TOK_BYTES;
-        const char *cp = buf.len > 0 ? ev_strndup(buf.data, buf.len) : "";
-        tok.lit = rt_bytes_lit(cp, (int64_t)buf.len);
-        tok.text = cp;
-        tok.len = buf.len;
-    } else {
-        tok.kind = EV_TOK_STR;
-        const char *cp = buf.len > 0 ? ev_strndup(buf.data, buf.len) : "";
-        tok.lit = rt_val_str((rt_str){ cp, (int64_t)buf.len });
-        tok.text = cp;
-        tok.len = buf.len;
-    }
-    return tok;
 }
 
 static EvTok ev_lex_next_raw(EvLexer *L)
@@ -1011,6 +1221,7 @@ typedef enum {
     EV_N_CALL,
     EV_N_STARRED,
     EV_N_LAMBDA,
+    EV_N_JOINED_STR,
     /* Statements */
     EV_N_SUITE,
     EV_N_EXPR_STMT,
@@ -1145,6 +1356,16 @@ typedef struct {
     EvNode *bind_node;  /* EV_N_NAME for binding */
 } EvAlias;
 
+typedef struct {
+    int is_expr;                /* 0 = literal string, 1 = formatted expression */
+    rt_str lit;                 /* literal bytes when !is_expr */
+    const char *debug_prefix;   /* non-NULL when '=' debug specifier present */
+    size_t debug_len;
+    EvNode *expr;               /* expression AST when is_expr */
+    int conv;                   /* 0, 's', 'r', 'a' */
+    EvNode *spec;               /* optional format spec (EV_N_CONST or EV_N_JOINED_STR) */
+} EvFStrPart;
+
 struct EvNode {
     EvNodeKind kind;
     int line;
@@ -1270,6 +1491,10 @@ struct EvNode {
             int naliases;
             int is_star;
         } imp;
+        struct {
+            EvFStrPart *parts;
+            int len;
+        } fstr;
     } u;
 };
 
@@ -1433,6 +1658,386 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
     return ps;
 }
 
+static void ev_fpart_push(EvFStrPart **arr, int *len, int *cap, EvFStrPart part)
+{
+    if (*len == *cap) {
+        int ncap = *cap ? (*cap * 2) : 4;
+        EvFStrPart *na = (EvFStrPart *)rt_alloc((size_t)ncap * sizeof(EvFStrPart));
+        if (*len > 0) memcpy(na, *arr, (size_t)(*len) * sizeof(EvFStrPart));
+        *arr = na;
+        *cap = ncap;
+    }
+    (*arr)[(*len)++] = part;
+}
+
+static void ev_fpart_push_lit(EvFStrPart **arr, int *len, int *cap, const char *s, size_t slen)
+{
+    if (slen == 0) return;
+    EvFStrPart p;
+    memset(&p, 0, sizeof p);
+    p.is_expr = 0;
+    p.lit.p = ev_strndup(s, slen);
+    p.lit.len = (int64_t)slen;
+    ev_fpart_push(arr, len, cap, p);
+}
+
+static size_t ev_fstr_skip_nested_str(const char *s, size_t len, size_t i)
+{
+    char q = s[i++];
+    int triple = 0;
+    if (i + 1 < len && s[i] == q && s[i + 1] == q) { i += 2; triple = 1; }
+    while (i < len) {
+        char c = s[i];
+        if (c == '\\') { i += (i + 1 < len) ? 2 : 1; continue; }
+        if (c == q) {
+            if (!triple) return i + 1;
+            if (i + 2 < len && s[i + 1] == q && s[i + 2] == q) return i + 3;
+        }
+        i++;
+    }
+    return i;
+}
+
+static size_t ev_fstr_skip_nested_fstr(const char *s, size_t len, size_t i, int in_spec);
+
+static size_t ev_fstr_skip_nested_fstr_expr(const char *s, size_t len, size_t i)
+{
+    int depth = 0;
+    while (i < len) {
+        char c = s[i];
+        if (c == '#') {
+            while (i < len && s[i] != '\n') i++;
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            i = ev_fstr_skip_nested_str(s, len, i);
+            continue;
+        }
+        if (ev_is_ident_start((unsigned char)c)) {
+            char c1 = (i + 1 < len) ? s[i + 1] : '\0';
+            char c2 = (i + 2 < len) ? s[i + 2] : '\0';
+            if ((c == 'f' || c == 'F') && (c1 == '\'' || c1 == '"')) {
+                i = ev_fstr_skip_nested_fstr(s, len, i + 1, 0);
+                continue;
+            }
+            if ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U') && (c1 == '\'' || c1 == '"')) {
+                i = ev_fstr_skip_nested_str(s, len, i + 1);
+                continue;
+            }
+            if (c2 == '\'' || c2 == '"') {
+                char lc0 = (char)tolower((unsigned char)c);
+                char lc1 = (char)tolower((unsigned char)c1);
+                if ((lc0 == 'r' && lc1 == 'f') || (lc0 == 'f' && lc1 == 'r')) {
+                    i = ev_fstr_skip_nested_fstr(s, len, i + 2, 0);
+                    continue;
+                }
+                if ((lc0 == 'r' && lc1 == 'b') || (lc0 == 'b' && lc1 == 'r')) {
+                    i = ev_fstr_skip_nested_str(s, len, i + 2);
+                    continue;
+                }
+            }
+            while (i < len && ev_is_ident_cont((unsigned char)s[i])) i++;
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{') { depth++; i++; continue; }
+        if (c == ')' || c == ']') { if (depth > 0) depth--; i++; continue; }
+        if (c == '}') {
+            if (depth == 0) return i;
+            depth--;
+            i++;
+            continue;
+        }
+        if (c == ':' && depth == 0) {
+            i = ev_fstr_skip_nested_fstr(s, len, i + 1, 1);
+            return i;
+        }
+        i++;
+    }
+    return i;
+}
+
+static size_t ev_fstr_skip_nested_fstr(const char *s, size_t len, size_t i, int in_spec)
+{
+    char q = 0;
+    int triple = 0;
+    if (!in_spec) {
+        q = s[i++];
+        if (i + 1 < len && s[i] == q && s[i + 1] == q) { i += 2; triple = 1; }
+    }
+    while (i < len) {
+        char c = s[i];
+        if (in_spec && c == '}') return i;
+        if (!in_spec && c == q) {
+            if (!triple) return i + 1;
+            if (i + 2 < len && s[i + 1] == q && s[i + 2] == q) return i + 3;
+        }
+        if (c == '\\') { i += (i + 1 < len) ? 2 : 1; continue; }
+        if (c == '{') {
+            if (!in_spec && i + 1 < len && s[i + 1] == '{') { i += 2; continue; }
+            i = ev_fstr_skip_nested_fstr_expr(s, len, i + 1);
+            if (i < len && s[i] == '}') i++;
+            continue;
+        }
+        if (!in_spec && c == '}' && i + 1 < len && s[i + 1] == '}') { i += 2; continue; }
+        i++;
+    }
+    return i;
+}
+
+static EvNode *ev_parse_fstr_expr_text(const char *src, size_t len, const char *filename, int line)
+{
+    size_t a = 0;
+    while (a < len && (src[a] == ' ' || src[a] == '\t' || src[a] == '\n' || src[a] == '\r')) a++;
+    size_t b = len;
+    while (b > a && (src[b - 1] == ' ' || src[b - 1] == '\t' || src[b - 1] == '\n' || src[b - 1] == '\r')) b--;
+    if (a >= b) ev_syntax_err(filename, line, "f-string: valid expression required before '}'");
+
+    EvParser sub;
+    memset(&sub, 0, sizeof sub);
+    sub.filename = filename;
+    ev_lex_init(&sub.lex, src + a, b - a, filename, EV_MODE_EVAL);
+    sub.lex.line = line;
+    sub.lex.paren_depth = 1;
+    EvNode *expr = ev_parse_expr_list(&sub, 1, 0);
+    if (sub.lex.cur.kind != EV_TOK_EOF) {
+        ev_syntax_err(filename, sub.lex.cur.line, "f-string: invalid syntax");
+    }
+    return expr;
+}
+
+static void ev_parse_fstr_body(EvParser *P, const char *s, size_t len, int line, int is_raw, int in_spec,
+                               EvFStrPart **parts, int *plen, int *pcap)
+{
+    rt_nest_enter();
+    EvBuf lit;
+    ev_buf_init(&lit);
+    size_t i = 0;
+
+    while (i < len) {
+        size_t chunk_start = i;
+        while (i < len && s[i] != '{' && (in_spec || s[i] != '}')) {
+            if (s[i] == '\\' && i + 1 < len) {
+                i += 2;
+            } else {
+                i++;
+            }
+        }
+        if (i > chunk_start) {
+            ev_decode_str_escapes(s + chunk_start, i - chunk_start, is_raw, 0, P->filename, line, &lit);
+        }
+        if (i >= len) break;
+
+        if (!in_spec && s[i] == '}') {
+            if (i + 1 < len && s[i + 1] == '}') {
+                ev_buf_putc(&lit, '}');
+                i += 2;
+                continue;
+            }
+            rt_nest_leave();
+            ev_syntax_err(P->filename, line, "f-string: single '}' is not allowed");
+        }
+
+        if (s[i] == '{') {
+            if (!in_spec && i + 1 < len && s[i + 1] == '{') {
+                ev_buf_putc(&lit, '{');
+                i += 2;
+                continue;
+            }
+            if (lit.len > 0) {
+                ev_fpart_push_lit(parts, plen, pcap, lit.data, lit.len);
+                lit.len = 0;
+            }
+            i++; /* skip '{' */
+            size_t expr_start = i;
+            int depth = 0;
+            size_t eq_pos = (size_t)-1;
+            size_t bang_pos = (size_t)-1;
+            size_t colon_pos = (size_t)-1;
+            size_t end_pos = (size_t)-1;
+            char prev_sig = 0;
+
+            while (i < len) {
+                char c = s[i];
+                if (c == '#') {
+                    while (i < len && s[i] != '\n') i++;
+                    continue;
+                }
+                if (c == '\'' || c == '"') {
+                    i = ev_fstr_skip_nested_str(s, len, i);
+                    prev_sig = '"';
+                    continue;
+                }
+                if (ev_is_ident_start((unsigned char)c)) {
+                    char c1 = (i + 1 < len) ? s[i + 1] : '\0';
+                    char c2 = (i + 2 < len) ? s[i + 2] : '\0';
+                    if ((c == 'f' || c == 'F') && (c1 == '\'' || c1 == '"')) {
+                        i = ev_fstr_skip_nested_fstr(s, len, i + 1, 0);
+                        prev_sig = '"';
+                        continue;
+                    }
+                    if ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U') && (c1 == '\'' || c1 == '"')) {
+                        i = ev_fstr_skip_nested_str(s, len, i + 1);
+                        prev_sig = '"';
+                        continue;
+                    }
+                    if (c2 == '\'' || c2 == '"') {
+                        char lc0 = (char)tolower((unsigned char)c);
+                        char lc1 = (char)tolower((unsigned char)c1);
+                        if ((lc0 == 'r' && lc1 == 'f') || (lc0 == 'f' && lc1 == 'r')) {
+                            i = ev_fstr_skip_nested_fstr(s, len, i + 2, 0);
+                            prev_sig = '"';
+                            continue;
+                        }
+                        if ((lc0 == 'r' && lc1 == 'b') || (lc0 == 'b' && lc1 == 'r')) {
+                            i = ev_fstr_skip_nested_str(s, len, i + 2);
+                            prev_sig = '"';
+                            continue;
+                        }
+                    }
+                    while (i < len && ev_is_ident_cont((unsigned char)s[i])) i++;
+                    prev_sig = 'a';
+                    continue;
+                }
+                if (c == '(' || c == '[' || c == '{') {
+                    depth++;
+                    prev_sig = c;
+                    i++;
+                    continue;
+                }
+                if (c == ')' || c == ']') {
+                    if (depth > 0) depth--;
+                    prev_sig = c;
+                    i++;
+                    continue;
+                }
+                if (c == '}') {
+                    if (depth == 0) {
+                        end_pos = i;
+                        i++;
+                        break;
+                    }
+                    depth--;
+                    prev_sig = c;
+                    i++;
+                    continue;
+                }
+                if (depth == 0) {
+                    if (c == ':' && colon_pos == (size_t)-1) {
+                        colon_pos = i;
+                        i = ev_fstr_skip_nested_fstr(s, len, i + 1, 1);
+                        if (i >= len || s[i] != '}') {
+                            rt_nest_leave();
+                            ev_syntax_err(P->filename, line, "f-string: expecting '}'");
+                        }
+                        end_pos = i;
+                        i++;
+                        break;
+                    }
+                    if (c == '!' && !(i + 1 < len && s[i + 1] == '=')) {
+                        bang_pos = i;
+                        i++;
+                        if (i < len && s[i] != '}' && s[i] != ':') i++;
+                        prev_sig = '!';
+                        continue;
+                    }
+                    if (c == '=' && !(i + 1 < len && s[i + 1] == '=') &&
+                        prev_sig != '=' && prev_sig != '!' && prev_sig != '<' && prev_sig != '>' && prev_sig != ':') {
+                        eq_pos = i;
+                        prev_sig = '=';
+                        i++;
+                        continue;
+                    }
+                }
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\r') prev_sig = c;
+                i++;
+            }
+
+            if (end_pos == (size_t)-1) {
+                rt_nest_leave();
+                ev_syntax_err(P->filename, line, "f-string: expecting '}'");
+            }
+
+            size_t expr_end = end_pos;
+            if (colon_pos != (size_t)-1 && colon_pos < expr_end) expr_end = colon_pos;
+            if (bang_pos != (size_t)-1 && bang_pos < expr_end) expr_end = bang_pos;
+            if (eq_pos != (size_t)-1 && eq_pos < expr_end) expr_end = eq_pos;
+
+            int conv = 0;
+            if (bang_pos != (size_t)-1) {
+                size_t after_bang = bang_pos + 1;
+                size_t conv_limit = (colon_pos != (size_t)-1) ? colon_pos : end_pos;
+                if (after_bang >= conv_limit) {
+                    rt_nest_leave();
+                    ev_syntax_err(P->filename, line, "f-string: expecting conversion character");
+                }
+                char cc = s[after_bang];
+                if (cc != 's' && cc != 'r' && cc != 'a') {
+                    rt_nest_leave();
+                    ev_syntax_err(P->filename, line, "f-string: invalid conversion character");
+                }
+                if (after_bang + 1 != conv_limit) {
+                    rt_nest_leave();
+                    ev_syntax_err(P->filename, line, "f-string: expecting '}'");
+                }
+                conv = cc;
+            }
+
+            const char *dbg = NULL;
+            size_t dbg_len = 0;
+            if (eq_pos != (size_t)-1) {
+                size_t dbg_end = (bang_pos != (size_t)-1) ? bang_pos : ((colon_pos != (size_t)-1) ? colon_pos : end_pos);
+                for (size_t k = eq_pos + 1; k < dbg_end; k++) {
+                    char wc = s[k];
+                    if (wc != ' ' && wc != '\t' && wc != '\n' && wc != '\r') {
+                        rt_nest_leave();
+                        ev_syntax_err(P->filename, line, "f-string: invalid syntax");
+                    }
+                }
+                dbg_len = dbg_end - expr_start;
+                dbg = ev_strndup(s + expr_start, dbg_len);
+                if (conv == 0 && colon_pos == (size_t)-1) {
+                    conv = 'r';
+                }
+            }
+
+            EvNode *expr = ev_parse_fstr_expr_text(s + expr_start, expr_end - expr_start, P->filename, line);
+            EvNode *spec_node = NULL;
+            if (colon_pos != (size_t)-1) {
+                size_t spec_start = colon_pos + 1;
+                size_t spec_len = end_pos - spec_start;
+                if (spec_len > 0) {
+                    EvFStrPart *sparts = NULL;
+                    int splen = 0, spcap = 0;
+                    ev_parse_fstr_body(P, s + spec_start, spec_len, line, is_raw, 1, &sparts, &splen, &spcap);
+                    if (splen == 1 && !sparts[0].is_expr) {
+                        spec_node = ev_node(EV_N_CONST, line);
+                        spec_node->u.constant = rt_val_str(sparts[0].lit);
+                    } else if (splen > 0) {
+                        spec_node = ev_node(EV_N_JOINED_STR, line);
+                        spec_node->u.fstr.parts = sparts;
+                        spec_node->u.fstr.len = splen;
+                    }
+                }
+            }
+
+            EvFStrPart part;
+            memset(&part, 0, sizeof part);
+            part.is_expr = 1;
+            part.debug_prefix = dbg;
+            part.debug_len = dbg_len;
+            part.expr = expr;
+            part.conv = conv;
+            part.spec = spec_node;
+            ev_fpart_push(parts, plen, pcap, part);
+        }
+    }
+
+    if (lit.len > 0) {
+        ev_fpart_push_lit(parts, plen, pcap, lit.data, lit.len);
+    }
+    rt_nest_leave();
+}
+
 static EvNode *ev_parse_atom(EvParser *P)
 {
     EvTok t = P->lex.cur;
@@ -1445,23 +2050,51 @@ static EvNode *ev_parse_atom(EvParser *P)
         return n;
     }
     case EV_TOK_STR:
-    case EV_TOK_BYTES: {
+    case EV_TOK_BYTES:
+    case EV_TOK_FSTRING: {
         int is_b = (t.kind == EV_TOK_BYTES);
+        int has_fstr = (t.kind == EV_TOK_FSTRING);
+        EvFStrPart *parts = NULL;
+        int plen = 0, pcap = 0;
         EvBuf cat;
         ev_buf_init(&cat);
-        ev_buf_puts(&cat, t.text, t.len);
+
+        if (has_fstr) {
+            ev_parse_fstr_body(P, t.text, t.len, t.line, (t.str_flags & 1) != 0, 0, &parts, &plen, &pcap);
+        } else {
+            ev_buf_puts(&cat, t.text, t.len);
+        }
         ev_lex_step(&P->lex);
         int multi = 0;
+
         while (P->lex.cur.kind == EV_TOK_STR || P->lex.cur.kind == EV_TOK_BYTES || P->lex.cur.kind == EV_TOK_FSTRING) {
-            if (P->lex.cur.kind == EV_TOK_FSTRING) {
-                ev_not_impl("f-strings in eval/exec are not implemented yet");
-            }
-            if ((P->lex.cur.kind == EV_TOK_BYTES) != is_b) {
-                ev_syntax_err(P->filename, P->lex.cur.line, "cannot mix bytes and nonbytes literals");
+            EvTok nt = P->lex.cur;
+            if ((nt.kind == EV_TOK_BYTES) != is_b) {
+                ev_syntax_err(P->filename, nt.line, "cannot mix bytes and nonbytes literals");
             }
             multi = 1;
-            ev_buf_puts(&cat, P->lex.cur.text, P->lex.cur.len);
+            if (nt.kind == EV_TOK_FSTRING) {
+                if (!has_fstr) {
+                    has_fstr = 1;
+                    if (cat.len > 0) {
+                        ev_fpart_push_lit(&parts, &plen, &pcap, cat.data, cat.len);
+                        cat.len = 0;
+                    }
+                }
+                ev_parse_fstr_body(P, nt.text, nt.len, nt.line, (nt.str_flags & 1) != 0, 0, &parts, &plen, &pcap);
+            } else if (has_fstr) {
+                ev_fpart_push_lit(&parts, &plen, &pcap, nt.text, nt.len);
+            } else {
+                ev_buf_puts(&cat, nt.text, nt.len);
+            }
             ev_lex_step(&P->lex);
+        }
+
+        if (has_fstr) {
+            EvNode *n = ev_node(EV_N_JOINED_STR, t.line);
+            n->u.fstr.parts = parts;
+            n->u.fstr.len = plen;
+            return n;
         }
         EvNode *n = ev_node(EV_N_CONST, t.line);
         if (!multi) {
@@ -1473,8 +2106,6 @@ static EvNode *ev_parse_atom(EvParser *P)
         }
         return n;
     }
-    case EV_TOK_FSTRING:
-        ev_not_impl("f-strings in eval/exec are not implemented yet");
     case EV_TOK_TRUE: {
         EvNode *n = ev_node(EV_N_CONST, t.line);
         n->u.constant = rt_val_bool(true);
@@ -3119,6 +3750,14 @@ static void ev_scope_collect(EvScope *sc, EvNode *n)
     case EV_N_LAMBDA:
         for (int i = 0; i < n->u.func.params.len; i++) ev_scope_collect(sc, n->u.func.params.items[i].dflt);
         break;
+    case EV_N_JOINED_STR:
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            if (n->u.fstr.parts[i].is_expr) {
+                ev_scope_collect(sc, n->u.fstr.parts[i].expr);
+                ev_scope_collect(sc, n->u.fstr.parts[i].spec);
+            }
+        }
+        break;
     default:
         break;
     }
@@ -3424,6 +4063,14 @@ static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop)
         ev_scope_resolve(sc, n->u.call.callee, in_loop);
         for (int i = 0; i < n->u.call.nargs; i++) ev_scope_resolve(sc, n->u.call.args[i].val, in_loop);
         break;
+    case EV_N_JOINED_STR:
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            if (n->u.fstr.parts[i].is_expr) {
+                ev_scope_resolve(sc, n->u.fstr.parts[i].expr, in_loop);
+                ev_scope_resolve(sc, n->u.fstr.parts[i].spec, in_loop);
+            }
+        }
+        break;
     default:
         break;
     }
@@ -3552,6 +4199,14 @@ static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n)
     case EV_N_CALL:
         ev_scope_upgrade_cells(sc, n->u.call.callee);
         for (int i = 0; i < n->u.call.nargs; i++) ev_scope_upgrade_cells(sc, n->u.call.args[i].val);
+        break;
+    case EV_N_JOINED_STR:
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            if (n->u.fstr.parts[i].is_expr) {
+                ev_scope_upgrade_cells(sc, n->u.fstr.parts[i].expr);
+                ev_scope_upgrade_cells(sc, n->u.fstr.parts[i].spec);
+            }
+        }
         break;
     default:
         break;
@@ -4767,6 +5422,34 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
     switch (n->kind) {
     case EV_N_CONST:
         return n->u.constant;
+    case EV_N_JOINED_STR: {
+        EvBuf out;
+        ev_buf_init(&out);
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            EvFStrPart *p = &n->u.fstr.parts[i];
+            if (!p->is_expr) {
+                ev_buf_puts(&out, p->lit.p, (size_t)p->lit.len);
+                continue;
+            }
+            if (p->debug_prefix) {
+                ev_buf_puts(&out, p->debug_prefix, p->debug_len);
+            }
+            rt_val v = ev_eval_expr(F, p->expr);
+            if (p->conv == 's') v = rt_val_str(rt_val_to_str(v));
+            else if (p->conv == 'r') v = rt_val_str(rt_val_repr(v));
+            else if (p->conv == 'a') v = rt_val_str(rt_val_ascii(v));
+            rt_str spec = { "", 0 };
+            if (p->spec) {
+                rt_val sv = ev_eval_expr(F, p->spec);
+                if (sv.tag != RT_T_STR) rt_fail("TypeError", "format spec must be a str");
+                spec = *sv.v.s;
+            }
+            rt_str fs = (p->conv != 0 && !p->spec) ? *v.v.s : rt_val_format(v, spec);
+            ev_buf_puts(&out, fs.p, (size_t)fs.len);
+        }
+        const char *cp = out.len > 0 ? ev_strndup(out.data, out.len) : "";
+        return rt_val_str((rt_str){ cp, (int64_t)out.len });
+    }
     case EV_N_NAME:
         return ev_load_name(F, n);
     case EV_N_LIST: {
