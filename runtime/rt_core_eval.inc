@@ -4693,7 +4693,9 @@ static rt_val ev_make_func(EvFrame *F, EvNode *fn)
     }
 
     int nnamed = ps->npos + ps->nkwonly;
+    static const char *const ev_empty_pnames[1] = { NULL };
     const char **pnames = nnamed > 0 ? (const char **)rt_alloc((size_t)nnamed * sizeof(const char *)) : NULL;
+    const char *const *pnames_arg = pnames ? (const char *const *)pnames : (ps->varkw_idx >= 0 ? ev_empty_pnames : NULL);
     int ni = 0;
     for (int i = 0; i < ps->len; i++) {
         if (ps->items[i].kind == 0 || ps->items[i].kind == 1) pnames[ni++] = ps->items[i].name;
@@ -4748,8 +4750,8 @@ static rt_val ev_make_func(EvFrame *F, EvNode *fn)
     }
 
     rt_func *f = sig
-        ? rt_func_new_sig(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames, sig)
-        : rt_func_new_pn(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames);
+        ? rt_func_new_sig(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames_arg, sig)
+        : rt_func_new_pn(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames_arg);
     f->env = rt_val_obj(&fenv->hdr);
     f->has_env = 1;
     return rt_val_func(f);
