@@ -3698,9 +3698,6 @@ static EvPattern *ev_parse_pattern(EvParser *P)
 {
     EvPattern *p = ev_parse_or_pattern(P);
     if (ev_match(P, EV_TOK_AS)) {
-        if (p->kind == EV_PAT_WILD) {
-            ev_syntax_err(P->filename, p->line, "cannot use '_' as target");
-        }
         if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected identifier after 'as'");
         if (P->lex.cur.len == 1 && P->lex.cur.text[0] == '_') {
             ev_syntax_err(P->filename, P->lex.cur.line, "cannot use '_' as target");
@@ -5603,7 +5600,7 @@ static rt_val ev_bi_chr(rt_val *a, int64_t n)
 static rt_val ev_bi_isinstance(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "isinstance expected 2 arguments, got %lld", (long long)n);
-    return rt_val_bool(rt_val_isinstance_val(a[0], a[1]));
+    return rt_val_bool(rt_f3_isinstance(a[0], a[1]));
 }
 
 static rt_val ev_bi_issubclass(rt_val *a, int64_t n)
@@ -6880,7 +6877,7 @@ static int ev_match_pat_rec(EvFrame *F, EvPattern *pat, rt_val subj, EvPatBind *
         if (clsv.tag != RT_T_CLASS) {
             rt_fail("TypeError", "called match pattern must be a type");
         }
-        if (!rt_val_isinstance_val(subj, clsv)) return 0;
+        if (!rt_f3_isinstance(subj, clsv)) return 0;
         int saved = *nbinds;
         int npos = pat->u.cls.npos;
         if (ev_is_self_match_class(clsv.v.c)) {
