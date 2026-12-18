@@ -833,7 +833,7 @@ ck_activate :: proc(idx: int) {
 		declared := ck_annotation(node.d)
 		ret_allowed = ck_allowed(declared)
 		ret = ck_slot_type(declared, ck_key(inst.node, 0))
-		if ck_value_rets[ck_key(inst.node, 0)] || w_plan_ret_width[node.pos] {
+		if ck_value_rets[ck_key(inst.node, 0)] {
 			ret = TY_VALUE
 			ret_allowed = 0
 		} else if forced_param && declared != TY_NONE && declared != TY_VALUE {
@@ -2121,7 +2121,7 @@ ck_store_check :: proc(sym: u32, vt: Type_Id, pos: u32) {
 	if have == vt || vt == TY_INVALID || have == TY_VALUE {
 		return
 	}
-	if w_plan_var_width[pos] {
+	if vt == TY_VALUE && w_plan_var_width[pos] {
 		ck_force_value_sym(sym)
 		return
 	}
@@ -3558,7 +3558,7 @@ ck_stmt :: proc(s: u32) {
 			res := ck_aug_binary_type(nd.op, tt, vt, nd.a, nd.b, nd.pos)
 			sym := nodes[nd.a].b
 			if ck_declared[sym] {
-				if symbols[sym].type == TY_VALUE || w_plan_var_width[target.pos] {
+				if symbols[sym].type == TY_VALUE || (res == TY_VALUE && w_plan_var_width[target.pos]) {
 					ck_force_value_sym(sym)
 					nodes[nd.a].type = symbols[sym].type
 				} else {
@@ -3702,11 +3702,15 @@ ck_stmt :: proc(s: u32) {
 			}
 		} else {
 			vt := ck_expr(nd.a, false)
-			stored, grow := ck_slot_store(ck_cur_ret, vt, ck_funcs[ck_cur_fi].ret_allowed)
-			if !stored {
+			if vt == TY_VALUE && w_plan_ret_width[nd.pos] {
 				ck_force_ret_value()
-			} else if grow != 0 {
-				ck_grow_ret(grow)
+			} else {
+				stored, grow := ck_slot_store(ck_cur_ret, vt, ck_funcs[ck_cur_fi].ret_allowed)
+				if !stored {
+					ck_force_ret_value()
+				} else if grow != 0 {
+					ck_grow_ret(grow)
+				}
 			}
 		}
 		ck_flow.dead = true
@@ -5252,9 +5256,11 @@ ck_user_call :: proc(n: u32, sym: u32) -> Type_Id {
 				continue // `*args` / `**kwargs`: the collection is built from the extra arguments
 			}
 			at := arg_types[arg]
-			if w_plan_arg_width[nodes[arg].pos] || (bind.dflt[i] && at == TY_VALUE) {
-				key[i] = TY_VALUE
-			} else if at != TY_VALUE && at != TY_INVALID {
+			if at == TY_VALUE {
+				if w_plan_arg_width[nodes[arg].pos] || bind.dflt[i] {
+					key[i] = TY_VALUE
+				}
+			} else if at != TY_INVALID {
 				declared := ck_annotation(annotation)
 				fits, _ := ck_slot_store(declared, at, ck_allowed(declared))
 				if !fits {
@@ -5724,7 +5730,7 @@ ck_collect_method :: proc(cid: int, stmt: u32) {
 			declared := ck_annotation(nd.d)
 			ret_allowed = ck_allowed(declared)
 			ret = ck_slot_type(declared, ck_key(stmt, 0))
-			if ck_value_rets[ck_key(stmt, 0)] || w_plan_ret_width[nd.pos] {
+			if ck_value_rets[ck_key(stmt, 0)] {
 				ret = TY_VALUE
 				ret_allowed = 0
 			} else if forced_param && declared != TY_NONE && declared != TY_VALUE {
@@ -6406,8 +6412,9 @@ ck_method_args :: proc(n: u32, mi: u32) {
 			ptypes[pi] = u32(TY_VALUE)
 			continue
 		}
-		// a default that holds a Value (a hidden global widened by a contradicting annotation) must not be unboxed into the slot
-		mismatch := w_plan_arg_width[nodes[arg].pos] || (bind.dflt[pi] && at == TY_VALUE)
+		// Only consult the warning pass's widening plan when the argument is a dynamic Value;
+		// when the checker already knows a concrete type, ck_slot_store decides directly.
+		mismatch := at == TY_VALUE && (w_plan_arg_width[nodes[arg].pos] || bind.dflt[pi])
 		if !mismatch {
 			fits, _ := ck_slot_store(Type_Id(ptypes[pi]), at, callee_fn.pallowed[pi])
 			if !fits {

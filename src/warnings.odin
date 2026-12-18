@@ -164,9 +164,12 @@ w_module_scope:   ^W_Scope
 w_cache:          map[u32]^WType
 w_diags:          [dynamic]W_Diag
 w_diag_keys:      map[u64]bool
+w_math_aliases:   map[u32]bool    // module name or alias bound to `math`
+w_math_consts:    map[u32]bool    // name imported from `math` as a float constant
+w_math_fns:       map[u32]Math_Fn // name imported from `math` as a function
 w_plan_var_width: map[u32]bool // variable target position: assignment needs a Value slot
 w_plan_arg_width: map[u32]bool // argument position: call needs a Value parameter copy
-w_plan_ret_width: map[u32]bool // Func_Def position: return needs a Value return slot
+w_plan_ret_width: map[u32]bool // Return statement position: return needs a Value return slot
 w_uf:              map[^WType]^WType // union-find parent of aliased container shapes
 w_loose_roots:     map[^WType]bool // canonical container shape: element type is no longer trustworthy
 w_persistent_shapes: map[^WType]bool // container shapes owned by cached annotations
@@ -1635,8 +1638,73 @@ w_build_classes_and_funcs :: proc() {
 					append(&w_method_nodes, W_Method_Node{node = member, cid = cid})
 				}
 			}
+		} else if nd.kind == .Import {
+			words := list_get(nd.a)
+			if len(words) == 2 && intern_get(words[0]) == "math" {
+				bound := words[1] if words[1] != 0 else words[0]
+				w_math_aliases[bound] = true
+			}
+		} else if nd.kind == .Import_From {
+			if nd.b == 0 && intern_get(nd.a) == "math" {
+				if nd.d == 1 {
+					for nm in ld_public_names() {
+						id := intern(nm)
+						if _, ok := math_const_from_name(id); ok {
+							w_math_consts[id] = true
+						} else if fn, ok := math_fn_from_name(id); ok {
+							w_math_fns[id] = fn
+						}
+					}
+				} else {
+					names := list_get(nd.c)
+					for i := 0; i + 1 < len(names); i += 2 {
+						bound := names[i + 1] if names[i + 1] != 0 else names[i]
+						if _, ok := math_const_from_name(names[i]); ok {
+							w_math_consts[bound] = true
+						} else if fn, ok := math_fn_from_name(names[i]); ok {
+							w_math_fns[bound] = fn
+						}
+					}
+				}
+			}
 		}
 	}
+}
+
+w_is_math_alias :: proc(n: u32) -> bool {
+	if n == 0 || nodes[n].kind != .Name {
+		return false
+	}
+	name := nodes[n].a
+	if _, is_var := w_lookup_var_opt(name); is_var {
+		return false
+	}
+	return w_math_aliases[name]
+}
+
+w_math_fn_wtype :: proc(fn: Math_Fn) -> ^WType {
+	switch math_call_result_type(fn) {
+	case TY_FLOAT:
+		return wn_float
+	case TY_INT:
+		return wn_int
+	case TY_BOOL:
+		return wn_bool
+	case TY_TUPLE:
+		if fn == .Modf {
+			items := make([]^WType, 2, context.allocator)
+			items[0] = wn_float
+			items[1] = wn_float
+			return w_tuple_type(items, false)
+		}
+		if fn == .Frexp {
+			items := make([]^WType, 2, context.allocator)
+			items[0] = wn_float
+			items[1] = wn_int
+			return w_tuple_type(items, false)
+		}
+	}
+	return wn_unknown
 }
 
 w_maybe_infer_field_assign :: proc(cid: int, initf: ^W_Func, target: u32, rhs_node: u32, recv_name: u32, idxmap: map[u32]int) {
@@ -1756,6 +1824,9 @@ w_lookup_var_type :: proc(name: u32) -> ^WType {
 	}
 	if name == u32(Name_Id.Dunder_Name) {
 		return wn_str
+	}
+	if w_math_consts[name] {
+		return wn_float
 	}
 	return wn_unknown
 }
@@ -1913,10 +1984,19 @@ w_node_arbitrary :: proc(n: u32) -> bool {
 		if _, ok := w_class_ids[nd.a]; ok {
 			return false
 		}
+		if w_math_consts[nd.a] {
+			return false
+		}
 		return true
 	case .Call:
 		cn := nodes[nd.a]
 		if cn.kind == .Attribute {
+			if w_is_math_alias(cn.a) {
+				if fn, ok := math_fn_from_name(cn.b); ok {
+					return math_call_result_type(fn) == TY_VALUE
+				}
+				return true
+			}
 			recv := w_expr(cn.a)
 			if recv != nil && recv.kind == .Instance {
 				if mf, ok := w_methods[w_field_key(int(recv.cls), cn.b)]; ok {
@@ -1939,9 +2019,13 @@ w_node_arbitrary :: proc(n: u32) -> bool {
 			if _, is_var := w_lookup_var_opt(cn.a); is_var {
 				return true
 			}
+			if fn, ok := w_math_fns[cn.a]; ok {
+				return math_call_result_type(fn) == TY_VALUE
+			}
 			switch name_text {
 			case "type", "str", "repr", "len", "abs", "min", "max", "int", "float", "bool", "list", "tuple",
-			     "sum", "ord", "chr", "format", "sorted", "set", "frozenset", "range", "enumerate", "zip", "reversed":
+			     "sum", "ord", "chr", "format", "sorted", "set", "frozenset", "range", "enumerate", "zip", "reversed",
+			     "any", "all":
 				return false
 			}
 			if name_text == "__canopy_unpack" {
@@ -1951,6 +2035,10 @@ w_node_arbitrary :: proc(n: u32) -> bool {
 		}
 		return true
 	case .Attribute:
+		if w_is_math_alias(nd.a) {
+			_, is_const := math_const_from_name(nd.b)
+			return !is_const
+		}
 		obj := w_expr(nd.a)
 		if obj != nil && obj.kind == .Instance {
 			f := w_find_field(int(obj.cls), nd.b)
@@ -2481,6 +2569,12 @@ w_expr_uncached :: proc(n: u32) -> ^WType {
 		}
 		return wn_unknown
 	case .Attribute:
+		if w_is_math_alias(nd.a) {
+			if _, ok := math_const_from_name(nd.b); ok {
+				return wn_float
+			}
+			return wn_unknown
+		}
 		obj := w_expr(nd.a)
 		if obj == nil {
 			return wn_unknown
@@ -2614,6 +2708,13 @@ w_check_call :: proc(n: u32) -> ^WType {
 	callee := nd.a
 	cn := nodes[callee]
 	if cn.kind == .Attribute {
+		if w_is_math_alias(cn.a) {
+			w_eval_all_args(nd)
+			if fn, ok := math_fn_from_name(cn.b); ok {
+				return w_math_fn_wtype(fn)
+			}
+			return wn_unknown
+		}
 		recv := w_expr(cn.a)
 		name := cn.b
 		if recv != nil && recv.kind == .Instance {
@@ -2699,7 +2800,8 @@ w_check_call :: proc(n: u32) -> ^WType {
 		switch name_text {
 		case "print", "len", "abs", "min", "max", "int", "float", "str", "bool", "range", "repr", "type",
 		     "isinstance", "list", "tuple", "dict", "sum", "ord", "chr", "hasattr", "getattr", "setattr",
-		     "delattr", "globals", "format", "enumerate", "zip", "sorted", "reversed", "set", "frozenset":
+		     "delattr", "globals", "format", "enumerate", "zip", "sorted", "reversed", "set", "frozenset",
+		     "any", "all":
 			return w_builtin_call(name_text, nd)
 		}
 		if f, ok := w_funcs[cn.a]; ok {
@@ -2716,6 +2818,10 @@ w_check_call :: proc(n: u32) -> ^WType {
 				return f.ret
 			}
 			return wn_unknown
+		}
+		if fn, ok := w_math_fns[cn.a]; ok {
+			w_eval_all_args(nd)
+			return w_math_fn_wtype(fn)
 		}
 		w_eval_all_args(nd)
 		return wn_unknown
@@ -2998,11 +3104,11 @@ w_check_return :: proc(nd: Node) {
 	if sig.ret_ann {
 		rpos := nodes[sig.node].pos
 		if !w_compatible(sig.ret, vt, false) {
-			w_note_plan(&w_plan_ret_width, rpos)
+			w_note_plan(&w_plan_ret_width, nd.pos)
 			w_note_flag(&w_func_ret_loose, rpos)
 			w_add_diag(ret_pos, .Annotation, "%s is declared to return %s (line %d), but %s is returned here [-Wannotation]", sig.label, w_type_name(sig.ret), w_line_of(sig.ret_pos), w_type_name(vt))
 		} else if w_risky(vt) {
-			w_note_plan(&w_plan_ret_width, rpos)
+			w_note_plan(&w_plan_ret_width, nd.pos)
 			if w_is_loose_value(vt) && w_is_container_kind(sig.ret.kind) {
 				w_mark_loose(sig.ret)
 			}
@@ -3236,6 +3342,9 @@ w_run_pass :: proc() {
 	w_diag_keys = make(map[u64]bool, 16)
 	w_module_nodes = make([dynamic]u32, 0, 32, context.allocator)
 	w_method_nodes = make([dynamic]W_Method_Node, 0, 16, context.allocator)
+	w_math_aliases = make(map[u32]bool, 4)
+	w_math_consts = make(map[u32]bool, 8)
+	w_math_fns = make(map[u32]Math_Fn, 8)
 	w_init_id = intern("__init__")
 
 	w_build_classes_and_funcs()
