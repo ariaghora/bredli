@@ -51,6 +51,9 @@ ck_codec_literal :: proc(arg: u32, is_errors: bool) {
 	if nd.kind != .Str_Lit {
 		return
 	}
+	if ld_pos_is_lib_or_tp(nd.pos) {
+		return
+	}
 	text := intern_get(nd.a)
 	if is_errors {
 		if text == "namereplace" {
