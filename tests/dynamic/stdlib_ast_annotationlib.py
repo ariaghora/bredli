@@ -98,4 +98,4 @@ class SampleCls:
 print("INSP_FLAGS:", inspect.isfunction(sample_fn), inspect.isclass(SampleCls), inspect.ismodule(inspect))
 print("INSP_MRO:", [c.__name__ for c in inspect.getmro(bool)])
 print("INSP_CLEAN:", repr(inspect.cleandoc("    line1\n    line2\n")))
-print("INSP_STATIC:", inspect.getattr_static(SampleCls, "val"))
+print("INSP_ROUTINE:", inspect.isroutine(sample_fn), inspect.isroutine(SampleCls))
