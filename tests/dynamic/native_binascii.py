@@ -231,3 +231,7 @@ print("crc_hqx incr:", binascii.crc_hqx(b" world", binascii.crc_hqx(b"hello", 0)
 print("crc_hqx all:", binascii.crc_hqx(all_bytes, 0), binascii.crc_hqx(b"a", 0x12345678))
 check("crc32 str err", lambda: binascii.crc32("abc"))
 check("crc_hqx str err", lambda: binascii.crc_hqx("abc", 0))
+
+# 10. Star import check
+from binascii import *
+print("star import:", b2a_base64(b"ok", newline=False), a2b_hex(b"6f6b"), crc32(b"ok"), len(BASE64_ALPHABET), issubclass(Error, ValueError), issubclass(Incomplete, Exception))
