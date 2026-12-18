@@ -505,14 +505,14 @@ main :: proc() {
 	lib_notes_report()
 
 	w_warn_options = Warn_Options{off = opts.w_off, error = opts.w_error, mixed = opts.w_mixed}
-	progress_status("checking")
+	progress_stage_begin("checking")
 	check()
 	if warnings_run() > 0 && opts.w_error {
 		progress_clear()
 		os.exit(1)
 	}
 
-	progress_status("emitting C")
+	progress_stage_begin("emitting C")
 	c_text := emit_c()
 	if opts.emit_c != "" {
 		if err := os.write_entire_file(opts.emit_c, c_text); err != nil {

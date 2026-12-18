@@ -1087,6 +1087,14 @@ ck_expr_view :: proc(n: u32, ok: bool) -> Type_Id {
 	return ck_expr(n, false)
 }
 
+ck_progress_round: int
+
+ck_round_label :: proc(round: int) -> string {
+	if ck_strict {
+		return "final pass"
+	}
+	return fmt.tprintf("round %d", round + 1)
+}
 
 check :: proc() {
 	native_desugar_imports()
@@ -1103,6 +1111,7 @@ check :: proc() {
 		}
 	}
 	for round := 0; round < 100000; round += 1 {
+		ck_progress_round = round
 		ck_changed = false
 		clear(&ck_identity_pending)
 		ck_reset()
@@ -1111,10 +1120,16 @@ check :: proc() {
 		ck_collect_funcs()
 		ck_collect_classes()
 		free_all(context.temp_allocator)
+		if progress_mode != .Off {
+			progress_stage_update("%s: module statements", ck_round_label(round))
+		}
 		ck_check_module()
 		free_all(context.temp_allocator)
 		ck_collect_lib_global_targets()
 		for i := 0; i < len(ck_funcs); i += 1 {
+			if progress_stage_due() {
+				progress_stage_update("%s: %d/%d functions", ck_round_label(round), i + 1, len(ck_funcs))
+			}
 			ck_check_func(i)
 			free_all(context.temp_allocator)
 		}
@@ -2768,7 +2783,11 @@ ck_check_module :: proc() {
 	ck_flow = ck_flow_new(false)
 	ck_loops = make([dynamic]Ck_Loop, 0, 8, context.temp_allocator)
 	ck_nonneg = make([dynamic]u32, 0, 8, context.temp_allocator)
-	for stmt in list_get(nodes[module_root].a) {
+	stmts := list_get(nodes[module_root].a)
+	for stmt, si in stmts {
+		if (si & 63) == 0 && progress_stage_due() {
+			progress_stage_update("%s: module statements (%d/%d)", ck_round_label(ck_progress_round), si + 1, len(stmts))
+		}
 		ck_top_pos = nodes[stmt].pos
 		ck_stmt(stmt)
 	}
@@ -7199,7 +7218,13 @@ ck_globals_subscript :: proc(n: u32, mode: Ck_Sub_Mode) -> Type_Id {
 
 // The end of a round: which module-level names globals()[...] can address, and the types that a store forces to Value.
 ck_class_finish :: proc() {
+	done := 0
+	total := len(ck_globals)
 	for name, sym in ck_globals {
+		done += 1
+		if (done & 63) == 0 && progress_stage_due() {
+			progress_stage_update("%s: globals (%d/%d)", ck_round_label(ck_progress_round), done, total)
+		}
 		s := &symbols[sym]
 		has_node := (s.kind == .Global || s.kind == .Func || s.kind == .Class) && s.node != 0 && int(s.node) < len(nodes)
 		is_lib_sym := ck_has_prefix(intern_get(name), "__canopy_") || (has_node && ld_pos_is_lib_or_tp(nodes[s.node].pos))
