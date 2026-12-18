@@ -4439,7 +4439,11 @@ ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32
 			append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{b.native, alias_nm})}))
 		}
 		dest := b.name
-		if rw_in_func == 0 {
+		if rw_in_func != 0 {
+			if r, ok := rw_f.rename[b.name]; ok {
+				dest = r
+			}
+		} else {
 			if r := ld_modules[site.mi].rename[b.name]; r != 0 {
 				dest = r
 			}
@@ -4673,7 +4677,7 @@ rw_f_bind :: proc(stmt: u32) {
 		case .Native:
 			if (intern_get(b.native) == "math" || native_module_known(intern_get(b.native))) && !b.star {
 				if b.attr == 0 && native_module_known(intern_get(b.native)) {
-					rw_push_shadow(b.name)
+					rw_f.rename[b.name] = intern(fmt.tprintf("__canopy_fnat_%d_%s", site.mi, intern_get(b.name)))
 				} else {
 					rw_f.rename[b.name] = ld_native_name(site.mi, b.name, false)
 				}
