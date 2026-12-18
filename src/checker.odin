@@ -7009,11 +7009,12 @@ ck_globals_subscript :: proc(n: u32, mode: Ck_Sub_Mode) -> Type_Id {
 ck_class_finish :: proc() {
 	for name, sym in ck_globals {
 		s := &symbols[sym]
-		is_lib_sym := ck_has_prefix(intern_get(name), "__canopy_") || (s.node != 0 && ld_pos_is_lib_or_tp(nodes[s.node].pos))
+		has_node := (s.kind == .Global || s.kind == .Func || s.kind == .Class) && s.node != 0 && int(s.node) < len(nodes)
+		is_lib_sym := ck_has_prefix(intern_get(name), "__canopy_") || (has_node && ld_pos_is_lib_or_tp(nodes[s.node].pos))
 		read_any := ck_glob_read_any || (is_lib_sym && ck_glob_read_any_lib)
 		write_any := ck_glob_write_any || (is_lib_sym && ck_glob_write_any_lib)
 		eval_vis := ck_eval_globals && !ck_has_prefix(intern_get(name), "__canopy_") &&
-			!(source_is_combined && s.node != 0 && ld_in_lib(path_at(nodes[s.node].pos)))
+			!(source_is_combined && has_node && ld_in_lib(path_at(nodes[s.node].pos)))
 		if s.kind == .Class {
 			// registered when a read can address the class, or a computed store could (the runtime aborts a store that names it)
 			s.glob = GLOB_READ if read_any || ck_glob_read_names[name] || write_any || eval_vis else 0
