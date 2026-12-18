@@ -663,6 +663,65 @@ SYS_FUNC(posixf_symlink, posix_symlink, "symlink");
 SYS_FUNC(posixf_lseek, posix_lseek, "lseek");
 SYS_FUNC(posixf_listdir, posix_listdir, "listdir");
 
+/* ---------- terminal_size ---------- */
+
+static rt_class pfs_terminal_size_class;
+
+static rt_val pfs_ts_init(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "os.terminal_size() takes 1 argument (%lld given)", (long long)(n - 1));
+    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_terminal_size_class))
+        rt_fail("TypeError", "descriptor '__init__' requires an 'os.terminal_size' object");
+    rt_iter it = rt_val_iter(a[1]);
+    rt_val item;
+    rt_val vals[2];
+    int64_t cnt = 0;
+    while (rt_iter_next(&it, &item)) {
+        if (cnt < 2) vals[cnt] = item;
+        cnt++;
+    }
+    if (cnt != 2) rt_fail_fmt("TypeError", "os.terminal_size() takes a 2-sequence (%lld-sequence given)", (long long)cnt);
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    po->payload = rt_val_tuple(rt_tuple_from(2, vals));
+    pfs_put(a[0].v.o, "columns", vals[0]);
+    pfs_put(a[0].v.o, "lines", vals[1]);
+    return rt_val_none();
+}
+
+static rt_val pfs_ts_repr(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_terminal_size_class))
+        rt_fail("TypeError", "descriptor '__repr__' requires an 'os.terminal_size' object");
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_val c = po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 2 ? po->payload.v.t->items[0] : rt_val_int(0);
+    rt_val l = po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 2 ? po->payload.v.t->items[1] : rt_val_int(0);
+    rt_str cr = rt_val_repr(c);
+    rt_str lr = rt_val_repr(l);
+    size_t mark = g_sb.len;
+    sb_puts("os.terminal_size(columns=");
+    sb_put(cr.p, (size_t)cr.len);
+    sb_puts(", lines=");
+    sb_put(lr.p, (size_t)lr.len);
+    sb_putc(')');
+    return rt_val_str(sb_take(mark));
+}
+
+PFS_FUNC(pfsf_ts_init, pfs_ts_init, "terminal_size.__init__");
+PFS_FUNC(pfsf_ts_repr, pfs_ts_repr, "terminal_size.__repr__");
+static rt_slot pfs_ts_slots[] = {
+    PFS_SLOT("__init__", pfsf_ts_init),
+    PFS_SLOT("__repr__", pfsf_ts_repr),
+};
+static rt_class *pfs_ts_bases[1] = { &rt_type_tuple };
+static rt_class pfs_terminal_size_class = {
+    .name = "terminal_size",
+    .slots = pfs_ts_slots,
+    .nslots = 2,
+    .size = sizeof(rt_pobj),
+    .bases = pfs_ts_bases,
+    .nbases = 1,
+};
+
 static void posix_fs_build(rt_obj *m)
 {
     nm_set(m, "stat", sys_func_val(&posixf_stat));
@@ -698,6 +757,12 @@ static void posix_fs_build(rt_obj *m)
     nm_set(m, "listdir", sys_func_val(&posixf_listdir));
     nm_set(m, "error", rt_val_class(&rt_exc_OSError));
     nm_set(m, "stat_result", rt_val_class(&pfs_stat_result_class));
+    rt_cls_enable();
+    rt_class_init(&pfs_terminal_size_class);
+    ntab_put((ntab **)&pfs_terminal_size_class.extra, rt_name_c("n_fields"), rt_val_int(2));
+    ntab_put((ntab **)&pfs_terminal_size_class.extra, rt_name_c("n_sequence_fields"), rt_val_int(2));
+    ntab_put((ntab **)&pfs_terminal_size_class.extra, rt_name_c("n_unnamed_fields"), rt_val_int(0));
+    nm_set(m, "terminal_size", rt_val_class(&pfs_terminal_size_class));
     nm_set(m, "DirEntry", rt_val_class(&pfs_entry_class));
     nm_set(m, "O_RDONLY", rt_val_int(O_RDONLY));
     nm_set(m, "O_WRONLY", rt_val_int(O_WRONLY));
