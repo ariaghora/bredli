@@ -273,6 +273,8 @@ NATIVE_MODULES := [?]Native_Module {
 			"has_default", "args", "kwargs", "evaluate_bound", "evaluate_constraints", "evaluate_default", "evaluate_value",
 			"type_repr", "Format", "ForwardRef", "get_annotations", "get_annotate_from_class_namespace",
 			"call_annotate_function", "annotations_to_string", "VALUE", "VALUE_WITH_FAKE_GLOBALS", "FORWARDREF", "STRING",
+			"evaluate", "_evaluate", "__forward_code__", "__forward_arg__", "__forward_module__", "__forward_is_argument__",
+			"__forward_is_class__", "__forward_evaluated__", "__forward_value__", "__owner__", "__arg__", "__code__",
 		},
 		hidden = []string{"_annotationlib", "_getattr_static"},
 	},

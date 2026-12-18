@@ -1270,6 +1270,7 @@ static rt_val typ_fref_init(rt_val *a, int64_t n)
     rt_val owner = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
     rt_val is_arg = a[4].tag == RT_T_DUMMY ? rt_val_bool(true) : rt_val_bool(rt_val_truthy(a[4]));
     rt_val is_cls = a[5].tag == RT_T_DUMMY ? rt_val_bool(false) : rt_val_bool(rt_val_truthy(a[5]));
+    rt_raw_setattr(a[0], rt_name_c("__arg__"), a[1]);
     rt_raw_setattr(a[0], rt_name_c("__forward_arg__"), a[1]);
     rt_raw_setattr(a[0], rt_name_c("__forward_module__"), mod);
     rt_raw_setattr(a[0], rt_name_c("__owner__"), owner);
@@ -1277,13 +1278,113 @@ static rt_val typ_fref_init(rt_val *a, int64_t n)
     rt_raw_setattr(a[0], rt_name_c("__forward_is_class__"), is_cls);
     rt_raw_setattr(a[0], rt_name_c("__forward_evaluated__"), rt_val_bool(false));
     rt_raw_setattr(a[0], rt_name_c("__forward_value__"), rt_val_none());
+    rt_raw_setattr(a[0], rt_name_c("__code__"), rt_val_none());
+    rt_raw_setattr(a[0], rt_name_c("__globals__"), rt_val_none());
+    rt_raw_setattr(a[0], rt_name_c("__cell__"), rt_val_none());
+    rt_raw_setattr(a[0], rt_name_c("__extra_names__"), rt_val_none());
+    return rt_val_none();
+}
+
+static rt_val typ_fref_code(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__forward_code__' requires a 'ForwardRef' object");
+    rt_val cached = rt_val_getattr_default(a[0], rt_name_c("__code__"), rt_val_none());
+    if (cached.tag != RT_T_NONE) return cached;
+    rt_val arg = rt_val_getattr(a[0], rt_name_c("__forward_arg__"));
     rt_val fcode = rt_val_none();
     if (rt_compile_val_hook) {
-        rt_val cargs[3] = { a[1], sys_cstr("<string>"), sys_cstr("eval") };
-        fcode = rt_val_call(rt_compile_val_hook(), cargs, 3);
+        rt_try t;
+        rt_try_push(&t);
+        if (RT_SETJMP(t.jb) == 0) {
+            rt_val cargs[3] = { arg, sys_cstr("<string>"), sys_cstr("eval") };
+            fcode = rt_val_call(rt_compile_val_hook(), cargs, 3);
+            rt_try_pop(&t);
+        } else {
+            rt_val exc = rt_try_caught(&t);
+            if (rt_exc_match(exc, &rt_exc_SyntaxError)) {
+                rt_str ar = rt_val_repr(arg);
+                rt_fail_fmt("SyntaxError", "Forward reference must be an expression -- got %.*s", (int)ar.len, ar.p);
+            }
+            rt_raise_again(exc);
+        }
     }
-    rt_raw_setattr(a[0], rt_name_c("__forward_code__"), fcode);
-    return rt_val_none();
+    rt_raw_setattr(a[0], rt_name_c("__code__"), fcode);
+    return fcode;
+}
+
+static rt_val typ_fref_eval_impl(rt_val self, rt_val owner, rt_val globals, rt_val locals, rt_val type_params, int64_t fmt)
+{
+    if (fmt == 4) return rt_val_getattr(self, rt_name_c("__forward_arg__"));
+    if (owner.tag == RT_T_NONE) owner = rt_val_getattr_default(self, rt_name_c("__owner__"), rt_val_none());
+    if (globals.tag == RT_T_NONE) {
+        rt_val fmod = rt_val_getattr_default(self, rt_name_c("__forward_module__"), rt_val_none());
+        if (fmod.tag == RT_T_STR) {
+            rt_val mobj;
+            if (rt_dict_lookup(rt_sys_modules(), fmod, &mobj) && mobj.tag == RT_T_OBJ) {
+                globals = rt_val_getattr_default(mobj, rt_name_c("__dict__"), rt_val_none());
+            }
+        }
+        if (globals.tag == RT_T_NONE && owner.tag != RT_T_NONE) {
+            globals = rt_val_getattr_default(owner, rt_name_c("__globals__"), rt_val_none());
+        }
+        if (globals.tag == RT_T_NONE) globals = rt_val_dict(rt_dict_new());
+    }
+    if (locals.tag == RT_T_NONE) locals = rt_val_dict(rt_dict_new());
+    if (type_params.tag != RT_T_NONE) {
+        rt_dict *ld = rt_dict_new();
+        if (locals.tag == RT_T_DICT) {
+            for (int64_t i = 0; i < locals.v.d->nent; i++) {
+                if (locals.v.d->ent[i].key.tag != RT_T_DUMMY) rt_dict_set(ld, locals.v.d->ent[i].key, locals.v.d->ent[i].value);
+            }
+        }
+        rt_iter it = rt_val_iter(type_params);
+        rt_val tp;
+        while (rt_iter_next(&it, &tp)) {
+            rt_val nm = rt_val_getattr(tp, rt_name_c("__name__"));
+            if (!rt_dict_has(ld, nm)) rt_dict_set(ld, nm, tp);
+        }
+        locals = rt_val_dict(ld);
+    }
+    rt_val code = typ_fref_code(&self, 1);
+    if (!rt_eval_val_hook) return self;
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val eargs[3] = { code, globals, locals };
+        rt_val res = rt_val_call(rt_eval_val_hook(), eargs, 3);
+        rt_try_pop(&t);
+        return res;
+    }
+    rt_val exc = rt_try_caught(&t);
+    if (fmt == 3) return self;
+    rt_raise_again(exc);
+}
+
+static rt_val typ_fref_evaluate(rt_val *a, int64_t n)
+{
+    /* rt_sig: a[0]=self, a[1]=owner, a[2]=globals, a[3]=locals, a[4]=type_params, a[5]=format */
+    (void)n;
+    if (a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor 'evaluate' requires a 'ForwardRef' object");
+    rt_val owner = a[1].tag == RT_T_DUMMY ? rt_val_none() : a[1];
+    rt_val globals = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
+    rt_val locals = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
+    rt_val type_params = a[4].tag == RT_T_DUMMY ? rt_val_none() : a[4];
+    int64_t fmt = (a[5].tag == RT_T_DUMMY || a[5].tag == RT_T_NONE) ? 1 : rt_val_as_int(a[5]);
+    return typ_fref_eval_impl(a[0], owner, globals, locals, type_params, fmt);
+}
+
+static rt_val typ_fref__evaluate(rt_val *a, int64_t n)
+{
+    /* rt_sig: a[0]=self, a[1]=globalns, a[2]=localns, a[3]=type_params, a[4]=recursive_guard */
+    (void)n;
+    if (a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '_evaluate' requires a 'ForwardRef' object");
+    rt_val globals = a[1];
+    rt_val locals = a[2];
+    rt_val type_params = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
+    rt_val res = typ_fref_eval_impl(a[0], rt_val_none(), globals, locals, type_params, 1);
+    rt_raw_setattr(a[0], rt_name_c("__forward_evaluated__"), rt_val_bool(true));
+    rt_raw_setattr(a[0], rt_name_c("__forward_value__"), res);
+    return res;
 }
 
 static rt_val typ_fref_repr(rt_val *a, int64_t n)
@@ -1291,12 +1392,21 @@ static rt_val typ_fref_repr(rt_val *a, int64_t n)
     if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__repr__' requires a 'ForwardRef' object");
     rt_val arg = rt_val_getattr(a[0], rt_name_c("__forward_arg__"));
     rt_val mod = rt_val_getattr_default(a[0], rt_name_c("__forward_module__"), rt_val_none());
+    rt_val is_cls = rt_val_getattr_default(a[0], rt_name_c("__forward_is_class__"), rt_val_bool(false));
+    rt_val owner = rt_val_getattr_default(a[0], rt_name_c("__owner__"), rt_val_none());
     typ_buf b = { NULL, 0, 0 };
     typ_put_c(&b, "ForwardRef(");
     typ_put_str(&b, rt_val_repr(arg));
     if (mod.tag != RT_T_NONE) {
         typ_put_c(&b, ", module=");
         typ_put_str(&b, rt_val_repr(mod));
+    }
+    if (rt_val_truthy(is_cls)) {
+        typ_put_c(&b, ", is_class=True");
+    }
+    if (owner.tag != RT_T_NONE) {
+        typ_put_c(&b, ", owner=");
+        typ_put_str(&b, rt_val_repr(owner));
     }
     typ_put_c(&b, ")");
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
@@ -1382,6 +1492,22 @@ static rt_func typf_fref_init = {
     .fn = typ_fref_init, .name = "ForwardRef.__init__", .nparams = 2, .ndefaults = 0, .defaults = NULL,
     .pnames = fref_init_pnames, .sig = &fref_init_sig,
 };
+static const char *const fref_eval_pnames[] = { "self", "owner", "globals", "locals", "type_params", "format" };
+static const uint8_t fref_eval_kwhasdef[] = { 1, 1, 1, 1, 1 };
+static const rt_sig fref_eval_sig = { .nposonly = 1, .nkwonly = 5, .kwhasdef = fref_eval_kwhasdef };
+static rt_func typf_fref_evaluate = {
+    .fn = typ_fref_evaluate, .name = "ForwardRef.evaluate", .nparams = 1, .ndefaults = 0, .defaults = NULL,
+    .pnames = fref_eval_pnames, .sig = &fref_eval_sig,
+};
+static const char *const fref__eval_pnames[] = { "self", "globalns", "localns", "type_params", "recursive_guard" };
+static rt_val fref__eval_dflts[1] = { { RT_T_DUMMY, { 0 } } };
+static const uint8_t fref__eval_kwhasdef[] = { 1 };
+static const rt_sig fref__eval_sig = { .nposonly = 0, .nkwonly = 1, .kwhasdef = fref__eval_kwhasdef };
+static rt_func typf_fref__evaluate = {
+    .fn = typ_fref__evaluate, .name = "ForwardRef._evaluate", .nparams = 4, .ndefaults = 1, .defaults = fref__eval_dflts,
+    .pnames = fref__eval_pnames, .sig = &fref__eval_sig,
+};
+SYS_FUNC(typf_fref_code, typ_fref_code, "ForwardRef.__forward_code__");
 
 SYS_FUNC(typf_getattr_static, typ_getattr_static, "getattr_static");
 SYS_FUNC(typf_ann_type_repr, typ_ann_type_repr, "type_repr");
@@ -1529,6 +1655,7 @@ static rt_slot typ_fref_slots[] = {
     IOS("__init__", typf_fref_init), IOS("__repr__", typf_fref_repr),
     IOS("__eq__", typf_fref_eq), IOS("__hash__", typf_fref_hash),
     IOS("__or__", typf_u_or), IOS("__ror__", typf_u_ror),
+    IOS("evaluate", typf_fref_evaluate), IOS("_evaluate", typf_fref__evaluate),
 };
 static rt_class typ_forwardref_cls = {
     .name = "ForwardRef", .qual = "ForwardRef",
@@ -1601,6 +1728,7 @@ static void typ_init_classes(void)
 
     rt_class_init(&typ_forwardref_cls);
     typ_set_mod(&typ_forwardref_cls, "annotationlib");
+    io_set_prop(&typ_forwardref_cls, "__forward_code__", &typf_fref_code);
 
     rt_val amod = rt_mod_new((rt_str){ "annotationlib", 13 });
     rt_class_init(&itl_ns_class);

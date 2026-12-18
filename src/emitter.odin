@@ -38,6 +38,9 @@ em_progress_total: int
 
 em_use_native_mod :: proc(name: string) {
 	em_native_mods[name] = true
+	if name == "annotationlib" || name == "_typing" {
+		em_native_mods["_eval"] = true
+	}
 }
 
 EM_CHECK_NUM_HELPER :: `/* a Value stored into a number slot: it must be a number whose tag the slot allows (mask bits as NUM_INT 1, NUM_FLOAT 2, NUM_BOOL 4) */
