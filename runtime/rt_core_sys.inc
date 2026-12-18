@@ -117,9 +117,19 @@ static rt_val sys_exception(rt_val *a, int64_t n)
     if (n != 0) rt_fail_fmt("TypeError", "exception() takes no arguments (%lld given)", (long long)n);
     return rt_handled.tag == RT_T_OBJ ? rt_handled : rt_val_none();
 }
+static rt_val sys_exit(rt_val *a, int64_t n)
+{
+    if (n > 1) rt_fail_fmt("TypeError", "exit expected at most 1 argument, got %lld", (long long)n);
+    rt_val code = (n == 0) ? rt_val_none() : a[0];
+    rt_val e = (n == 0 || a[0].tag == RT_T_NONE) ? rt_exc_make(&rt_exc_SystemExit, 0, NULL)
+                                                 : rt_exc_make(&rt_exc_SystemExit, 1, &a[0]);
+    ntab_put((ntab **)&e.v.o->extra, rt_name_c("code"), code);
+    rt_raise_val(e);
+}
 SYS_FUNC(sysf_excepthook, sys_excepthook, "excepthook");
 SYS_FUNC(sysf_exc_info, sys_exc_info, "exc_info");
 SYS_FUNC(sysf_exception, sys_exception, "exception");
+SYS_FUNC(sysf_exit, sys_exit, "exit");
 
 static void nm_build_sys(rt_obj *m)
 {
@@ -205,6 +215,7 @@ static void nm_build_sys(rt_obj *m)
     nm_set(fl, "int_max_str_digits", rt_val_int(4300));
     nm_set(fl, "context_aware_warnings", rt_val_bool(0));
     nm_set(m, "flags", rt_val_obj(fl));
+    nm_set(m, "exit", rt_val_func(&sysf_exit));
     nm_set(m, "modules", rt_val_dict(rt_sys_modules()));
     if (rt_io_std_stream_hook) {
         nm_set(m, "stdin", rt_io_std_stream_hook(0));

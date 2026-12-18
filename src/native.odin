@@ -313,7 +313,7 @@ SYS_NATIVE_ATTRS := [?]string {
 	"builtin_module_names", "platform", "byteorder", "maxsize", "maxunicode", "hexversion", "getfilesystemencoding", "getfilesystemencodeerrors",
 	"audit", "_get_cpu_count_config", "_getframe", "_getframemodulename", "intern", "getsizeof", "warnoptions",
 	"get_int_max_str_digits", "implementation", "modules", "stdin", "stdout", "stderr",
-	"excepthook", "exc_info", "exception", "version_info", "hash_info", "float_info", "flags", "__dict__",
+	"excepthook", "exc_info", "exception", "exit", "version_info", "hash_info", "float_info", "flags", "__dict__",
 }
 
 // The attribute names of the objects sys hands out (sys.implementation.name, sys._getframe().f_locals): known attribute names for a Value receiver.
