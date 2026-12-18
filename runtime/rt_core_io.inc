@@ -1979,6 +1979,14 @@ static rt_val tio_mode_get(rt_val *a, int64_t n)
     return rt_val_getattr(t->buffer, rt_name_c("mode"));
 }
 
+static rt_val tio_mode_set(rt_val *a, int64_t n)
+{
+    rt_textio_obj *t = tio_self(a, n, "mode");
+    if (n != 2) rt_fail_fmt("TypeError", "mode setter expected 1 argument, got %lld", (long long)(n - 1));
+    t->mode_val = a[1];
+    return rt_val_none();
+}
+
 static rt_val tio_repr(rt_val *a, int64_t n)
 {
     rt_textio_obj *t = tio_self(a, n, "__repr__");
@@ -2589,6 +2597,7 @@ IOF(iof_tio_wt, tio_wt_get, "TextIOWrapper.write_through");
 IOF(iof_tio_closed, tio_closed_get, "TextIOWrapper.closed");
 IOF(iof_tio_name, tio_name_get, "TextIOWrapper.name");
 IOF(iof_tio_mode, tio_mode_get, "TextIOWrapper.mode");
+IOF(iof_tio_mode_set, tio_mode_set, "TextIOWrapper.mode");
 IOF(iof_tio_repr, tio_repr, "TextIOWrapper.__repr__");
 IOF(iof_tio_del, tio_del, "TextIOWrapper.__del__");
 
@@ -2845,7 +2854,8 @@ static void io_init_classes(void)
     io_set_prop(&io_textio_class, "write_through", &iof_tio_wt);
     io_set_prop(&io_textio_class, "closed", &iof_tio_closed);
     io_set_prop(&io_textio_class, "name", &iof_tio_name);
-    io_set_prop(&io_textio_class, "mode", &iof_tio_mode);
+    ntab_put((ntab **)&io_textio_class.extra, rt_name_c("mode"),
+             rt_property_new(sys_func_val(&iof_tio_mode), sys_func_val(&iof_tio_mode_set), rt_val_none(), rt_val_none()));
 
     io_set_prop(&io_stringio_class, "closed", &iof_sio_closed);
     io_set_prop(&io_stringio_class, "newlines", &iof_sio_newlines);
