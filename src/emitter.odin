@@ -59,6 +59,7 @@ emit_c :: proc() -> string {
 	clear(&em_cast_used)
 	clear(&em_native_mods)
 	stmts := list_get(nodes[module_root].a)
+	emf_index_tmpls()
 	prune_program()
 	emf_prepare()
 	emc_prepare()
@@ -278,22 +279,36 @@ em_gc_emit_roots :: proc() -> []string {
 	return calls[:]
 }
 
+em_tmpl_of_tm_sym: map[u32]int // tm.sym -> first index in ck_tmpls (built before prune_program)
+em_func_locals:    map[u32][dynamic]u32 // Func_Def node -> local symbol IDs in ascending order
+em_sym_names:      map[string]struct{} // intern_get(sym.name) for all non-.Invalid symbols
+em_flag_names:     map[u32]string // interned symbol name -> memoized flag C name (in c_arena)
+
+emf_index_tmpls :: proc() {
+	if em_tmpl_of_tm_sym == nil {
+		em_tmpl_of_tm_sym = make(map[u32]int, len(ck_tmpls))
+	} else {
+		clear(&em_tmpl_of_tm_sym)
+	}
+	for tm, j in ck_tmpls {
+		if tm.sym not_in em_tmpl_of_tm_sym {
+			em_tmpl_of_tm_sym[tm.sym] = j
+		}
+	}
+}
+
 // Index in ck_insts of the used instance whose Func symbol is `sym`, or -1.
 emf_inst_index :: proc(sym: u32) -> int {
-	for k := len(ck_insts) - 1; k >= 0; k -= 1 {
-		if ck_insts[k].used && ck_insts[k].sym == sym {
-			return k
-		}
+	if k, ok := ck_inst_of_sym_map[sym]; ok && ck_insts[k].used && ck_insts[k].sym == sym {
+		return k
 	}
 	return -1
 }
 
 // Index in ck_tmpls of the template of a module-level `def` node, or -1.
 emf_tmpl_of_def :: proc(def: u32) -> int {
-	for tm, k in ck_tmpls {
-		if tm.lambda_node == 0 && tm.node == def {
-			return k
-		}
+	if k, ok := ck_tmpl_of_node[def]; ok && ck_tmpls[k].lambda_node == 0 && ck_tmpls[k].node == def {
+		return k
 	}
 	return -1
 }
@@ -304,10 +319,8 @@ emf_tmpl_of_sym :: proc(sym: u32) -> int {
 	if k >= 0 {
 		return ck_insts[k].tmpl
 	}
-	for tm, j in ck_tmpls {
-		if tm.sym == sym {
-			return j
-		}
+	if j, ok := em_tmpl_of_tm_sym[sym]; ok {
+		return j
 	}
 	return -1
 }
@@ -316,6 +329,34 @@ emf_tmpl_of_sym :: proc(sym: u32) -> int {
 emf_prepare :: proc() {
 	for &inst in ck_insts {
 		inst.cname = strings.clone(inst.cname, vmem.arena_allocator(&c_arena))
+	}
+	if em_func_locals == nil {
+		em_func_locals = make(map[u32][dynamic]u32)
+	} else {
+		clear(&em_func_locals)
+	}
+	if em_sym_names == nil {
+		em_sym_names = make(map[string]struct{}, len(symbols))
+	} else {
+		clear(&em_sym_names)
+	}
+	if em_flag_names == nil {
+		em_flag_names = make(map[u32]string)
+	} else {
+		clear(&em_flag_names)
+	}
+	for sym, sid in symbols {
+		if sym.kind != .Invalid {
+			em_sym_names[intern_get(sym.name)] = {}
+		}
+		if sym.kind == .Local {
+			list := &em_func_locals[sym.func]
+			if list == nil {
+				em_func_locals[sym.func] = make([dynamic]u32, 0, 4)
+				list = &em_func_locals[sym.func]
+			}
+			append(list, u32(sid))
+		}
 	}
 }
 
@@ -1386,19 +1427,18 @@ em_num_result :: proc(t: string, res: Type_Id) -> string {
 
 // The name of the "is assigned" flag of a variable: py_<name>_set (longer when a Python name clashes with it).
 em_flag_name :: proc(symbol: u32) -> string {
-	name := intern_get(symbols[symbol].name)
+	sym_name := symbols[symbol].name
+	if cached, ok := em_flag_names[sym_name]; ok {
+		return cached
+	}
+	name := intern_get(sym_name)
 	suffix := "_set"
 	for {
 		candidate := fmt.tprintf("%s%s", name, suffix)
-		clash := false
-		for other in symbols {
-			if other.kind != .Invalid && intern_get(other.name) == candidate {
-				clash = true
-				break
-			}
-		}
-		if !clash {
-			return fmt.tprintf("py_%s", candidate)
+		if candidate not_in em_sym_names {
+			res := strings.clone(fmt.tprintf("py_%s", candidate), vmem.arena_allocator(&c_arena))
+			em_flag_names[sym_name] = res
+			return res
 		}
 		suffix = fmt.tprintf("%s_", suffix)
 	}
@@ -1547,27 +1587,27 @@ em_function :: proc(fn: u32, cname := "") {
 			em_ln("(void)", flag, ";")
 		}
 	}
-	for lsym, lid in symbols {
-		if lsym.kind != .Local || lsym.func != fn {
-			continue
-		}
-		seen := false
-		for id in declared {
-			if id == lsym.name {
-				seen = true
+	if locals, ok := em_func_locals[fn]; ok {
+		for lid in locals {
+			lsym := symbols[lid]
+			seen := false
+			for id in declared {
+				if id == lsym.name {
+					seen = true
+				}
 			}
-		}
-		if seen {
-			continue
-		}
-		append(&declared, lsym.name)
-		name := intern_get(lsym.name)
-		em_ln(em_cdecl(em_c_type(lsym.type), fmt.tprintf("%spy_%s", vol, name)), " = ", em_zero(lsym.type), ";")
-		em_ln("(void)py_", name, ";")
-		if lsym.needs_set_flag {
-			flag := em_flag_name(u32(lid))
-			em_ln(vol, "rt_bool ", flag, " = false;")
-			em_ln("(void)", flag, ";")
+			if seen {
+				continue
+			}
+			append(&declared, lsym.name)
+			name := intern_get(lsym.name)
+			em_ln(em_cdecl(em_c_type(lsym.type), fmt.tprintf("%spy_%s", vol, name)), " = ", em_zero(lsym.type), ";")
+			em_ln("(void)py_", name, ";")
+			if lsym.needs_set_flag {
+				flag := em_flag_name(lid)
+				em_ln(vol, "rt_bool ", flag, " = false;")
+				em_ln("(void)", flag, ";")
+			}
 		}
 	}
 	em_block(n.c)

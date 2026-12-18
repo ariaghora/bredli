@@ -284,24 +284,25 @@ emg_function :: proc(fn: u32, cname: string) {
 			append(&vars, Var{fmt.tprintf("rt_bool %s", em_flag_name(psym)), em_flag_name(psym), "true", "rt_bool", false})
 		}
 	}
-	for lsym, lid in symbols {
-		if lsym.kind != .Local || lsym.func != fn {
-			continue
-		}
-		seen := false
-		for id in declared {
-			if id == lsym.name {
-				seen = true
+	if locals, ok := em_func_locals[fn]; ok {
+		for lid in locals {
+			lsym := symbols[lid]
+			seen := false
+			for id in declared {
+				if id == lsym.name {
+					seen = true
+				}
 			}
-		}
-		if seen {
-			continue
-		}
-		append(&declared, lsym.name)
-		name := fmt.tprintf("py_%s", intern_get(lsym.name))
-		append(&vars, Var{em_cdecl(em_c_type(lsym.type), name), name, em_zero(lsym.type), em_c_type(lsym.type), false})
-		if lsym.needs_set_flag {
-			append(&vars, Var{fmt.tprintf("rt_bool %s", em_flag_name(u32(lid))), em_flag_name(u32(lid)), "false", "rt_bool", false})
+			if seen {
+				continue
+			}
+			append(&declared, lsym.name)
+			name := fmt.tprintf("py_%s", intern_get(lsym.name))
+			append(&vars, Var{em_cdecl(em_c_type(lsym.type), name), name, em_zero(lsym.type), em_c_type(lsym.type), false})
+			if lsym.needs_set_flag {
+				flag := em_flag_name(lid)
+				append(&vars, Var{fmt.tprintf("rt_bool %s", flag), flag, "false", "rt_bool", false})
+			}
 		}
 	}
 
