@@ -198,6 +198,7 @@ ld_env_probed:    bool
 ld_site_paths:    [dynamic]string
 ld_site_probed:   bool
 ld_ext_cache:     map[string][]string // dir -> sorted .so/.pyd filenames in that dir
+ld_dir_cache:     map[string]map[string]bool // dir -> exact-case directory entries (for case-sensitive module lookup on macOS/Windows)
 ld_guarded_depth: int // > 0 while speculatively loading a module for a guarded try/except ImportError fallback
 ld_guarded_abort: bool // set when a speculatively loaded module hits an unguarded C module or C extension
 
@@ -527,12 +528,32 @@ ld_site_dirs :: proc() -> []string {
 	return ld_site_paths[:]
 }
 
+// Check whether `entry` exists in `dir` with exact case (matching CPython importlib on case-insensitive filesystems).
+ld_dir_has_entry :: proc(dir, entry: string) -> bool {
+	scan_dir := "." if dir == "" else dir
+	set, cached := ld_dir_cache[scan_dir]
+	if !cached {
+		set = make(map[string]bool)
+		infos, err := os.read_directory_by_path(scan_dir, -1, context.allocator)
+		if err == nil {
+			for fi in infos {
+				set[fi.name] = true
+			}
+		}
+		ld_dir_cache[scan_dir] = set
+	}
+	return set[entry]
+}
+
 // Check for a compiled C extension module (`leaf.so`, `leaf.*.so`, `leaf.pyd`, `leaf.*.pyd`) inside `dir`.
 ld_find_ext_in :: proc(dir, leaf: string) -> (string, bool) {
 	for suf in ([2]string{".so", ".pyd"}) {
-		cand := strings.concatenate({ld_join(dir, leaf), suf})
-		if os.is_file(cand) {
-			return cand, true
+		name := strings.concatenate({leaf, suf})
+		if ld_dir_has_entry(dir, name) {
+			cand := ld_join(dir, name)
+			if os.is_file(cand) {
+				return cand, true
+			}
 		}
 	}
 	scan_dir := "." if dir == "" else dir
@@ -566,18 +587,23 @@ ld_find_ext_in :: proc(dir, leaf: string) -> (string, bool) {
 // C extension (leaf.so / leaf.*.so / leaf.pyd / leaf.*.pyd), or a namespace package (a folder without __init__.py).
 ld_find_in :: proc(dir, leaf: string) -> Ld_Found {
 	sub := ld_join(dir, leaf)
-	init := strings.concatenate({sub, "/__init__.py"})
-	if os.is_file(init) {
-		return Ld_Found{kind = .Package, path = init, dir = sub}
+	if ld_dir_has_entry(dir, leaf) {
+		init := strings.concatenate({sub, "/__init__.py"})
+		if ld_dir_has_entry(sub, "__init__.py") && os.is_file(init) {
+			return Ld_Found{kind = .Package, path = init, dir = sub}
+		}
 	}
-	file := strings.concatenate({sub, ".py"})
-	if os.is_file(file) {
-		return Ld_Found{kind = .File, path = file, dir = dir}
+	py_name := strings.concatenate({leaf, ".py"})
+	if ld_dir_has_entry(dir, py_name) {
+		file := ld_join(dir, py_name)
+		if os.is_file(file) {
+			return Ld_Found{kind = .File, path = file, dir = dir}
+		}
 	}
 	if ext_path, is_ext := ld_find_ext_in(dir, leaf); is_ext {
 		return Ld_Found{kind = .Extension, path = ext_path, dir = dir}
 	}
-	if os.is_dir(sub) {
+	if ld_dir_has_entry(dir, leaf) && os.is_dir(sub) {
 		return Ld_Found{kind = .Namespace, path = sub, dir = sub}
 	}
 	return Ld_Found{}
@@ -5436,6 +5462,7 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	clear(&ld_site_paths)
 	ld_site_probed = false
 	clear(&ld_ext_cache)
+	clear(&ld_dir_cache)
 	ld_guarded_depth = 0
 	ld_guarded_abort = false
 	clear(&ld_modules)
