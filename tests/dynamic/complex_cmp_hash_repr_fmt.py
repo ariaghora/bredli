@@ -25,13 +25,14 @@ print(complex(nan, 0) == complex(nan, 0), complex(nan, 0) != complex(nan, 0))
 print(complex(nan, 0) == 0, complex(0, nan) == 0, complex(0, nan) != 0)
 
 # Hash agreement with int, bool, float, big int + dict/set interop
-for n in [0, 1, -1, 42, -999999, True, False, 1.5, -2.25, 0.0, -0.0, float("inf"), float("-inf"), 10**25, -10**25]:
+for n in [0, 1, -1, 42, -999999, True, False, 1.5, -2.25, 0.0, -0.0, float("inf"), float("-inf"), 10**22, -10**22, 2**100, -(2**100)]:
     cn = complex(n, 0)
     print(hash(cn) == hash(n), hash(cn))
 print(hash(1 + 2j), hash(-3.5 + 4.25j), hash(0j), hash(1j), hash(-1j))
 
-d = {1: "one", 1.5: "half", 10**25: "big", 1 + 2j: "cx"}
-print(d[1 + 0j], d[1.5 + 0j], d[complex(10**25, 0)], d[complex(1, 2)])
+d = {1: "one", 1.5: "half", 10**22: "big10", 2**100: "big2", 1 + 2j: "cx"}
+print(d[1 + 0j], d[1.5 + 0j], d[complex(10**22, 0)], d[complex(2**100, 0)], d[complex(1, 2)])
+print(10**25 == complex(10**25, 0), 2**100 == complex(2**100, 0))
 d[1 + 0j] = "ONE"
 print(d[1], d[True], len(d))
 s = {0, 0.0, False, 0j, complex(-0.0, -0.0), 1, 1.0, 1 + 0j, 1 + 2j}

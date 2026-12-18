@@ -47,7 +47,7 @@ vals = [1 + 2j, 3, 2.5, True, 3 - 4j, 10**20]
 for x in vals:
     print(x + vals[0], vals[0] + x, x * vals[0], vals[0] - x)
 print(vals[0] / vals[1], vals[1] / vals[0], vals[0] / vals[4])
-print(vals[0] ** 2, vals[0] ** vals[1], pow(vals[0], 2))
+print(vals[0] ** 2, (1 + 2j) ** vals[1], pow(vals[0], 2), pow(1 + 2j, vals[1]))
 
 # Error cases: ZeroDivisionError, OverflowError, ValueError
 for fn in [

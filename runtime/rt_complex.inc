@@ -449,17 +449,20 @@ static rt_val cx_construct_impl(rt_val real_v, bool has_real, bool real_by_kw, r
     }
 
     rt_complex r = { 0.0, 0.0 };
+    bool r_was_complex = false;
     if (has_real) {
         rt_complex rc;
         rt_val cr;
         double rd;
         if (cx_unwrap_complex_val(real_v, &rc)) {
             r = rc;
+            r_was_complex = true;
         } else if (real_v.tag == RT_T_OBJ && rt_obj_special(real_v, "__complex__", NULL, 0, &cr)) {
             if (!cx_unwrap_complex_val(cr, &rc)) {
                 rt_fail_fmt("TypeError", "%s.__complex__() must return a complex, not %s", tag_name(real_v), tag_name(cr));
             }
             r = rc;
+            r_was_complex = true;
         } else if (cx_to_double_dunder(real_v, &rd)) {
             r.re = rd;
         } else {
@@ -471,9 +474,11 @@ static rt_val cx_construct_impl(rt_val real_v, bool has_real, bool real_by_kw, r
         double id;
         if (cx_unwrap_complex_val(imag_v, &ic)) {
             r.re -= ic.im;
-            r.im += ic.re;
+            if (r_was_complex) r.im += ic.re;
+            else r.im = ic.re;
         } else if (cx_to_double_dunder(imag_v, &id)) {
-            r.im += id;
+            if (r_was_complex) r.im += id;
+            else r.im = id;
         } else {
             rt_fail_fmt("TypeError", "complex() argument 'imag' must be a real number, not %s", tag_name(imag_v));
         }
