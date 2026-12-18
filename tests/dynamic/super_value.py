@@ -18,10 +18,11 @@ class B(A):
 
     def meta(self):
         sup = super()
+        dunder = "__"
         return (
-            getattr(sup, "__thisclass__") is B,
-            getattr(sup, "__self__") is self,
-            getattr(sup, "__self_class__") is B,
+            getattr(sup, dunder + "thisclass__") is B,
+            getattr(sup, dunder + "self__") is self,
+            getattr(sup, dunder + "self_class__") is B,
             repr(sup),
             hasattr(sup, "greet"),
             hasattr(sup, "missing_attr"),
