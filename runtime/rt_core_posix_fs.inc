@@ -246,7 +246,7 @@ static rt_val pfs_entry_test(rt_val *a, int64_t n, const char *meth, int dt_want
     pfs_entry *e;
     rt_val self = pfs_entry_fn(a, n, meth, &pfs_entry_class, &e);
     pfs_argc(meth, n - 1, 0, 1);
-    int follow = n > 1 ? rt_val_truthy(a[1]) : 1;
+    int follow = (n > 1 && a[1].tag != RT_T_DUMMY) ? rt_val_truthy(a[1]) : 1;
     if (symlink_test) follow = 0;
     if (e->d_type != DT_UNKNOWN && !(e->d_type == DT_LNK && follow)) return rt_val_bool(e->d_type == dt_want);
     struct stat st;
@@ -267,7 +267,7 @@ static rt_val pfs_entry_stat(rt_val *a, int64_t n)
     pfs_entry *e;
     rt_val self = pfs_entry_fn(a, n, "stat", &pfs_entry_class, &e);
     pfs_argc("stat", n - 1, 0, 1);
-    return pfs_entry_stat_val(e, self, n > 1 ? rt_val_truthy(a[1]) : 1);
+    return pfs_entry_stat_val(e, self, (n > 1 && a[1].tag != RT_T_DUMMY) ? rt_val_truthy(a[1]) : 1);
 }
 
 static rt_val pfs_entry_inode(rt_val *a, int64_t n)
@@ -298,10 +298,13 @@ static rt_val pfs_entry_repr(rt_val *a, int64_t n)
 
 #define PFS_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
 #define PFS_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
-PFS_FUNC(pfsf_is_dir, pfs_entry_is_dir, "DirEntry.is_dir");
-PFS_FUNC(pfsf_is_file, pfs_entry_is_file, "DirEntry.is_file");
+static const char *const pfs_follow_pnames[] = { "self", "follow_symlinks" };
+static const uint8_t pfs_follow_kwdef[1] = { 1 };
+static const rt_sig pfs_follow_sig = { .nposonly = 1, .nkwonly = 1, .kwhasdef = pfs_follow_kwdef };
+static rt_func pfsf_is_dir = { .fn = pfs_entry_is_dir, .name = "DirEntry.is_dir", .nparams = 1, .pnames = pfs_follow_pnames, .sig = &pfs_follow_sig };
+static rt_func pfsf_is_file = { .fn = pfs_entry_is_file, .name = "DirEntry.is_file", .nparams = 1, .pnames = pfs_follow_pnames, .sig = &pfs_follow_sig };
 PFS_FUNC(pfsf_is_symlink, pfs_entry_is_symlink, "DirEntry.is_symlink");
-PFS_FUNC(pfsf_entry_stat, pfs_entry_stat, "DirEntry.stat");
+static rt_func pfsf_entry_stat = { .fn = pfs_entry_stat, .name = "DirEntry.stat", .nparams = 1, .pnames = pfs_follow_pnames, .sig = &pfs_follow_sig };
 PFS_FUNC(pfsf_inode, pfs_entry_inode, "DirEntry.inode");
 PFS_FUNC(pfsf_entry_fspath, pfs_entry_fspath, "DirEntry.__fspath__");
 PFS_FUNC(pfsf_entry_repr, pfs_entry_repr, "DirEntry.__repr__");
