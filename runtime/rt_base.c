@@ -108,9 +108,6 @@ void rt_init(void)
     rt_nest = 0;
     out_len = 0;
     io_stdout_dirty = 0;
-    rt_finalizing = 0;
-    rt_agen_firstiter = rt_val_none();
-    rt_agen_finalizer = rt_val_none();
     stack_setup();
     rt_gc_set_stack_base(&probe);
 }
