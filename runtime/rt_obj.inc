@@ -961,6 +961,10 @@ bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL
                 return true;
             }
             if (object_attr(recv, n, probe, out)) return true;
+            if (rt_cls_ops) {
+                rt_val pv = rt_cls_ops->pl_self(recv);
+                if (pv.tag != RT_T_OBJ && builtin_attr(pv, n, probe ? NULL : out)) return true;
+            }
             rt_val ga;
             if (cls_live && mro_method(recv.v.o->cls, rt_name_c("__getattr__"), &ga)) {
                 rt_val arg = rt_val_str(n->s);

@@ -73,7 +73,7 @@ pm_note_class :: proc(name: u32, body: u32) {
 
 pm_is_builtin_class :: proc(id: u32) -> bool {
 	switch intern_get(id) {
-	case "bool", "bytearray", "bytes", "dict", "float", "frozenset", "int", "list", "set", "str", "tuple":
+	case "bool", "bytearray", "bytes", "complex", "dict", "float", "frozenset", "int", "list", "set", "str", "tuple":
 		return true
 	}
 	return false

@@ -599,7 +599,7 @@ ck_copy_node :: proc(n: u32) -> u32 {
 	}
 	c := nodes[n]
 	c.type = TY_INVALID
-	c.flags = c.flags & {.Global_Target} // a `global` target stays one in the copy (closures.odin)
+	c.flags = c.flags & {.Global_Target, .Big_Lit, .Imag_Lit} // parser/closure flags that belong to the AST node stay in the copy
 	#partial switch c.kind {
 	case .Name:
 		c.b = 0
@@ -6594,6 +6594,10 @@ ck_attr_builtin :: proc(n: u32, b: Builtin, fname: string) -> Type_Id {
 		#partial switch types[ot].kind {
 		case .None, .Bool, .Int, .Float, .Str, .List, .Dict, .Tuple, .Num:
 			builtin_recv = true
+		case .Value:
+			if ot == TY_COMPLEX {
+				builtin_recv = true
+			}
 		}
 		if nodes[args[1]].kind == .Str_Lit {
 			text := intern_get(nodes[args[1]].a)
