@@ -4698,7 +4698,7 @@ ld_const_expr :: proc(n: u32) -> bool {
 	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit:
 		return true
 	case .Name:
-		return name_is_hidden_default(nd.a)
+		return name_is_hidden_default(nd.a) || nd.a == intern("Ellipsis")
 	case .Unary:
 		return ld_const_expr(nd.a)
 	case .Tuple_Display:
@@ -4742,7 +4742,7 @@ ld_check_hoistable :: proc(n: u32) {
 					ok = false
 				}
 			case .Expr_Stmt:
-				if nodes[sd.a].kind != .Str_Lit {
+				if nodes[sd.a].kind != .Str_Lit && !(nodes[sd.a].kind == .Name && nodes[sd.a].a == intern("Ellipsis")) {
 					ok = false
 				}
 			case .Assign:
