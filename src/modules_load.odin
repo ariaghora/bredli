@@ -915,6 +915,25 @@ ld_note_all :: proc(mi: int, value: u32) {
 	ld_modules[mi].has_all = true
 }
 
+ld_note_all_extend :: proc(mi: int, value: u32) {
+	if !ld_modules[mi].has_all || ld_modules[mi].all_bad {
+		ld_modules[mi].all_bad = true
+		return
+	}
+	vn := nodes[value]
+	if vn.kind != .List_Display && vn.kind != .Tuple_Display {
+		ld_modules[mi].all_bad = true
+		return
+	}
+	for item in list_get(vn.a) {
+		if nodes[item].kind != .Str_Lit {
+			ld_modules[mi].all_bad = true
+			return
+		}
+		append(&ld_modules[mi].all_names, nodes[item].a)
+	}
+}
+
 ld_static_names :: proc(mi: int, ref: u32) {
 	all_id := intern("__all__")
 	for stmt in list_get(ref) {
@@ -938,14 +957,25 @@ ld_static_names :: proc(mi: int, ref: u32) {
 		case .Aug_Assign:
 			ld_static_target(mi, nd.a)
 			if nodes[nd.a].kind == .Name && nodes[nd.a].a == all_id {
-				ld_modules[mi].all_bad = true
+				if nd.op == .Add {
+					ld_note_all_extend(mi, nd.b)
+				} else {
+					ld_modules[mi].all_bad = true
+				}
 			}
 		case .Expr_Stmt:
 			if nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Attribute {
 				recv := nodes[nodes[nd.a].a].a
 				meth := intern_get(nodes[nodes[nd.a].a].b)
-				if nodes[recv].kind == .Name && nodes[recv].a == all_id && (meth == "extend" || meth == "append") && ld_in_lib(ld_modules[mi].path) {
-					ld_modules[mi].all_bad = true
+				if nodes[recv].kind == .Name && nodes[recv].a == all_id && (meth == "extend" || meth == "append") {
+					cargs := list_get(nodes[nd.a].b)
+					if meth == "extend" && len(cargs) == 1 && nodes[nd.a].c == 0 && (nodes[cargs[0]].kind == .List_Display || nodes[cargs[0]].kind == .Tuple_Display) {
+						ld_note_all_extend(mi, cargs[0])
+					} else if meth == "append" && len(cargs) == 1 && nodes[nd.a].c == 0 && nodes[cargs[0]].kind == .Str_Lit && ld_modules[mi].has_all && !ld_modules[mi].all_bad {
+						append(&ld_modules[mi].all_names, nodes[cargs[0]].a)
+					} else if ld_in_lib(ld_modules[mi].path) {
+						ld_modules[mi].all_bad = true
+					}
 				}
 			}
 		case .For:
@@ -1025,6 +1055,17 @@ ld_defines :: proc(mi: int, name: u32, depth: int) -> bool {
 // Returns 1 (always false), 2 (always true), or 0 (not recognized).
 ld_version_guard :: proc(cond: u32) -> int {
 	nd := nodes[cond]
+	// `hasattr(socket, 'AF_UNIX')` (e.g. Lib/asyncio/streams.py:11)
+	if nd.kind == .Call && nd.c == 0 && nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "hasattr" {
+		hargs := list_get(nd.b)
+		if len(hargs) == 2 && nodes[hargs[0]].kind == .Name && intern_get(nodes[hargs[0]].a) == "socket" && nodes[hargs[1]].kind == .Str_Lit && intern_get(nodes[hargs[1]].a) == "AF_UNIX" {
+			when ODIN_OS == .Windows {
+				return 1
+			} else {
+				return 2
+			}
+		}
+	}
 	if nd.kind != .Compare {
 		return 0
 	}
@@ -3801,6 +3842,25 @@ ld_compute_native :: proc(mi: int, site: ^Ld_Site, b: Ld_Bind) {
 }
 
 ld_compute_site :: proc(mi: int, stmt: u32, site: ^Ld_Site) {
+	// In CPython, importing a submodule binds its leaf name on the parent package (e.g. `from .base_events import *` in asyncio/__init__.py binds `base_events`).
+	if ld_modules[mi].is_package {
+		for t in site.chain {
+			cur := t
+			for cur >= 0 && ld_modules[cur].parent != mi {
+				cur = ld_modules[cur].parent
+			}
+			if cur >= 0 && ld_modules[cur].parent == mi {
+				tname := ld_modules[cur].name_text
+				dot := strings.last_index_byte(tname, '.')
+				leaf_id := intern(tname[dot + 1:] if dot >= 0 else tname)
+				if !(leaf_id in ld_modules[mi].exports) && !(leaf_id in ld_modules[mi].defined) {
+					if _, exists := ld_modules[mi].user_aliases[leaf_id]; !exists {
+						ld_modules[mi].user_aliases[leaf_id] = cur
+					}
+				}
+			}
+		}
+	}
 	for b in site.binds {
 		switch b.kind {
 		case .Alias:
