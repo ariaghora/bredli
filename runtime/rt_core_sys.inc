@@ -222,6 +222,8 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "executable", sys_cstr(""));
     nm_set(m, "maxunicode", rt_val_int(1114111));
     nm_set(m, "hexversion", rt_val_int(0x30f03f0));
+    nm_set(m, "version", sys_cstr("3.15.3 (main, Canopy) [C11]"));
+    nm_set(m, "abiflags", sys_cstr(""));
     nm_set(m, "getfilesystemencoding", sys_func_val(&sysf_getfilesystemencoding));
     nm_set(m, "getfilesystemencodeerrors", sys_func_val(&sysf_getfilesystemencodeerrors));
     nm_set(m, "audit", sys_func_val(&sysf_audit));
@@ -263,6 +265,12 @@ static void nm_build_sys(rt_obj *m)
     nm_set(hinfo, "seed_bits", rt_val_int(128));
     nm_set(hinfo, "cutoff", rt_val_int(0));
     nm_set(m, "hash_info", rt_val_obj(hinfo));
+    rt_obj *iinfo = rt_obj_new(&itl_ns_class, sizeof(rt_obj));
+    nm_set(iinfo, "bits_per_digit", rt_val_int(30));
+    nm_set(iinfo, "sizeof_digit", rt_val_int(4));
+    nm_set(iinfo, "default_max_str_digits", rt_val_int(4300));
+    nm_set(iinfo, "str_digits_check_threshold", rt_val_int(640));
+    nm_set(m, "int_info", rt_val_obj(iinfo));
     rt_obj *finfo = rt_obj_new(&itl_ns_class, sizeof(rt_obj));
     nm_set(finfo, "max", rt_val_float(1.7976931348623157e+308));
     nm_set(finfo, "max_exp", rt_val_int(1024));

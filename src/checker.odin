@@ -2631,7 +2631,7 @@ ck_sys_attr :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 		fatal(nd.pos, "cannot %s 'sys.%s': the sys module cannot be modified", "assign to" if mode == .Store else "delete", text)
 	}
 	if nd.b != ck_nm.argv {
-		if native_sys_has(text) && ((text != "executable" && text != "path") || ld_pos_is_lib_or_tp(nd.pos)) {
+		if ld_pos_is_lib_or_tp(nd.pos) || (native_sys_has(text) && text != "executable" && text != "path") {
 			nodes[nd.a].b = 0
 			nodes[nd.a].type = TY_INVALID
 			nodes[n].d = ATTR_NATIVE
@@ -5117,7 +5117,7 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 		if callee.b == ck_nm.argv {
 			fatal(callee.pos, "'sys.argv' is a list, not a function: it cannot be called, and only len(sys.argv), sys.argv[k] and sys.argv[k:...] with a literal k >= 1 are supported")
 		}
-		if native_sys_has(text) {
+		if ld_pos_is_lib_or_tp(callee.pos) || native_sys_has(text) {
 			return ck_dynamic_call(n)
 		}
 		fatal(callee.pos, "'sys.%s(...)' is not supported: sys offers argv (only as len(sys.argv), sys.argv[k] or sys.argv[k:...] with a literal k >= 1) and %s", text, native_sys_list())
