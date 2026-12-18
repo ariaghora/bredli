@@ -45,13 +45,8 @@ static void wrn_ensure_roots(void)
 
 static void wrn_dict_clear(rt_dict *d)
 {
-    d->len = 0;
-    d->nent = 0;
-    d->cap = 0;
-    d->mask = 0;
-    d->ent = NULL;
-    d->idx = NULL;
-    d->keykind = 0;
+    rt_dict *fresh = rt_dict_new();
+    *d = *fresh;
 }
 
 static rt_val wrn_cv_get(rt_val *a, int64_t n)
