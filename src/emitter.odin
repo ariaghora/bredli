@@ -3470,7 +3470,7 @@ em_method_call :: proc(n: Node) -> string {
 		atoms[k] = em_lower(arg)
 	}
 	rk := types[recv_t].kind
-	if Method(n.d) == .Value_Method && n.e == 0 && (rk == .Str || rk == .List || rk == .Dict || rk == .Tuple || rk == .Int || rk == .Bool || (rk == .Value && n.c != 0)) {
+	if Method(n.d) == .Value_Method && n.e == 0 && (rk == .Str || rk == .List || rk == .Dict || rk == .Tuple || rk == .Int || rk == .Bool || rk == .Float || rk == .Num || (rk == .Value && n.c != 0)) {
 		return em_typed_method_call(n, recv, recv_t, atoms)
 	}
 	if n.e == 0 && rk != .Value && rk != .Num && rk != .Instance {
