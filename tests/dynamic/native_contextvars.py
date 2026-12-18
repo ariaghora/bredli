@@ -13,7 +13,7 @@ except LookupError:
     print("missing: LookupError")
 
 t1 = v1.set(42)
-print("set:", v1.get(), t1.var is v1, t1.old_value is contextvars.Token.MISSING)
+print("set:", v1.get(), t1.var == v1, t1.old_value == contextvars.Token.MISSING)
 t2 = v1.set(99)
 print("set2:", v1.get(), t2.old_value)
 v1.reset(t2)

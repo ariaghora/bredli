@@ -3333,6 +3333,14 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 		mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mkmod")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern(ld_shown_name(target))})})})
 		append(&if_body, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = m_name}), b = mk}))
 		append(&if_body, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name, flags = {.Global_Target}}), b = node_add(Node{kind = .Name, pos = pos, a = m_name})}))
+		if rec.path != "" && !rec.is_namespace {
+			sa_file := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("setattr")}), b = list_add([]u32{
+				node_add(Node{kind = .Name, pos = pos, a = m_name}),
+				node_add(Node{kind = .Str_Lit, pos = pos, a = intern("__file__")}),
+				node_add(Node{kind = .Str_Lit, pos = pos, a = intern(rec.path)}),
+			})})
+			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa_file}))
+		}
 		for nat in rec.native_stars {
 			ntext := intern_get(nat)
 			alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))

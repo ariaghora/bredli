@@ -32,7 +32,7 @@ d: dict[object, str] = {}
 d[slice(None, None, None), 0] = "dict-hit"
 print(d[:, 0])
 
-xs = [[1, 2], [3, 4]]
+xs: object = [[1, 2], [3, 4]]
 try:
     _ = xs[0:1, 0]
 except TypeError as e:
