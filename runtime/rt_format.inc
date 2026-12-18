@@ -722,10 +722,9 @@ rt_str rt_val_format(rt_val v, rt_str spec)
     case RT_T_STR:
         return rt_fmt_str(*v.v.s, spec);
     case RT_T_OBJ: {
-        rt_slot *sl = rt_class_slot(v.v.o->cls, rt_name_c("__format__"));
-        if (sl && sl->set) {
-            rt_val arg = rt_val_str(spec);
-            rt_val r = rt_obj_call_slot(v.v.o, sl, &arg, 1);
+        rt_val arg = rt_val_str(spec);
+        rt_val r;
+        if (rt_obj_special(v, "__format__", &arg, 1, &r)) {
             if (r.tag != RT_T_STR) {
                 rt_str tn = rt_val_type_name(r);
                 rt_fail_fmt("TypeError", "__format__ must return a str, not %.*s", (int)tn.len, tn.p);
