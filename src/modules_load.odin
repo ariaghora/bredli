@@ -5043,9 +5043,25 @@ rw_assign_target :: proc(t: u32) {
 		rw_expr(nd.b)
 		return
 	}
+	if nd.kind == .Tuple_Display || nd.kind == .List_Display {
+		for item in list_get(nd.a) {
+			rw_assign_target(item)
+		}
+		return
+	}
+	if nd.kind == .Starred {
+		rw_assign_target(nd.a)
+		return
+	}
 	if nd.kind == .Attribute {
 		if target, is_module := rw_module_ref(nd.a); is_module {
-			if _, found := ld_modules[target].exports[nd.b]; !found {
+			if exp, found := ld_modules[target].exports[nd.b]; found {
+				if exp.kind == .Global {
+					flags := Node_Flags{.Global_Target} if rw_in_func != 0 else {}
+					nodes[t] = Node{kind = .Name, pos = nd.pos, a = exp.mangled, flags = flags}
+					return
+				}
+			} else {
 				ld_modules[target].dyn_attrs[nd.b] = true
 				mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mod")})
 				rw_module_value(mod_call, target)
@@ -5095,7 +5111,7 @@ rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: b
 		}
 		append(out, n)
 	case .Aug_Assign:
-		rw_expr(nd.a)
+		rw_assign_target(nd.a)
 		rw_expr(nd.b)
 		append(out, n)
 	case .If:
