@@ -3652,16 +3652,18 @@ ld_site_assigns :: proc(stmt: u32, out: ^[dynamic]u32) {
 ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32, in_place: bool) {
 	pos := nodes[stmt].pos
 	text := intern_get(b.native)
-	if b.attr == 0 && !b.star && native_module_known(text) && (b.name in ld_modules[site.mi].defined) {
+	if b.attr == 0 && !b.star && native_module_known(text) && (rw_in_func != 0 || (b.name in ld_modules[site.mi].defined)) {
 		alias_nm := intern(strings.concatenate({"__canopy_natmod_", text}))
 		key := fmt.tprintf("%s|0|%d|false", text, alias_nm)
 		if !ld_native_done[key] {
 			ld_native_done[strings.clone(key)] = true
 			append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{b.native, alias_nm})}))
 		}
-		dest := ld_modules[site.mi].rename[b.name]
-		if dest == 0 {
-			dest = b.name
+		dest := b.name
+		if rw_in_func == 0 {
+			if r := ld_modules[site.mi].rename[b.name]; r != 0 {
+				dest = r
+			}
 		}
 		append(out, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = dest}), b = node_add(Node{kind = .Name, pos = pos, a = alias_nm})}))
 		return
