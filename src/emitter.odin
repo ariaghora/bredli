@@ -2550,7 +2550,7 @@ em_binop :: proc(op: Op, l: string, lt: Type_Id, r: string, rt: Type_Id, res: Ty
 		// printf-style formatting: the same runtime code as a Value % x whose left operand turns out to be a str
 		return em_temp(TY_STR, fmt.tprintf("rt_str_format(%s, %s)", l, em_box(r, rt)))
 	}
-	if em_is_dyn(lt) || em_is_dyn(rt) || (op == .Mul && ((lt == TY_STR && types[rt].kind == .Num) || (types[lt].kind == .Num && rt == TY_STR))) {
+	if em_is_dyn(lt) || em_is_dyn(rt) || (op == .Pow && res == TY_VALUE) || (op == .Mul && ((lt == TY_STR && types[rt].kind == .Num) || (types[lt].kind == .Num && rt == TY_STR))) {
 		return em_dyn_binop(op, l, lt, r, rt, res)
 	}
 	lk := types[lt].kind

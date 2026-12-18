@@ -650,6 +650,7 @@ rt_val rt_val_pow(rt_val a, rt_val b)
         if (!intpath) {
             double x = rt_num_to_float(a), y = rt_num_to_float(b);
             if (x < 0 && isfinite(x) && isfinite(y) && y != floor(y)) {
+                if (rt_complex_ops) return rt_complex_ops->pow(a, b);
                 if (isinf(pow(fabs(x), y))) rt_fail("OverflowError", "complex exponentiation");
                 rt_fail("NotImplementedError", "a complex result of ** is not supported");
             }

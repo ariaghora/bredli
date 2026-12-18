@@ -4055,6 +4055,9 @@ ck_pow_type :: proc(lt, rt: Type_Id, lhs, rhs: u32, pos: u32) -> Type_Id {
 			exponent_ok = !exp_is_float || math.floor(exp_float) == exp_float
 		}
 		if !base_ok && !exponent_ok {
+			if ld_pos_is_lib_or_tp(pos) {
+				return TY_VALUE
+			}
 			return ck_unsupported(pos, "** with a float operand needs a non-negative literal base or a constant whole-number exponent (a negative base with a fractional exponent is a complex number in Python)")
 		}
 	}
