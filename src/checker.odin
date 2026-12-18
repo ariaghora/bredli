@@ -2230,6 +2230,11 @@ ck_annotation_sub :: proc(n: u32) -> Type_Id {
 			fatal(nd.pos, "Optional[...] takes exactly one type argument")
 		}
 		result = TY_VALUE
+	} else if intern_get(obj.a) == "type" {
+		if count != 1 {
+			fatal(nd.pos, "type[...] takes exactly one type argument")
+		}
+		result = TY_VALUE
 	} else {
 		fatal(nd.pos, "unsupported type annotation '%s[...]': only int, float, bool, str, None, list, dict, tuple, Union[...], Optional[...] and X | Y are supported types", intern_get(obj.a))
 	}
@@ -2254,7 +2259,7 @@ ck_pep604_type_expr :: proc(n: u32) -> bool {
 			return true
 		}
 		if nd.a == ck_nm.list || nd.a == ck_nm.dict || nd.a == ck_nm.tuple || nd.a == ck_nm.set_ ||
-		   nd.a == ck_nm.frozenset_ {
+		   nd.a == ck_nm.frozenset_ || intern_get(nd.a) == "type" {
 			return true
 		}
 		_, is_class := ck_class_ids[nd.a]
@@ -2297,7 +2302,7 @@ ck_annotation :: proc(n: u32) -> Type_Id {
 				result = TY_COMPLEX
 			} else if cid, is_class := ck_class_ids[nd.a]; is_class {
 				result = classes[cid].inst_type
-			} else if ck_is_exc_name(intern_get(nd.a)) || intern_get(nd.a) == "object" || intern_get(nd.a) == "bytes" || intern_get(nd.a) == "bytearray" || intern_get(nd.a) == "memoryview" {
+			} else if ck_is_exc_name(intern_get(nd.a)) || intern_get(nd.a) == "object" || intern_get(nd.a) == "type" || intern_get(nd.a) == "bytes" || intern_get(nd.a) == "bytearray" || intern_get(nd.a) == "memoryview" {
 				result = TY_VALUE
 			} else if nd.a == ck_nm.union_ || nd.a == ck_nm.optional {
 				ck_typing_check(nd)
