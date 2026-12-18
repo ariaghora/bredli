@@ -238,6 +238,36 @@ static int f3_dir_cmp(const void *x, const void *y)
     return strcmp((*(const rt_name *const *)x)->s.p, (*(const rt_name *const *)y)->s.p);
 }
 
+static int f3_str_cmp(const void *x, const void *y)
+{
+    const rt_str *a = (const rt_str *)x, *b = (const rt_str *)y;
+    int64_t m = a->len < b->len ? a->len : b->len;
+    int c = m ? memcmp(a->p, b->p, (size_t)m) : 0;
+    return c ? c : (a->len < b->len ? -1 : a->len > b->len ? 1 : 0);
+}
+
+rt_val rt_f3_dir_dict(rt_val d)
+{
+    rt_iter it = rt_val_iter(d);
+    int64_t cap = 16, count = 0;
+    rt_str *arr = rt_alloc((size_t)cap * sizeof *arr);
+    rt_val k;
+    while (rt_iter_next(&it, &k)) {
+        if (k.tag != RT_T_STR) continue;
+        if (count >= cap) {
+            cap *= 2;
+            rt_str *na = rt_alloc((size_t)cap * sizeof *na);
+            memcpy(na, arr, (size_t)count * sizeof *arr);
+            arr = na;
+        }
+        arr[count++] = *k.v.s;
+    }
+    if (count > 1) qsort(arr, (size_t)count, sizeof *arr, f3_str_cmp);
+    rt_list *l = rt_list_new();
+    for (int64_t i = 0; i < count; i++) rt_list_append(l, rt_val_str(arr[i]));
+    return rt_val_list(l);
+}
+
 /* dir(m) of a native module: the sorted names of its attributes (os.py: `[n for n in dir(module) if n[0] != '_']`). The names an instance or a
  * class has through its class are not listed: any other receiver raises NotImplementedError (docs/GAPS.md). */
 rt_val rt_f3_dir(rt_val *a, int64_t n)

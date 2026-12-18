@@ -308,6 +308,7 @@ emg_function :: proc(fn: u32, cname: string) {
 
 	em_tmp = 0
 	em_ret = TY_VALUE
+	em_cur_func = fn
 	em_vol_temps = em_has_try(n.c)
 	em_gen = Em_Gen{active = true}
 	em_gen.frame_temps = gen_nested[n.a]
@@ -323,6 +324,7 @@ emg_function :: proc(fn: u32, cname: string) {
 	body := strings.clone(string(em_out.buf[mark:]), context.temp_allocator)
 	resize(&em_out.buf, mark)
 	em_gen.active = false
+	em_cur_func = 0
 	body = emg_finish(body)
 
 	em_ind = 0

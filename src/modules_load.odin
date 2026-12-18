@@ -2663,7 +2663,7 @@ ld_scan_expr :: proc(n: u32) {
 	case .Name:
 		ld_refs[nd.a] = true
 		ld_mod_refs[ld_ref_key(max(ld_cur, 0), nd.a)] = true
-		if (intern_get(nd.a) == "globals" || intern_get(nd.a) == "locals") && !ld_in_all_assign {
+		if (intern_get(nd.a) == "globals" || intern_get(nd.a) == "locals" || intern_get(nd.a) == "dir") && !ld_in_all_assign {
 			if ld_globals_mods == nil {
 				ld_globals_mods = make(map[int]bool)
 			}

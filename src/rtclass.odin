@@ -444,6 +444,9 @@ p_body_has_class :: proc() -> bool {
 			if (stmt_start && (p_tok_text(i) == "class" || (depth == 1 && rtc_body_stmt_keyword(p_tok_text(i))))) || rtc_marker_name(p_tok_text(i)) {
 				return true
 			}
+			if depth == 1 && p_tok_text(i) == "dir" && p_tok_kind(i + 1) == .Op && p_tok_text(i + 1) == "(" && p_tok_kind(i + 2) == .Op && p_tok_text(i + 2) == ")" {
+				return true
+			}
 			if stmt_start && depth == 1 {
 				txt := p_tok_text(i)
 				if txt == "def" && p_tok_kind(i + 1) == .Name {

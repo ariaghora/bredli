@@ -1130,6 +1130,31 @@ check :: proc() {
 		ck_check_module()
 		free_all(context.temp_allocator)
 		ck_collect_lib_global_targets()
+		if len(ck_dir_mods) > 0 {
+			for &sym in symbols {
+				if sym.kind != .Global {
+					continue
+				}
+				sname := intern_get(sym.name)
+				owner := 0
+				if strings.has_prefix(sname, "__canopy_m") {
+					rest := sname[len("__canopy_m"):]
+					j := 0
+					for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+						owner = owner * 10 + int(rest[j] - '0')
+						j += 1
+					}
+					if j == 0 || j >= len(rest) || rest[j] != '_' {
+						owner = -1
+					}
+				} else if strings.has_prefix(sname, "__canopy_") || strings.has_prefix(sname, "__genexpr_") || strings.has_prefix(sname, "__comp_") {
+					owner = -1
+				}
+				if owner >= 0 && ck_dir_mods[owner] {
+					sym.needs_set_flag = true
+				}
+			}
+		}
 		for i := 0; i < len(ck_funcs); i += 1 {
 			if progress_stage_due() {
 				progress_stage_update("%s: %d/%d functions", ck_round_label(round), i + 1, len(ck_funcs))
@@ -1363,6 +1388,8 @@ ck_init :: proc() {
 	ck_slot_names = make(map[u32]bool)
 	ck_rt_errors = make(map[u32]Ck_Rt_Error)
 	ck_slot_forced = make(map[u32]bool)
+	ck_dir_funcs = make(map[u32]bool)
+	ck_dir_mods = make(map[int]bool)
 	for entry in CK_BUILTINS {
 		sym := sym_add(Symbol{name = u32(entry.name), kind = .Builtin, builtin = entry.builtin})
 		append(&ck_builtin_ids, [2]u32{u32(entry.name), sym})
@@ -2955,6 +2982,13 @@ ck_check_func :: proc(fi: int) {
 			fatal(node.pos, "missing return statement: function '%s' must return a value of type %s on every path", intern_get(node.a), type_name(ck_cur_ret))
 		}
 	}
+	if ck_dir_funcs[fn.node] {
+		for _, lsym in ck_locals {
+			if symbols[lsym].kind == .Local {
+				symbols[lsym].needs_set_flag = true
+			}
+		}
+	}
 	if ck_spec && ck_strict {
 		// a local that only dead (pruned) code assigns still gets a type
 		for i in int(ck_flow_base) ..< len(symbols) {
@@ -3285,6 +3319,8 @@ ck_eval_symbol :: proc(name: u32, allow_import: bool = false) -> (u32, bool) {
 }
 
 ck_cbody_ns_sym: u32
+ck_dir_funcs: map[u32]bool // Func_Def nodes calling 0-arg dir(): all locals need needs_set_flag
+ck_dir_mods:  map[int]bool // module indices whose module-level code calls 0-arg dir(): all globals need needs_set_flag
 
 ck_has_prefix :: proc(s, p: string) -> bool {
 	return len(s) >= len(p) && s[:len(p)] == p

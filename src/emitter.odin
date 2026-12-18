@@ -25,6 +25,7 @@ em_append_aug: bool // lowering `x += v`: a `+` of strings or Values grows its l
 em_append_target: string // C name of x while the value of `x = x + a + ...` is lowered, else ""
 em_append_last: string // the temp that holds the result of the last append of that chain, the left operand of the next `+`
 em_ret: Type_Id // return type of the C function being emitted
+em_cur_func: u32 // Func_Def node currently being emitted (0 at module level)
 em_ctx: [dynamic]Em_Ctx // the loops and `try` regions around the statement being emitted, innermost last
 em_sig_volatile: bool // em_signature declares the parameters volatile (the function has a `try`, so it calls setjmp)
 em_vol_temps: bool // the temporaries of the code being emitted are volatile too (a function or `main` with a `try`): GCC's -Wclobbered reports every non-volatile local that is live across setjmp
@@ -1577,6 +1578,7 @@ em_function :: proc(fn: u32, cname := "") {
 	ft := types[n.type]
 	em_tmp = 0
 	em_ret = ft.a
+	em_cur_func = fn
 	em_sig_volatile = em_has_try(n.c)
 	em_vol_temps = em_sig_volatile
 	em_ln(em_signature(fn, cname), " {")
@@ -1627,6 +1629,7 @@ em_function :: proc(fn: u32, cname := "") {
 		}
 	}
 	em_block(n.c)
+	em_cur_func = 0
 	em_cbody_ns_sym = 0
 	em_vol_temps = false
 	#partial switch types[ft.a].kind {
