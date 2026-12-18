@@ -4546,14 +4546,14 @@ rw_site :: proc(n: u32, out: ^[dynamic]u32, depth: int) {
 				append(out, ld_import_check(pos, b.target, b.attr, ld_partial_text(rec, b.attr)))
 				continue
 			}
-			if ld_in_lib(ld_modules[rw_mi].path) && ld_in_lib(rec.path) {
+			if ld_allows_c_fallback(rw_mi) && ld_allows_c_fallback(b.target) {
 				continue
 			}
 			fatal(pos, "'from %s import %s' is in a cycle of imports that includes a module whose body runs at the first import that executes (an import inside a function, an if, a loop or an except block): which module of the cycle is partly run when this statement runs is only known at run time, and canopy keeps the run-time record of what a module has bound only for the variables of a module that itself runs at the first import that executes", rec.name_text, intern_get(b.attr))
 		}
 		if exp, found := rec.exports[b.attr]; found && rec.expanding && exp.order > rec.progress {
 			if run_time_order {
-				if ld_in_lib(ld_modules[rw_mi].path) && ld_in_lib(rec.path) {
+				if ld_allows_c_fallback(rw_mi) && ld_allows_c_fallback(b.target) {
 					continue
 				}
 				fatal(pos, "'from %s import %s' runs while '%s' is partly run, and where the body of this module runs is decided at run time: canopy cannot tell whether '%s' is already bound", rec.name_text, intern_get(b.attr), rec.name_text, intern_get(b.attr))
