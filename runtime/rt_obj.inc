@@ -373,7 +373,7 @@ static bool descr_del(rt_obj *o, const rt_name *name);
 
 static rt_val bind_func(rt_val self, rt_val v)
 {
-    if (v.tag == RT_T_FUNC) return v.v.fn->no_bind ? v : rt_bound_new(self, v);
+    if (v.tag == RT_T_FUNC) return (v.v.fn->has_env & RT_FUNC_NOBIND) ? v : rt_bound_new(self, v);
     if (v.tag == RT_T_OBJ) {
         if (descr_live && descr_kind(v) != 0) return descr_get(v, self, true, self.v.o->cls);
         rt_val get_fn;
@@ -427,7 +427,7 @@ static _Noreturn void arg_count_fail(const rt_func *fn, int64_t nargs)
 /* the C function of a function value; a closure gets its environment in front of the arguments */
 static rt_val invoke_func(const rt_func *fn, rt_val *args, int64_t nargs)
 {
-    if (!fn->has_env) return fn->fn(args, nargs);
+    if (!(fn->has_env & 1)) return fn->fn(args, nargs);
     rt_val stack[8];
     rt_val *buf = nargs < 8 ? stack : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
     buf[0] = fn->env;
@@ -1147,7 +1147,7 @@ rt_val rt_super_call(rt_class *cls, rt_val self, const rt_name *n, rt_val *args,
     if (super_find(cls, self, n, &fn, &bind)) {
         if (self.tag == RT_T_CLASS && !(cls_live && !rt_class_is_subclass(self.v.c, cls))) return rt_val_call(super_class_get(self, fn), args, nargs);
         if (descr_live && descr_kind(fn) != 0) return rt_val_call(bind_func(self, fn), args, nargs);
-        if (fn.tag == RT_T_FUNC && fn.v.fn->no_bind) return rt_val_call(fn, args, nargs);
+        if (fn.tag == RT_T_FUNC && (fn.v.fn->has_env & RT_FUNC_NOBIND)) return rt_val_call(fn, args, nargs);
         return call_self(fn, self, args, nargs);
     }
     if (rt_cls_ops) {
@@ -2037,7 +2037,7 @@ rt_val rt_obj_call_method(rt_val recv, const rt_name *n, rt_val *args, int64_t n
         rt_val f;
         bool bind;
         if (obj_find(recv, n, &f, &bind)) {
-            if (bind && f.tag == RT_T_FUNC) return f.v.fn->no_bind ? rt_val_call(f, args, nargs) : call_self(f, recv, args, nargs);
+            if (bind && f.tag == RT_T_FUNC) return (f.v.fn->has_env & RT_FUNC_NOBIND) ? rt_val_call(f, args, nargs) : call_self(f, recv, args, nargs);
             if (bind) f = bind_func(recv, f);
             return rt_val_call(f, args, nargs);
         }

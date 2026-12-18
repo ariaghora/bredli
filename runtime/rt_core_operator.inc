@@ -26,8 +26,8 @@ static rt_val opx_add(rt_val *a, int64_t n)
     return rt_val_add(a[0], a[1]);
 }
 
-static rt_func opxf_index = { .fn = opx_index, .name = "index", .nparams = -1, .no_bind = 1 };
-static rt_func opxf_add = { .fn = opx_add, .name = "add", .nparams = -1, .no_bind = 1 };
+static rt_func opxf_index = { .fn = opx_index, .name = "index", .nparams = -1, .has_env = RT_FUNC_NOBIND };
+static rt_func opxf_add = { .fn = opx_add, .name = "add", .nparams = -1, .has_env = RT_FUNC_NOBIND };
 
 static void nm_build__operator(rt_obj *m)
 {
