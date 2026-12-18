@@ -110,6 +110,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_warnings", "rt_core_warnings.c", {"rt_core_warnings.c", "rt_core_warnings.inc"}},
 	{"rt_core_ast", "rt_core_ast.c", {"rt_core_ast.c", "rt_core_ast.inc"}},
 	{"rt_core_marshal", "rt_core_marshal.c", {"rt_core_marshal.c", "rt_core_marshal.inc"}},
+	{"rt_core_ctypes", "rt_core_ctypes.c", {"rt_core_ctypes.c", "rt_core_ctypes.inc"}},
 }
 
 // $CANOPY_CACHE_DIR, else the user's cache folder of the platform plus `canopy`:

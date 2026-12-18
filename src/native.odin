@@ -345,6 +345,29 @@ NATIVE_MODULES := [?]Native_Module {
 		name = "marshal",
 		exports = []string{"dump", "dumps", "load", "loads", "version"},
 	},
+	{
+		name = "_ctypes",
+		exports = []string{
+			"_SimpleCData", "Structure", "Union", "Array", "_Pointer", "CFuncPtr", "CField",
+			"ArgumentError", "FormatError",
+			"PyObj_FromPtr", "Py_INCREF", "Py_DECREF",
+			"sizeof", "alignment", "addressof", "byref", "resize", "buffer_info",
+			"get_errno", "set_errno",
+			"RTLD_LOCAL", "RTLD_GLOBAL", "SIZEOF_TIME_T", "CTYPES_MAX_ARGCOUNT",
+			"FUNCFLAG_CDECL", "FUNCFLAG_PYTHONAPI", "FUNCFLAG_USE_ERRNO", "FUNCFLAG_USE_LASTERROR",
+			"dlopen", "dlsym", "dlclose", "call_function", "call_cdeclfunction",
+			"_memmove_addr", "_memset_addr", "_string_at_addr", "_wstring_at_addr", "_cast_addr", "_memoryview_at_addr",
+			"_unpickle", "_dyld_shared_cache_contains_path",
+		},
+		methods = []string{
+			"value", "raw", "contents", "from_buffer", "from_buffer_copy", "from_address", "from_param", "in_dll", "set_type",
+			"offset", "size", "byte_offset", "byte_size", "bit_offset", "bit_size", "is_bitfield", "is_anonymous",
+			"restype", "argtypes", "errcheck", "_b_base_", "_b_needsfree_", "_objects", "_obj",
+			"_type_", "_length_", "_fields_", "_pack_", "_anonymous_", "_flags_", "_restype_", "_argtypes_", "_swappedbytes_",
+			"__ctype_le__", "__ctype_be__", "__pointer_type__", "__ctypes_from_outparam__",
+		},
+		hidden = []string{"__doc__", "__getattr__", "_CData"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
