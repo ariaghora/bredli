@@ -279,6 +279,9 @@ rt_float rt_math_log10(rt_val x) { return rt_math_loghelper(x, rt_m_log10); }
 rt_float rt_math_sin(rt_val x) { return rt_math_unary(x, sin, 0, "expected a finite input"); }
 rt_float rt_math_cos(rt_val x) { return rt_math_unary(x, cos, 0, "expected a finite input"); }
 rt_float rt_math_tan(rt_val x) { return rt_math_unary(x, tan, 0, "expected a finite input"); }
+rt_float rt_math_sinh(rt_val x) { return rt_math_unary(x, sinh, 1, NULL); }
+rt_float rt_math_cosh(rt_val x) { return rt_math_unary(x, cosh, 1, NULL); }
+rt_float rt_math_tanh(rt_val x) { return rt_math_unary(x, tanh, 0, NULL); }
 rt_float rt_math_asin(rt_val x) { return rt_math_unary(x, asin, 0, "expected a number in range from -1 up to 1"); }
 rt_float rt_math_acos(rt_val x) { return rt_math_unary(x, acos, 0, "expected a number in range from -1 up to 1"); }
 rt_float rt_math_atan(rt_val x) { return rt_math_unary(x, atan, 0, NULL); }
@@ -382,6 +385,36 @@ rt_tuple *rt_math_modf(rt_val xv)
     else frac = modf(x, &ip);
     rt_val items[2] = { rt_val_float(frac), rt_val_float(ip) };
     return rt_tuple_from(2, items);
+}
+
+rt_tuple *rt_math_frexp(rt_val xv)
+{
+    double x = rt_math_double(xv);
+    int e = 0;
+    double m;
+    if (isnan(x) || isinf(x)) { m = x; e = 0; }
+    else m = frexp(x, &e);
+    rt_val items[2] = { rt_val_float(m), rt_val_int((int64_t)e) };
+    return rt_tuple_from(2, items);
+}
+
+rt_float rt_math_ldexp(rt_val xv, rt_val iv)
+{
+    double x = rt_math_double(xv);
+    rt_pint ev = rt_math_pindex(iv);
+    if (x == 0.0 || isnan(x) || isinf(x)) return x;
+    int exp_i;
+    if (ev.tag == RT_T_BIG) {
+        if (!rt_ilt(ev, rt_val_int(0))) rt_fail("OverflowError", "math range error");
+        return copysign(0.0, x);
+    }
+    if (ev.v.i > 1000000LL) rt_fail("OverflowError", "math range error");
+    if (ev.v.i < -1000000LL) return copysign(0.0, x);
+    exp_i = (int)ev.v.i;
+    errno = 0;
+    double r = ldexp(x, exp_i);
+    if (isinf(r)) rt_fail("OverflowError", "math range error");
+    return r;
 }
 
 /* vector_norm, hypot, dist from CPython mathmodule.c */

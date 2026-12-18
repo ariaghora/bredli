@@ -199,10 +199,10 @@ ld_ext_cache:     map[string][]string // dir -> sorted .so/.pyd filenames in tha
 ld_guarded_depth: int // > 0 while speculatively loading a module for a guarded try/except ImportError fallback
 ld_guarded_abort: bool // set when a speculatively loaded module hits an unguarded C module or C extension
 
-ld_math_names := [42]string{
+ld_math_names := [47]string{
 	"sqrt", "floor", "ceil", "trunc", "fabs", "pow", "exp", "log", "log2", "log10",
-	"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "degrees", "radians",
-	"isnan", "isinf", "isfinite", "isclose", "copysign", "fmod", "modf", "gcd", "lcm",
+	"sin", "cos", "tan", "sinh", "cosh", "tanh", "asin", "acos", "atan", "atan2", "hypot", "degrees", "radians",
+	"isnan", "isinf", "isfinite", "isclose", "copysign", "fmod", "modf", "frexp", "ldexp", "gcd", "lcm",
 	"isqrt", "factorial", "comb", "perm", "prod", "fsum", "dist", "lgamma",
 	"pi", "e", "tau", "inf", "nan",
 }

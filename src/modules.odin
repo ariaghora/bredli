@@ -29,6 +29,9 @@ Math_Fn :: enum u32 {
 	Sin,
 	Cos,
 	Tan,
+	Sinh,
+	Cosh,
+	Tanh,
 	Asin,
 	Acos,
 	Atan,
@@ -43,6 +46,8 @@ Math_Fn :: enum u32 {
 	Copysign,
 	Fmod,
 	Modf,
+	Frexp,
+	Ldexp,
 	Gcd,
 	Lcm,
 	Isqrt,
@@ -79,6 +84,9 @@ math_fn_from_name :: proc(name: u32) -> (Math_Fn, bool) {
 	case "sin": return .Sin, true
 	case "cos": return .Cos, true
 	case "tan": return .Tan, true
+	case "sinh": return .Sinh, true
+	case "cosh": return .Cosh, true
+	case "tanh": return .Tanh, true
 	case "asin": return .Asin, true
 	case "acos": return .Acos, true
 	case "atan": return .Atan, true
@@ -93,6 +101,8 @@ math_fn_from_name :: proc(name: u32) -> (Math_Fn, bool) {
 	case "copysign": return .Copysign, true
 	case "fmod": return .Fmod, true
 	case "modf": return .Modf, true
+	case "frexp": return .Frexp, true
+	case "ldexp": return .Ldexp, true
 	case "gcd": return .Gcd, true
 	case "lcm": return .Lcm, true
 	case "isqrt": return .Isqrt, true
@@ -122,6 +132,9 @@ math_fn_text :: proc(fn: Math_Fn) -> string {
 	case .Sin: return "sin"
 	case .Cos: return "cos"
 	case .Tan: return "tan"
+	case .Sinh: return "sinh"
+	case .Cosh: return "cosh"
+	case .Tanh: return "tanh"
 	case .Asin: return "asin"
 	case .Acos: return "acos"
 	case .Atan: return "atan"
@@ -136,6 +149,8 @@ math_fn_text :: proc(fn: Math_Fn) -> string {
 	case .Copysign: return "copysign"
 	case .Fmod: return "fmod"
 	case .Modf: return "modf"
+	case .Frexp: return "frexp"
+	case .Ldexp: return "ldexp"
 	case .Gcd: return "gcd"
 	case .Lcm: return "lcm"
 	case .Isqrt: return "isqrt"
@@ -191,10 +206,11 @@ module_call_info :: proc(id: u32) -> Module_Call_Info {
 	fname := math_fn_text(fn)
 	#partial switch fn {
 	case .Sqrt, .Floor, .Ceil, .Trunc, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan,
+	     .Sinh, .Cosh, .Tanh,
 	     .Asin, .Acos, .Atan, .Degrees, .Radians, .Isnan, .Isinf, .Isfinite,
-	     .Modf, .Isqrt, .Factorial, .Fsum, .Lgamma:
+	     .Modf, .Frexp, .Isqrt, .Factorial, .Fsum, .Lgamma:
 		return Module_Call_Info{fname, MOD_P_X[:], 1, -1, 0, false, false}
-	case .Pow, .Atan2, .Copysign, .Fmod, .Comb, .Dist:
+	case .Pow, .Atan2, .Copysign, .Fmod, .Ldexp, .Comb, .Dist:
 		return Module_Call_Info{fname, MOD_P_XY[:], 2, -1, 0, false, false}
 	case .Log:
 		return Module_Call_Info{fname, MOD_P_LOG[:], 1, -1, 0, false, false}
@@ -216,12 +232,12 @@ math_call_result_type :: proc(fn: Math_Fn) -> Type_Id {
 		return TY_INT
 	case .Isnan, .Isinf, .Isfinite, .Isclose:
 		return TY_BOOL
-	case .Modf:
+	case .Modf, .Frexp:
 		return TY_TUPLE
 	case .Prod:
 		return TY_VALUE
-	case .Sqrt, .Fabs, .Pow, .Exp, .Log, .Log2, .Log10, .Sin, .Cos, .Tan, .Asin, .Acos,
-	     .Atan, .Atan2, .Hypot, .Degrees, .Radians, .Copysign, .Fmod, .Fsum, .Dist, .Lgamma:
+	case .Sqrt, .Fabs, .Pow, .Exp, .Log, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh,
+	     .Asin, .Acos, .Atan, .Atan2, .Hypot, .Degrees, .Radians, .Copysign, .Fmod, .Ldexp, .Fsum, .Dist, .Lgamma:
 		return TY_FLOAT
 	}
 	return TY_INVALID
@@ -406,7 +422,7 @@ emm_module_call :: proc(n: Node) -> string {
 	atoms, present := em_bind_module_values(n, info)
 	fn := Math_Fn(id)
 	#partial switch fn {
-	case .Sqrt, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Asin, .Acos, .Atan, .Degrees, .Radians, .Fsum, .Lgamma:
+	case .Sqrt, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh, .Asin, .Acos, .Atan, .Degrees, .Radians, .Fsum, .Lgamma:
 		name := "rt_math_sqrt"
 		#partial switch fn {
 		case .Sqrt: name = "rt_math_sqrt"
@@ -417,6 +433,9 @@ emm_module_call :: proc(n: Node) -> string {
 		case .Sin: name = "rt_math_sin"
 		case .Cos: name = "rt_math_cos"
 		case .Tan: name = "rt_math_tan"
+		case .Sinh: name = "rt_math_sinh"
+		case .Cosh: name = "rt_math_cosh"
+		case .Tanh: name = "rt_math_tanh"
 		case .Asin: name = "rt_math_asin"
 		case .Acos: name = "rt_math_acos"
 		case .Atan: name = "rt_math_atan"
@@ -442,13 +461,14 @@ emm_module_call :: proc(n: Node) -> string {
 		name := "rt_math_isnan"
 		if fn == .Isinf { name = "rt_math_isinf" } else if fn == .Isfinite { name = "rt_math_isfinite" }
 		return em_temp(TY_BOOL, fmt.tprintf("%s(%s)", name, atoms[0]))
-	case .Pow, .Atan2, .Copysign, .Fmod, .Comb, .Dist:
+	case .Pow, .Atan2, .Copysign, .Fmod, .Ldexp, .Comb, .Dist:
 		name := "rt_math_pow"
 		#partial switch fn {
 		case .Pow: name = "rt_math_pow"
 		case .Atan2: name = "rt_math_atan2"
 		case .Copysign: name = "rt_math_copysign"
 		case .Fmod: name = "rt_math_fmod"
+		case .Ldexp: name = "rt_math_ldexp"
 		case .Comb: name = "rt_math_comb"
 		case .Dist: name = "rt_math_dist"
 		case: em_internal(n.pos, "unexpected binary math function")
@@ -472,6 +492,8 @@ emm_module_call :: proc(n: Node) -> string {
 		return em_temp(TY_VALUE, fmt.tprintf("rt_math_prod(%s, %s)", atoms[0], start))
 	case .Modf:
 		return em_temp(TY_TUPLE, fmt.tprintf("rt_math_modf(%s)", atoms[0]))
+	case .Frexp:
+		return em_temp(TY_TUPLE, fmt.tprintf("rt_math_frexp(%s)", atoms[0]))
 	case .Hypot, .Gcd, .Lcm:
 		nargs := len(atoms)
 		arr := "NULL"

@@ -1799,7 +1799,7 @@ ck_value_lambda :: proc(n: u32, arity: int) -> bool {
 		append(&params, pname, 0, 0)
 		append(&args, node_add(Node{kind = .Name, pos = nd.pos, a = pname}))
 	}
-	callee := node_add(Node{kind = .Name, pos = nd.pos, a = nd.a})
+	callee := node_add(nd)
 	call := node_add(Node{kind = .Call, pos = nd.pos, a = callee, b = list_add(args[:])})
 	nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = list_add(params[:]), b = call}
 	return true
@@ -1808,11 +1808,25 @@ ck_value_lambda :: proc(n: u32, arity: int) -> bool {
 // A function of the math module that a CPython Lib module reads as a value (random.py: `floor = _floor`) is read as `lambda x: name(x)`.
 ck_math_value_lambda :: proc(n: u32, fn: Math_Fn) -> bool {
 	#partial switch fn {
-	case .Pow, .Atan2, .Copysign, .Fmod:
+	case .Pow, .Atan2, .Copysign, .Fmod, .Ldexp, .Comb, .Dist:
 		return ck_value_lambda(n, 2)
-	case .Sqrt, .Floor, .Ceil, .Trunc, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Asin, .Acos, .Atan, .Degrees, .Radians, .Isnan, .Isinf,
-	     .Isfinite, .Isqrt, .Factorial, .Lgamma:
+	case .Sqrt, .Floor, .Ceil, .Trunc, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh, .Asin, .Acos, .Atan,
+	     .Degrees, .Radians, .Isnan, .Isinf, .Isfinite, .Modf, .Frexp, .Isqrt, .Factorial, .Fsum, .Lgamma:
 		return ck_value_lambda(n, 1)
+	case .Log:
+		// `lambda x, base=None: log(x) if base is None else log(x, base)`
+		nd := nodes[n]
+		x_nm := intern("__canopy_bv0")
+		b_nm := intern("__canopy_bv1")
+		none_lit := node_add(Node{kind = .None_Lit, pos = nd.pos})
+		pdef := node_add(Node{kind = .Param_Default, pos = nd.pos, b = none_lit})
+		params := list_add([]u32{x_nm, 0, 0, b_nm, pdef, 0})
+		c1 := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm})})})
+		c2 := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm}), node_add(Node{kind = .Name, pos = nd.pos, a = b_nm})})})
+		cond := node_add(Node{kind = .Compare, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = b_nm}), b = list_add([]u32{u32(Op.Is), node_add(Node{kind = .None_Lit, pos = nd.pos})})})
+		body := node_add(Node{kind = .If_Exp, pos = nd.pos, a = cond, b = c1, c = c2})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = body}
+		return true
 	}
 	return false
 }
@@ -4428,6 +4442,9 @@ ck_attribute :: proc(n: u32) -> Type_Id {
 				return TY_FLOAT
 			}
 			if fn, ok := math_fn_from_name(nd.b); ok {
+				if ld_pos_is_lib_or_tp(nd.pos) && ck_math_value_lambda(n, fn) {
+					return ck_lambda(n)
+				}
 				name := math_fn_text(fn)
 				fatal(nd.pos, "math function '%s' cannot be used as a value: call it as math.%s(...)", name, name)
 			}
