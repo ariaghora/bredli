@@ -274,6 +274,11 @@ ck_module_alias_of :: proc(n: u32) -> (Ck_Mod_Alias, bool) {
 	if nodes[n].kind != .Name {
 		return {}, false
 	}
+	if ck_cur_func != 0 {
+		if _, is_local := ck_locals[nodes[n].a]; is_local {
+			return {}, false
+		}
+	}
 	if alias, found := ck_mod_aliases[nodes[n].a]; found {
 		return alias, true
 	}

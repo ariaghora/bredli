@@ -1438,6 +1438,9 @@ ck_check_reserved :: proc(name: u32, pos: u32, what: string) {
 		fatal(pos, "cannot %s 'sys': it names the imported module sys, which cannot be rebound (only len(sys.argv), sys.argv[k] and sys.argv[k:...] with a literal k >= 1 are supported)", what)
 	}
 	if _, imported := ck_mod_aliases[name]; imported {
+		if ck_cur_func != 0 && (what == "assign to" || what == "use as a comprehension variable") && ld_pos_is_lib_or_tp(pos) {
+			return
+		}
 		fatal(pos, "cannot %s '%s': it names an imported module", what, intern_get(name))
 	}
 	if _, imported := ck_from_pos[name]; imported {
@@ -3159,16 +3162,16 @@ ck_lookup :: proc(name: u32, pos: u32) -> u32 {
 	if ck_sys_imported && name == ck_nm.sys {
 		fatal(pos, "'sys' can only be used as sys.<name> or as a module value: it cannot be assigned, called or deleted")
 	}
+	if ck_cur_func != 0 {
+		if sym, found := ck_locals[name]; found {
+			return sym
+		}
+	}
 	if _, found := ck_mod_aliases[name]; found {
 		fatal(pos, "'%s' is an imported module: use it as %s.<name>, it is not a value", intern_get(name), intern_get(name))
 	}
 	if imp_pos, found := ck_from_pos[name]; found && ck_cur_func == 0 && pos < imp_pos {
 		fatal(pos, "'%s' is used before its import", intern_get(name))
-	}
-	if ck_cur_func != 0 {
-		if sym, found := ck_locals[name]; found {
-			return sym
-		}
 	}
 	if sym, found := ck_globals[name]; found {
 		return sym
