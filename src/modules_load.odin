@@ -1601,6 +1601,7 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 	if ld_in_lib(f.path) {
 		ld_expand_makecodes(module_root)
 		ld_expand_global_enum(module_root, intern_get(name_id))
+		ld_declare_lib_func_globals(module_root)
 	}
 	ld_modules[idx].root = module_root
 	ld_modules[idx].node_end = u32(len(nodes))
@@ -1611,6 +1612,119 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 	module_root = saved_root
 	ld_cur = saved_cur
 	return idx
+}
+
+// Expand CPython Lib `def _makecodes(*names): ... globals().update(...); return items` followed by `OPCODES = _makecodes('A', 'B', ...)`.
+ld_declare_lib_func_globals :: proc(root: u32) {
+	stmts := list_get(nodes[root].a)
+	top_def := make(map[u32]bool, 32, context.temp_allocator)
+	add_target :: proc(t: u32, m: ^map[u32]bool) {
+		if t == 0 {
+			return
+		}
+		nd := nodes[t]
+		#partial switch nd.kind {
+		case .Name:
+			m[nd.a] = true
+		case .Starred:
+			add_target(nd.a, m)
+		case .Tuple_Display, .List_Display:
+			for item in list_get(nd.a) {
+				add_target(item, m)
+			}
+		}
+	}
+	collect_top :: proc(block: u32, m: ^map[u32]bool) {
+		for s in list_get(block) {
+			nd := nodes[s]
+			#partial switch nd.kind {
+			case .Func_Def, .Class_Def:
+				m[nd.a] = true
+			case .Assign:
+				add_target(nd.a, m)
+				for t in list_get(nd.c) {
+					add_target(t, m)
+				}
+			case .Ann_Assign, .Aug_Assign:
+				add_target(nd.a, m)
+			case .Import:
+				words := list_get(nd.a)
+				for i := 0; i + 1 < len(words); i += 2 {
+					m[words[i + 1] if words[i + 1] != 0 else words[i]] = true
+				}
+			case .Import_From:
+				if nd.d == 0 {
+					names := list_get(nd.c)
+					for i := 0; i + 1 < len(names); i += 2 {
+						m[names[i + 1] if names[i + 1] != 0 else names[i]] = true
+					}
+				}
+			case .If:
+				collect_top(nd.b, m)
+				collect_top(nd.c, m)
+			case .While:
+				collect_top(nd.b, m)
+			case .For:
+				add_target(nd.a, m)
+				collect_top(nd.c, m)
+				collect_top(nd.d, m)
+			case .Try:
+				for blk in ck_try_blocks(nd) {
+					collect_top(blk, m)
+				}
+			}
+		}
+	}
+	collect_top(nodes[root].a, &top_def)
+	needed := make([dynamic]u32, 0, 8, context.temp_allocator)
+	seen := make(map[u32]bool, 8, context.temp_allocator)
+	scan_block :: proc(block: u32, top_def: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32) {
+		for s in list_get(block) {
+			nd := nodes[s]
+			#partial switch nd.kind {
+			case .Pass:
+				if nd.a == 1 {
+					for nm in list_get(nd.b) {
+						if !top_def[nm] && !seen[nm] {
+							seen[nm] = true
+							append(needed, nm)
+						}
+					}
+				}
+			case .Func_Def:
+				scan_block(nd.c, top_def, seen, needed)
+			case .Class_Def:
+				scan_block(nd.c, top_def, seen, needed)
+			case .If:
+				scan_block(nd.b, top_def, seen, needed)
+				scan_block(nd.c, top_def, seen, needed)
+			case .While:
+				scan_block(nd.b, top_def, seen, needed)
+			case .For:
+				scan_block(nd.c, top_def, seen, needed)
+				scan_block(nd.d, top_def, seen, needed)
+			case .Try:
+				for blk in ck_try_blocks(nd) {
+					scan_block(blk, top_def, seen, needed)
+				}
+			}
+		}
+	}
+	scan_block(nodes[root].a, &top_def, &seen, &needed)
+	if len(needed) == 0 {
+		return
+	}
+	pos := nodes[root].pos
+	out := make([dynamic]u32, 0, len(stmts) + len(needed), context.temp_allocator)
+	for nm in needed {
+		lhs := node_add(Node{kind = .Name, pos = pos, a = nm})
+		rhs := node_add(Node{kind = .None_Lit, pos = pos})
+		append(&out, node_add(Node{kind = .Assign, pos = pos, a = lhs, b = rhs}))
+	}
+	for s in stmts {
+		append(&out, s)
+	}
+	nodes[root].a = list_add(out[:])
 }
 
 // Expand CPython Lib `def _makecodes(*names): ... globals().update(...); return items` followed by `OPCODES = _makecodes('A', 'B', ...)`.
