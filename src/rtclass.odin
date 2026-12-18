@@ -176,7 +176,19 @@ rn_rewrite_block :: proc(ref: u32, prefix_stmt: u32 = 0) -> u32 {
 	return list_add(out[:]) if len(out) > 0 else 0
 }
 
-rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
+rn_rewrite_branch :: proc(ref: u32) -> u32 {
+	if ref == 0 {
+		return 0
+	}
+	out := make([dynamic]u32, 0, len(list_get(ref)) + 2, context.temp_allocator)
+	for s in list_get(ref) {
+		rn_stmt(s, false, &out, true)
+	}
+	return list_add(out[:]) if len(out) > 0 else 0
+}
+
+rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32, track_uncond := false) {
+	uncond := top || track_uncond
 	nd := nodes[s]
 	#partial switch nd.kind {
 	case .Break, .Continue:
@@ -193,9 +205,9 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 		append(out, s)
 	case .Assign:
 		rn_expr(nd.b)
-		rn_target(nd.a, top)
+		rn_target(nd.a, uncond)
 		for t in list_get(nd.c) {
-			rn_target(t, top)
+			rn_target(t, uncond)
 		}
 		append(out, s)
 	case .Ann_Assign:
@@ -219,7 +231,7 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 		if nd.c != 0 {
 			rn_expr(nd.c)
 			if nodes[nd.a].kind == .Name && !rn_hidden(nodes[nd.a].a) && !rn_skip[nodes[nd.a].a] {
-				rn_target(nd.a, top)
+				rn_target(nd.a, uncond)
 				nodes[s] = Node{kind = .Assign, pos = nd.pos, a = nd.a, b = nd.c}
 			} else {
 				rn_expr(nd.a)
@@ -236,7 +248,7 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 				} else {
 					lhs_read := p_mk(.Name, nodes[nd.a].pos, name)
 					bin := node_add(Node{kind = .Binary, pos = nd.pos, a = lhs_read, b = nd.b, op = nd.op})
-					rn_record_bind(name, top)
+					rn_record_bind(name, uncond)
 					nodes[s] = Node{kind = .Assign, pos = nd.pos, a = rn_ns_sub_node(nodes[nd.a].pos, name), b = bin}
 				}
 			}
@@ -246,8 +258,36 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 		append(out, s)
 	case .If:
 		rn_expr(nd.a)
-		nodes[s].b = rn_rewrite_block(nd.b)
-		nodes[s].c = rn_rewrite_block(nd.c)
+		if uncond {
+			before := make([dynamic]u32, len(rn_uncond), len(rn_uncond), context.temp_allocator)
+			copy(before[:], rn_uncond[:])
+			nodes[s].b = rn_rewrite_branch(nd.b)
+			then_u := make([dynamic]u32, len(rn_uncond), len(rn_uncond), context.temp_allocator)
+			copy(then_u[:], rn_uncond[:])
+			clear(&rn_uncond)
+			append(&rn_uncond, ..before[:])
+			if nd.c != 0 {
+				nodes[s].c = rn_rewrite_branch(nd.c)
+				else_u := make([dynamic]u32, len(rn_uncond), len(rn_uncond), context.temp_allocator)
+				copy(else_u[:], rn_uncond[:])
+				clear(&rn_uncond)
+				for nm in then_u {
+					if cb_is_bound(else_u[:], nm) {
+						append(&rn_uncond, nm)
+					}
+				}
+			} else {
+				clear(&rn_uncond)
+				for nm in before {
+					if cb_is_bound(then_u[:], nm) {
+						append(&rn_uncond, nm)
+					}
+				}
+			}
+		} else {
+			nodes[s].b = rn_rewrite_block(nd.b)
+			nodes[s].c = rn_rewrite_block(nd.c)
+		}
 		append(out, s)
 	case .While:
 		rn_expr(nd.a)
@@ -322,7 +362,7 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 			}
 			deco_base[new_name] = intern_get(old)
 			nodes[s].a = new_name
-			rn_record_bind(old, top)
+			rn_record_bind(old, uncond)
 			append(out, s)
 			append(out, node_add(Node{kind = .Assign, pos = nd.pos, a = rn_ns_sub_node(nd.pos, old), b = p_mk(.Name, nd.pos, new_name)}))
 		} else {
