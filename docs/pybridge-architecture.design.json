@@ -812,7 +812,7 @@
                       "x": 1172,
                       "y": 8,
                       "width": 324,
-                      "height": 152,
+                      "height": 156,
                       "fills": [{"type": "solid", "color": "$color.cardBg"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2, "align": "inside"}],
                       "layout": "flex",
@@ -896,7 +896,7 @@
                       "id": "sjS6XxZ8fh",
                       "name": "Opt-In --pybridge Build",
                       "x": 1172,
-                      "y": 184,
+                      "y": 180,
                       "width": 324,
                       "height": 156,
                       "fills": [{"type": "solid", "color": "$color.cardBg"}],
@@ -1038,8 +1038,8 @@
                       "name": "Arrow Pure to Default",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2, "align": "center"}],
                       "from": {"at": "right", "to": "8Eha7jBAop"},
-                      "to": {"at": [0, 0.3], "to": "xBVXRaaAiv"},
-                      "route": "orthogonal",
+                      "to": {"at": [0, 0.27], "to": "xBVXRaaAiv"},
+                      "route": "straight",
                       "markerStart": "none",
                       "markerEnd": "triangle"
                     },
@@ -1048,8 +1048,8 @@
                       "id": "D8xs2Q9jIa",
                       "name": "Arrow Core to Default",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.coreAccent"}, "width": 2, "align": "center"}],
-                      "from": {"at": [1, 0.35], "to": "zoKK7v9SuL"},
-                      "to": {"at": [0, 0.75], "to": "xBVXRaaAiv"},
+                      "from": {"at": [1, 0.28], "to": "zoKK7v9SuL"},
+                      "to": {"at": [0, 0.85], "to": "xBVXRaaAiv"},
                       "route": "orthogonal",
                       "markerStart": "none",
                       "markerEnd": "triangle"
@@ -1059,8 +1059,8 @@
                       "id": "qq5cpPgLek",
                       "name": "Arrow Core to Opt-In",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.coreAccent"}, "width": 2, "align": "center"}],
-                      "from": {"at": [1, 0.7], "to": "zoKK7v9SuL"},
-                      "to": {"at": [0, 0.25], "to": "sjS6XxZ8fh"},
+                      "from": {"at": [1, 0.72], "to": "zoKK7v9SuL"},
+                      "to": {"at": [0, 0.22], "to": "sjS6XxZ8fh"},
                       "route": "orthogonal",
                       "markerStart": "none",
                       "markerEnd": "triangle"
@@ -1071,10 +1071,35 @@
                       "name": "Arrow Wheel to Opt-In",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2.5, "align": "center", "dash": [6, 4]}],
                       "from": {"at": "right", "to": "uI2qVEfdv5"},
-                      "to": {"at": [0, 0.65], "to": "sjS6XxZ8fh"},
-                      "route": "orthogonal",
+                      "to": {"at": [0, 0.67], "to": "sjS6XxZ8fh"},
+                      "route": "straight",
                       "markerStart": "none",
                       "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "SW9kcraeuD",
+                      "name": "Arrow Opt-In Pill",
+                      "x": 1112,
+                      "y": 256,
+                      "width": 52,
+                      "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 1, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "padding": [4, 4],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "4VlXIP7xcG",
+                          "name": "Arrow Opt-In Pill Text",
+                          "runs": [{"text": "opt-in"}],
+                          "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                        }
+                      ]
                     }
                   ]
                 }
@@ -1338,7 +1363,7 @@
                               "id": "nWcT8DgSil",
                               "name": "Tagged \u0026 Unboxed Values Desc",
                               "width": "fill",
-                              "runs": [{"text": "Tagged rt_val alongside unboxed int, float \u0026 list[int] specialization"}],
+                              "runs": [{"text": "Tagged rt_val values alongside unboxed int, float \u0026 list[int] fast paths"}],
                               "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.35, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
                             }
                           ]
@@ -1980,8 +2005,8 @@
                           "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                           "layout": "flex",
                           "flexDirection": "column",
-                          "gap": 4,
-                          "padding": [8, 12],
+                          "gap": 8,
+                          "padding": [12, 12],
                           "cornerRadius": 8,
                           "children": [
                             {
@@ -2044,7 +2069,7 @@
                           "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                           "layout": "flex",
                           "flexDirection": "column",
-                          "gap": 8,
+                          "gap": 12,
                           "padding": [12, 12],
                           "cornerRadius": 8,
                           "children": [
@@ -2203,8 +2228,8 @@
                           "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                           "layout": "flex",
                           "flexDirection": "column",
-                          "gap": 4,
-                          "padding": [8, 12],
+                          "gap": 8,
+                          "padding": [12, 12],
                           "cornerRadius": 8,
                           "children": [
                             {
@@ -2268,7 +2293,7 @@
                           "layout": "flex",
                           "flexDirection": "row",
                           "gap": 8,
-                          "padding": [8, 12],
+                          "padding": [12, 12],
                           "alignItems": "center",
                           "cornerRadius": 8,
                           "children": [
@@ -2309,13 +2334,15 @@
                       "type": "frame",
                       "id": "Q81VJsg9Cp",
                       "name": "Label Native to Bridge",
-                      "x": 432,
+                      "x": 440,
                       "y": 128,
+                      "width": 80,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
                       "flexDirection": "row",
-                      "padding": [4, 8],
+                      "padding": [4, 4],
+                      "justifyContent": "center",
                       "alignItems": "center",
                       "cornerRadius": 6,
                       "children": [
@@ -2323,7 +2350,7 @@
                           "type": "text",
                           "id": "lCnVIxCCOt",
                           "name": "Label Native to Bridge Text",
-                          "runs": [{"text": "rt_val / call"}],
+                          "runs": [{"text": "rt_val"}],
                           "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
                         }
                       ]
@@ -2342,13 +2369,15 @@
                       "type": "frame",
                       "id": "2q3zmF08FN",
                       "name": "Label Bridge to Native",
-                      "x": 436,
+                      "x": 440,
                       "y": 288,
+                      "width": 80,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
                       "flexDirection": "row",
-                      "padding": [4, 8],
+                      "padding": [4, 4],
+                      "justifyContent": "center",
                       "alignItems": "center",
                       "cornerRadius": 6,
                       "children": [
@@ -2356,7 +2385,7 @@
                           "type": "text",
                           "id": "ijtVUe05li",
                           "name": "Label Bridge to Native Text",
-                          "runs": [{"text": "val / rt_exc"}],
+                          "runs": [{"text": "val / exc"}],
                           "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
                         }
                       ]
@@ -2375,13 +2404,15 @@
                       "type": "frame",
                       "id": "E2Ne9SazRg",
                       "name": "Label Bridge to CPython",
-                      "x": 980,
+                      "x": 976,
                       "y": 128,
+                      "width": 80,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
                       "flexDirection": "row",
-                      "padding": [4, 8],
+                      "padding": [4, 4],
+                      "justifyContent": "center",
                       "alignItems": "center",
                       "cornerRadius": 6,
                       "children": [
@@ -2389,7 +2420,7 @@
                           "type": "text",
                           "id": "CZu4tvLk99",
                           "name": "Label Bridge to CPython Text",
-                          "runs": [{"text": "C-API call"}],
+                          "runs": [{"text": "C-API"}],
                           "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
                         }
                       ]
@@ -2408,13 +2439,15 @@
                       "type": "frame",
                       "id": "tyaUR5DkYH",
                       "name": "Label CPython to Bridge",
-                      "x": 980,
+                      "x": 976,
                       "y": 288,
+                      "width": 80,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
                       "flexDirection": "row",
-                      "padding": [4, 8],
+                      "padding": [4, 4],
+                      "justifyContent": "center",
                       "alignItems": "center",
                       "cornerRadius": 6,
                       "children": [
@@ -2576,6 +2609,27 @@
                                   "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
                                 }
                               ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "AQ2mhhc3ZJ",
+                              "name": "Step 1 Zone Badge",
+                              "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 4],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "HyFRqBmrez",
+                                  "name": "Step 1 Zone Badge Text",
+                                  "runs": [{"text": "NATIVE"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                }
+                              ]
                             }
                           ]
                         },
@@ -2674,6 +2728,27 @@
                                   "name": "Step 2 Title",
                                   "runs": [{"text": "Lazy Init"}],
                                   "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "v0CH2Z74R3",
+                              "name": "Step 2 Zone Badge",
+                              "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 4],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "F75oRCaLie",
+                                  "name": "Step 2 Zone Badge Text",
+                                  "runs": [{"text": "BRIDGE"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
                                 }
                               ]
                             }
@@ -2776,6 +2851,27 @@
                                   "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
                                 }
                               ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "slLNMi7G5i",
+                              "name": "Step 3 Zone Badge",
+                              "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 4],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "fiWy7dCkls",
+                                  "name": "Step 3 Zone Badge Text",
+                                  "runs": [{"text": "CPYTHON"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                                }
+                              ]
                             }
                           ]
                         },
@@ -2874,6 +2970,27 @@
                                   "name": "Step 4 Title",
                                   "runs": [{"text": "Call / Attr"}],
                                   "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "4LwNJScnHI",
+                              "name": "Step 4 Zone Badge",
+                              "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 4],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "PRnAkbk7Ky",
+                                  "name": "Step 4 Zone Badge Text",
+                                  "runs": [{"text": "CPYTHON"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
                                 }
                               ]
                             }
@@ -2976,6 +3093,27 @@
                                   "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
                                 }
                               ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "7fM4mF7hhH",
+                              "name": "Step 5 Zone Badge",
+                              "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 4],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "KYqvgAMJmV",
+                                  "name": "Step 5 Zone Badge Text",
+                                  "runs": [{"text": "BRIDGE"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                }
+                              ]
                             }
                           ]
                         },
@@ -3074,6 +3212,27 @@
                                   "name": "Step 6 Title",
                                   "runs": [{"text": "GC Cleanup"}],
                                   "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "2P1N9pgnMz",
+                              "name": "Step 6 Zone Badge",
+                              "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 4],
+                              "alignItems": "center",
+                              "cornerRadius": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "W2lJJQbDnh",
+                                  "name": "Step 6 Zone Badge Text",
+                                  "runs": [{"text": "NATIVE"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
                                 }
                               ]
                             }
