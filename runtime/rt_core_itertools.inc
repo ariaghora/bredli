@@ -561,6 +561,203 @@ static rt_class itc_starmap = { .name = "starmap", .slots = itl_starmap_slots, .
 static rt_class itc_islice = { .name = "islice", .slots = itl_islice_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
 static rt_class itc_cycle = { .name = "cycle", .slots = itl_cycle_slots, .nslots = 3, .size = sizeof(rt_it_obj) };
 
+/* ---------- permutations(iterable, r=None) ---------- */
+
+typedef struct rt_perm_obj {
+    rt_obj base;
+    rt_val *pool;
+    int64_t *indices;
+    int64_t *cycles;
+    int64_t n;
+    int64_t r;
+    int started;
+    int ready;
+} rt_perm_obj;
+
+static rt_class itc_permutations;
+
+static rt_perm_obj *perm_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_permutations)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.permutations' object", meth);
+    }
+    return (rt_perm_obj *)a[0].v.o;
+}
+
+static rt_val perm_init(rt_val *a, int64_t n)
+{
+    (void)n;
+    rt_perm_obj *s = perm_self(a, 1, "__init__");
+    rt_list *lst = rt_list_new();
+    rt_iter it = rt_val_iter(a[1]);
+    rt_val item;
+    while (rt_iter_next(&it, &item)) rt_list_append(lst, item);
+    int64_t pool_n = lst->len;
+    int64_t r = pool_n;
+    if (a[2].tag != RT_T_NONE) {
+        if (a[2].tag != RT_T_INT && a[2].tag != RT_T_BOOL) {
+            rt_fail("TypeError", "Expected int as r");
+        }
+        r = a[2].v.i;
+        if (r < 0) rt_fail("ValueError", "r must be non-negative");
+    }
+    s->n = pool_n;
+    s->r = r;
+    s->started = 0;
+    if (r > pool_n) {
+        s->ready = 0;
+        return rt_val_none();
+    }
+    s->pool = pool_n > 0 ? (rt_val *)rt_alloc((size_t)pool_n * sizeof(rt_val)) : NULL;
+    for (int64_t i = 0; i < pool_n; i++) s->pool[i] = rt_list_get(lst, i);
+    s->indices = pool_n > 0 ? (int64_t *)rt_alloc_atomic((size_t)pool_n * sizeof(int64_t)) : NULL;
+    for (int64_t i = 0; i < pool_n; i++) s->indices[i] = i;
+    s->cycles = r > 0 ? (int64_t *)rt_alloc_atomic((size_t)r * sizeof(int64_t)) : NULL;
+    for (int64_t i = 0; i < r; i++) s->cycles[i] = pool_n - i;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val perm_next(rt_val *a, int64_t n)
+{
+    rt_perm_obj *s = perm_self(a, n, "__next__");
+    if (!s->ready) itl_stop();
+    if (!s->started) {
+        s->started = 1;
+        rt_tuple *t = rt_tuple_new(s->r);
+        for (int64_t i = 0; i < s->r; i++) t->items[i] = s->pool[s->indices[i]];
+        if (s->r == 0) s->ready = 0;
+        return rt_val_tuple(t);
+    }
+    for (int64_t i = s->r - 1; i >= 0; i--) {
+        s->cycles[i]--;
+        if (s->cycles[i] == 0) {
+            int64_t tmp = s->indices[i];
+            for (int64_t j = i; j < s->n - 1; j++) s->indices[j] = s->indices[j + 1];
+            s->indices[s->n - 1] = tmp;
+            s->cycles[i] = s->n - i;
+        } else {
+            int64_t j = s->cycles[i];
+            int64_t tmp = s->indices[i];
+            s->indices[i] = s->indices[s->n - j];
+            s->indices[s->n - j] = tmp;
+            rt_tuple *t = rt_tuple_new(s->r);
+            for (int64_t k = 0; k < s->r; k++) t->items[k] = s->pool[s->indices[k]];
+            return rt_val_tuple(t);
+        }
+    }
+    s->ready = 0;
+    itl_stop();
+}
+
+static rt_val itl_perm_defaults[1] = { { RT_T_NONE, { 0 } } };
+static const char *const itl_perm_names[3] = { "self", "iterable", "r" };
+ITL_FUNC_KW(itf_perm_init, perm_init, "permutations.__init__", 3, 1, itl_perm_defaults, itl_perm_names);
+ITL_FUNC(itf_perm_next, perm_next, "permutations.__next__");
+static rt_slot itl_perm_slots[] = { ITL_SLOT("__init__", itf_perm_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_perm_next) };
+static rt_class itc_permutations = { .name = "permutations", .slots = itl_perm_slots, .nslots = 3, .size = sizeof(rt_perm_obj) };
+
+/* ---------- product(*iterables, repeat=1) ---------- */
+
+typedef struct rt_prod_obj {
+    rt_obj base;
+    rt_tuple **pools;
+    int64_t *indices;
+    int64_t npools;
+    int ready;
+} rt_prod_obj;
+
+static rt_class itc_product;
+
+static rt_prod_obj *prod_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_product)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.product' object", meth);
+    }
+    return (rt_prod_obj *)a[0].v.o;
+}
+
+static rt_val prod_init(rt_val *a, int64_t n)
+{
+    /* rt_sig: nparams=1 (self), nkwonly=1 (repeat), varargs=1 (*iterables) -> a[0]=self, a[1]=repeat, a[2]=iterables tuple */
+    (void)n;
+    rt_prod_obj *s = prod_self(a, 1, "__init__");
+    int64_t repeat = 1;
+    if (a[1].tag != RT_T_DUMMY) {
+        if (a[1].tag != RT_T_INT && a[1].tag != RT_T_BOOL) {
+            rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
+        }
+        repeat = a[1].v.i;
+        if (repeat < 0) rt_fail("ValueError", "repeat argument cannot be negative");
+    }
+    rt_tuple *args = a[2].v.t;
+    int64_t nargs = args->len;
+    int64_t npools = nargs * repeat;
+    rt_tuple **base_pools = nargs > 0 ? (rt_tuple **)rt_alloc((size_t)nargs * sizeof(rt_tuple *)) : NULL;
+    int any_empty = 0;
+    for (int64_t i = 0; i < nargs; i++) {
+        rt_list *lst = rt_list_new();
+        rt_iter it = rt_val_iter(args->items[i]);
+        rt_val item;
+        while (rt_iter_next(&it, &item)) rt_list_append(lst, item);
+        if (lst->len == 0) any_empty = 1;
+        rt_tuple *pt = rt_tuple_new(lst->len);
+        for (int64_t j = 0; j < lst->len; j++) pt->items[j] = rt_list_get(lst, j);
+        base_pools[i] = pt;
+    }
+    if (repeat > 0 && any_empty) {
+        s->npools = 0;
+        s->pools = NULL;
+        s->indices = NULL;
+        s->ready = 0;
+        return rt_val_none();
+    }
+    s->npools = npools;
+    s->pools = npools > 0 ? (rt_tuple **)rt_alloc((size_t)npools * sizeof(rt_tuple *)) : NULL;
+    s->indices = npools > 0 ? (int64_t *)rt_alloc_atomic((size_t)npools * sizeof(int64_t)) : NULL;
+    for (int64_t r = 0; r < repeat; r++) {
+        for (int64_t i = 0; i < nargs; i++) {
+            s->pools[r * nargs + i] = base_pools[i];
+            s->indices[r * nargs + i] = 0;
+        }
+    }
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val prod_next(rt_val *a, int64_t n)
+{
+    rt_prod_obj *s = prod_self(a, n, "__next__");
+    if (!s->ready) itl_stop();
+    rt_tuple *t = rt_tuple_new(s->npools);
+    for (int64_t i = 0; i < s->npools; i++) {
+        t->items[i] = s->pools[i]->items[s->indices[i]];
+    }
+    if (s->npools == 0) {
+        s->ready = 0;
+        return rt_val_tuple(t);
+    }
+    int advanced = 0;
+    for (int64_t i = s->npools - 1; i >= 0; i--) {
+        s->indices[i]++;
+        if (s->indices[i] < s->pools[i]->len) {
+            advanced = 1;
+            break;
+        }
+        s->indices[i] = 0;
+    }
+    if (!advanced) s->ready = 0;
+    return rt_val_tuple(t);
+}
+
+static const char *const itl_prod_names[2] = { "self", "repeat" };
+static const uint8_t itl_prod_kwdef[1] = { 1 };
+static const rt_sig itl_prod_sig = { .nposonly = 1, .nkwonly = 1, .varargs = 1, .varkw = 0, .kwhasdef = itl_prod_kwdef };
+static rt_func itf_prod_init = { .fn = prod_init, .name = "product.__init__", .nparams = 1, .pnames = itl_prod_names, .sig = &itl_prod_sig };
+ITL_FUNC(itf_prod_next, prod_next, "product.__next__");
+static rt_slot itl_prod_slots[] = { ITL_SLOT("__init__", itf_prod_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_prod_next) };
+static rt_class itc_product = { .name = "product", .slots = itl_prod_slots, .nslots = 3, .size = sizeof(rt_prod_obj) };
+
 static void nm_build_itertools(rt_obj *m)
 {
     nm_set(m, "count", rt_val_class(&itc_count));
@@ -574,6 +771,8 @@ static void nm_build_itertools(rt_obj *m)
     nm_set(m, "starmap", rt_val_class(&itc_starmap));
     nm_set(m, "islice", rt_val_class(&itc_islice));
     nm_set(m, "cycle", rt_val_class(&itc_cycle));
+    nm_set(m, "permutations", rt_val_class(&itc_permutations));
+    nm_set(m, "product", rt_val_class(&itc_product));
 }
 
 void rt_reg_mod_itertools(void) { rt_native_register("itertools", nm_build_itertools); }
