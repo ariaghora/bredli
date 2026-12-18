@@ -38,6 +38,7 @@ NATIVE_MODULES := [?]Native_Module {
 			"getuid", "getpid", "getppid", "readlink", "mkdir", "rmdir", "rename", "fspath", "scandir", "fork", "execv", "execve", "waitpid", "waitstatus_to_exitcode",
 			"WIFSTOPPED", "error", "stat_result", "DirEntry", "O_RDONLY", "O_NONBLOCK",
 			"WSTOPSIG", "WNOHANG", "pipe", "dup", "kill", "set_blocking",
+			"get_blocking", "get_inheritable", "set_inheritable", "setsid", "openpty",
 			"terminal_size", "uname", "uname_result",
 			"open", "close", "read", "write", "O_WRONLY", "O_RDWR", "O_APPEND", "O_CREAT", "O_EXCL", "O_TRUNC", "O_CLOEXEC",
 			"O_NOFOLLOW", "O_DIRECTORY", "O_NOCTTY", "O_SYNC", "O_DSYNC",

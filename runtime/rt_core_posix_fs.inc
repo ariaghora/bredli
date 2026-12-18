@@ -872,6 +872,80 @@ static rt_val posix_set_blocking(rt_val *a, int64_t n)
 }
 SYS_FUNC(posixf_set_blocking, posix_set_blocking, "set_blocking");
 
+static rt_val posix_get_blocking(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "get_blocking() takes exactly one argument (%lld given)", (long long)n);
+    int fd = (int)tm_int_arg(a[0]);
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_bool((fl & O_NONBLOCK) == 0);
+}
+SYS_FUNC(posixf_get_blocking, posix_get_blocking, "get_blocking");
+
+static rt_val posix_get_inheritable(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "get_inheritable() takes exactly one argument (%lld given)", (long long)n);
+    int fd = (int)tm_int_arg(a[0]);
+    int fl = fcntl(fd, F_GETFD);
+    if (fl < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_bool((fl & FD_CLOEXEC) == 0);
+}
+SYS_FUNC(posixf_get_inheritable, posix_get_inheritable, "get_inheritable");
+
+static rt_val posix_set_inheritable(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "set_inheritable() takes exactly 2 arguments (%lld given)", (long long)n);
+    int fd = (int)tm_int_arg(a[0]);
+    int inh = rt_val_truthy(a[1]);
+    int fl = fcntl(fd, F_GETFD);
+    if (fl < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    if (inh) fl &= ~FD_CLOEXEC;
+    else fl |= FD_CLOEXEC;
+    if (fcntl(fd, F_SETFD, fl) < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_none();
+}
+SYS_FUNC(posixf_set_inheritable, posix_set_inheritable, "set_inheritable");
+
+static rt_val posix_setsid(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "setsid() takes no arguments (%lld given)", (long long)n);
+    pid_t sid = setsid();
+    if (sid == (pid_t)-1) pfs_error(errno, rt_val_none(), rt_val_none());
+    return rt_val_int((int64_t)sid);
+}
+SYS_FUNC(posixf_setsid, posix_setsid, "setsid");
+
+static rt_val posix_openpty(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "openpty() takes no arguments (%lld given)", (long long)n);
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0) pfs_error(errno, rt_val_none(), rt_val_none());
+    if (grantpt(master) < 0 || unlockpt(master) < 0) {
+        int e = errno;
+        close(master);
+        pfs_error(e, rt_val_none(), rt_val_none());
+    }
+    const char *name = ptsname(master);
+    if (!name) {
+        int e = errno;
+        close(master);
+        pfs_error(e, rt_val_none(), rt_val_none());
+    }
+    int slave = open(name, O_RDWR | O_NOCTTY);
+    if (slave < 0) {
+        int e = errno;
+        close(master);
+        pfs_error(e, rt_val_none(), rt_val_none());
+    }
+    (void)fcntl(master, F_SETFD, FD_CLOEXEC);
+    (void)fcntl(slave, F_SETFD, FD_CLOEXEC);
+    rt_val pair[2] = { rt_val_int((int64_t)master), rt_val_int((int64_t)slave) };
+    return rt_val_tuple(rt_tuple_from(2, pair));
+}
+SYS_FUNC(posixf_openpty, posix_openpty, "openpty");
+
 static rt_val posix_wstopsig(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "WSTOPSIG() takes exactly one argument (%lld given)", (long long)n);
@@ -910,6 +984,11 @@ static void posix_fs_build(rt_obj *m)
     nm_set(m, "dup", sys_func_val(&posixf_dup));
     nm_set(m, "kill", sys_func_val(&posixf_kill));
     nm_set(m, "set_blocking", sys_func_val(&posixf_set_blocking));
+    nm_set(m, "get_blocking", sys_func_val(&posixf_get_blocking));
+    nm_set(m, "get_inheritable", sys_func_val(&posixf_get_inheritable));
+    nm_set(m, "set_inheritable", sys_func_val(&posixf_set_inheritable));
+    nm_set(m, "setsid", sys_func_val(&posixf_setsid));
+    nm_set(m, "openpty", sys_func_val(&posixf_openpty));
     nm_set(m, "open", sys_func_val(&posixf_open));
     nm_set(m, "close", sys_func_val(&posixf_close));
     nm_set(m, "read", sys_func_val(&posixf_read));
