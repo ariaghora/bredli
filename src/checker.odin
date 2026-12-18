@@ -5358,6 +5358,10 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 		if ld_pos_is_lib_or_tp(nd.pos) {
 			return ck_user_name_call(n)
 		}
+		if !ck_strict && !ck_unimpl_text(text) {
+			// Receiver type may still widen on a later inference round (e.g. an imported dynamic singleton initially typed None); defer rejection to the final strict pass.
+			return ck_user_name_call(n)
+		}
 		if ck_spec && ck_strict && (method != .None || tm_known_elsewhere(text)) {
 			// P2: a method that exists for other types, on a receiver type that does not have it: AttributeError at run time
 			for arg in list_get(nd.b) {
