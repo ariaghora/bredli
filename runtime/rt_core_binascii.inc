@@ -57,25 +57,25 @@ static _Noreturn void ba_error_fmt(const char *fmt, ...)
 
 /* ---------- alphabet constants ---------- */
 
-static const unsigned char ba_alpha_base64[64] =
+static const unsigned char ba_alpha_base64[65] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static const unsigned char ba_alpha_urlsafe_base64[64] =
+static const unsigned char ba_alpha_urlsafe_base64[65] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-static const unsigned char ba_alpha_uu[64] =
+static const unsigned char ba_alpha_uu[65] =
     " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_";
-static const unsigned char ba_alpha_binhex[64] =
+static const unsigned char ba_alpha_binhex[65] =
     "!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr";
-static const unsigned char ba_alpha_crypt[64] =
+static const unsigned char ba_alpha_crypt[65] =
     "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-static const unsigned char ba_alpha_base32[32] =
+static const unsigned char ba_alpha_base32[33] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-static const unsigned char ba_alpha_base32hex[32] =
+static const unsigned char ba_alpha_base32hex[33] =
     "0123456789ABCDEFGHIJKLMNOPQRSTUV";
-static const unsigned char ba_alpha_base85[85] =
+static const unsigned char ba_alpha_base85[86] =
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
-static const unsigned char ba_alpha_ascii85[85] =
+static const unsigned char ba_alpha_ascii85[86] =
     "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstu";
-static const unsigned char ba_alpha_z85[85] =
+static const unsigned char ba_alpha_z85[86] =
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
 
 /* ---------- GC-safe output buffer ---------- */
@@ -849,7 +849,7 @@ static rt_val ba_a2b_ascii85(rt_val *a, int64_t n)
 static rt_val ba_b2a_hex(rt_val *a, int64_t n)
 {
     (void)n;
-    static const unsigned char hex[16] = "0123456789abcdef";
+    static const unsigned char hex[17] = "0123456789abcdef";
     const unsigned char *src = NULL;
     int64_t slen = 0;
     ba_need_bytes(a[0], &src, &slen);
@@ -1099,7 +1099,7 @@ static rt_val ba_a2b_qp(rt_val *a, int64_t n)
 
 static void ba_qp_emit_hex(ba_buf *out, unsigned char c)
 {
-    static const unsigned char uhex[16] = "0123456789ABCDEF";
+    static const unsigned char uhex[17] = "0123456789ABCDEF";
     ba_buf_putc(out, '=');
     ba_buf_putc(out, uhex[c >> 4]);
     ba_buf_putc(out, uhex[c & 0x0FU]);
