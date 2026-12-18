@@ -1187,7 +1187,7 @@ ld_version_guard :: proc(cond: u32) -> int {
 }
 
 // Determine whether module-level name `nm` in `mi` is unconditionally assigned a single constant bool (1 = False, 2 = True, 0 = unknown).
-ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
+ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int, only_none := false) -> bool {
 	for s in stmts {
 		sn := nodes[s]
 		#partial switch sn.kind {
@@ -1195,7 +1195,11 @@ ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
 			if sn.c == 0 && nodes[sn.a].kind == .Name && nodes[sn.a].a == nm {
 				vn := nodes[sn.b]
 				v := 0
-				if (vn.kind == .Int_Lit && .Big_Lit not_in vn.flags) || vn.kind == .Bool_Lit {
+				if vn.kind == .None_Lit {
+					v = 1
+				} else if only_none {
+					return false
+				} else if (vn.kind == .Int_Lit && .Big_Lit not_in vn.flags) || vn.kind == .Bool_Lit {
 					v = 2 if vn.a != 0 else 1
 				} else if vg := ld_version_guard(sn.b); vg != 0 {
 					v = vg
@@ -1208,11 +1212,11 @@ ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
 		case .If:
 			vg := ld_version_guard(sn.a)
 			if vg == 1 {
-				if !ld_const_bool_name(mi, nm, list_get(sn.c), val) {
+				if !ld_const_bool_name(mi, nm, list_get(sn.c), val, only_none) {
 					return false
 				}
 			} else if vg == 2 {
-				if !ld_const_bool_name(mi, nm, list_get(sn.b), val) {
+				if !ld_const_bool_name(mi, nm, list_get(sn.b), val, only_none) {
 					return false
 				}
 			} else {
@@ -1222,21 +1226,52 @@ ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
 				}
 			}
 		case .Try:
-			when ODIN_OS != .Windows {
-				tbody := list_get(sn.a)
-				if len(tbody) == 1 && nodes[tbody[0]].kind == .Import {
-					words := list_get(nodes[tbody[0]].a)
-					if len(words) == 2 {
-						mn := intern_get(words[0])
+			tbody := list_get(sn.a)
+			unavailable := false
+			for ts in tbody {
+				tn := nodes[ts]
+				mn := ""
+				if tn.kind == .Import {
+					words := list_get(tn.a)
+					if len(words) >= 2 {
+						mn = intern_get(words[0])
+					}
+				} else if tn.kind == .Import_From && tn.b == 0 && tn.a != 0 {
+					mn = intern_get(tn.a)
+				}
+				if mn != "" {
+					if dot := strings.index_byte(mn, '.'); dot >= 0 {
+						mn = mn[:dot]
+					}
+					when ODIN_OS != .Windows {
 						if mn == "msvcrt" || mn == "winreg" || mn == "_winapi" || mn == "nt" {
-							handlers := list_get(sn.b)
-							if len(handlers) == 1 {
-								if !ld_const_bool_name(mi, nm, list_get(nodes[handlers[0]].c), val) {
-									return false
-								}
-								break
-							}
+							unavailable = true
+							break
 						}
+					}
+					if !ld_native_text(mn) {
+						ff := ld_find_top(mn)
+						if ff.kind == .Extension || (ff.kind == .None && ld_is_c_module(mn)) {
+							unavailable = true
+							break
+						}
+					}
+				}
+			}
+			if unavailable && ld_catches_import_error(sn) {
+				for h in list_get(sn.b) {
+					typ := nodes[h].a
+					if typ == 0 || ld_names_import_error(typ) {
+						if !ld_const_bool_name(mi, nm, list_get(nodes[h].c), val, only_none) {
+							return false
+						}
+						break
+					}
+				}
+			} else {
+				for blk in ck_try_blocks(sn) {
+					if ld_assigns_name(list_get(blk), nm) {
+						return false
 					}
 				}
 			}
@@ -1368,6 +1403,15 @@ ld_main_guard :: proc(mi: int, cond: u32) -> int {
 			val := 0
 			if ld_const_bool_name(mi, nodes[nd.a].a, list_get(nodes[ld_modules[mi].root].a), &val) && val != 0 {
 				return 1 if val == 2 else 2
+			}
+		}
+		if nd.kind == .Compare && nodes[nd.a].kind == .Name {
+			cwords := list_get(nd.b)
+			if len(cwords) == 2 && nodes[cwords[1]].kind == .None_Lit && (cwords[0] == u32(Op.Is) || cwords[0] == u32(Op.Is_Not)) {
+				val := 0
+				if ld_const_bool_name(mi, nodes[nd.a].a, list_get(nodes[ld_modules[mi].root].a), &val, true) && val == 1 {
+					return 2 if cwords[0] == u32(Op.Is) else 1
+				}
 			}
 		}
 	}
@@ -3337,12 +3381,15 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 				}
 			}
 		}
-		if (ctx.guarded || ctx.func != 0) && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
+		if (ctx.guarded || ctx.func != 0 || .Lazy in nodes[stmt].flags) && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
 			loaded_idx := ld_load_guarded(id, found_file, cur, nodes[stmt].pos)
 			if loaded_idx < 0 {
 				if ctx.guarded {
 					ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
 				} else {
+					if ctx.func == 0 && .Lazy in nodes[stmt].flags {
+						site.lazy_deferred = true
+					}
 					ld_lib_note(ld_modules[ctx.mi].path, prefix)
 					ld_site_fail(site, "ImportError", fmt.aprintf("'%s' requires a C extension module and canopy compiles pure Python only", prefix))
 				}
@@ -3768,6 +3815,10 @@ ld_compute_attr :: proc(mi: int, stmt: u32, b: Ld_Bind) {
 		ld_modules[mi].rename[b.name] = copy_name
 		ld_add_export(mi, b.name, .Global, copy_name, false, 0)
 		ld_record_mod_get(stmt, copy_name, intern(ld_shown_name(b.target)), b.attr)
+		return
+	}
+	if err_txt, is_lazy_err := ld_modules[b.target].lazy_err[b.attr]; is_lazy_err {
+		ld_modules[mi].lazy_err[b.name] = err_txt
 		return
 	}
 	ld_site_error(stmt, "ImportError", ld_missing_name_text(b.target, b.attr))
@@ -4519,6 +4570,11 @@ rw_module_attr :: proc(n: u32, target: int) {
 	if ld_modules[target].self_replaced {
 		call := ld_sys_mod_getattr_expr(nd.pos, intern(ld_shown_name(target)), nd.b)
 		nodes[n] = nodes[call]
+		return
+	}
+	if err_txt, is_lazy_err := ld_modules[target].lazy_err[nd.b]; is_lazy_err {
+		read := ld_lazy_err_read(nd.pos, err_txt)
+		nodes[n] = nodes[read]
 		return
 	}
 	if (rw_in_func != 0 || rw_cond > 0) && ld_allows_c_fallback(rw_mi) {
