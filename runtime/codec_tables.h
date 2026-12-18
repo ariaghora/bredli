@@ -4,10 +4,10 @@
 #define RT_CODEC_TABLES_H
 #include <stdint.h>
 
-enum { CK_UTF8, CK_ASCII, CK_LATIN1, CK_UTF16, CK_UTF32, CK_CHARMAP, CK_UTF8SIG, CK_UNDEFINED, CK_NOTTEXT, CK_OTHER };
+enum { CK_UTF8, CK_ASCII, CK_LATIN1, CK_UTF16, CK_UTF32, CK_CHARMAP, CK_UTF8SIG, CK_UNICODE_ESCAPE, CK_UNDEFINED, CK_NOTTEXT, CK_OTHER };
 typedef struct { const char *name; uint8_t kind; uint16_t arg; } rt_codec_info;   /* arg: utf-16/32 byte order; charmap: (offset into rt_cm_tab << 1) | 1 when the table holds only the bytes from 0x80 */
 typedef struct { const char *key; uint16_t codec; uint8_t alias; } rt_codec_key;
-#define RT_CODEC_IMPLEMENTED "ascii, cp037, cp1006, cp1026, cp1125, cp1140, cp1250, cp1251, cp1252, cp1253, cp1254, cp1255, cp1256, cp1257, cp1258, cp273, cp424, cp437, cp500, cp720, cp737, cp775, cp850, cp852, cp855, cp856, cp857, cp858, cp860, cp861, cp862, cp863, cp864, cp865, cp866, cp869, cp874, cp875, hp-roman8, iso8859-1, iso8859-10, iso8859-11, iso8859-13, iso8859-14, iso8859-15, iso8859-16, iso8859-2, iso8859-3, iso8859-4, iso8859-5, iso8859-6, iso8859-7, iso8859-8, iso8859-9, koi8-r, koi8-t, koi8-u, kz1048, mac-arabic, mac-croatian, mac-cyrillic, mac-farsi, mac-greek, mac-iceland, mac-latin2, mac-roman, mac-romanian, mac-turkish, palmos, ptcp154, tis-620, undefined, utf-16, utf-16-be, utf-16-le, utf-32, utf-32-be, utf-32-le, utf-8, utf-8-sig"
+#define RT_CODEC_IMPLEMENTED "ascii, cp037, cp1006, cp1026, cp1125, cp1140, cp1250, cp1251, cp1252, cp1253, cp1254, cp1255, cp1256, cp1257, cp1258, cp273, cp424, cp437, cp500, cp720, cp737, cp775, cp850, cp852, cp855, cp856, cp857, cp858, cp860, cp861, cp862, cp863, cp864, cp865, cp866, cp869, cp874, cp875, hp-roman8, iso8859-1, iso8859-10, iso8859-11, iso8859-13, iso8859-14, iso8859-15, iso8859-16, iso8859-2, iso8859-3, iso8859-4, iso8859-5, iso8859-6, iso8859-7, iso8859-8, iso8859-9, koi8-r, koi8-t, koi8-u, kz1048, mac-arabic, mac-croatian, mac-cyrillic, mac-farsi, mac-greek, mac-iceland, mac-latin2, mac-roman, mac-romanian, mac-turkish, palmos, ptcp154, tis-620, undefined, unicode-escape, utf-16, utf-16-be, utf-16-le, utf-32, utf-32-be, utf-32-le, utf-8, utf-8-sig"
 
 static const rt_codec_info rt_codecs[] = {
     {"ascii", CK_ASCII, 0},
@@ -115,7 +115,7 @@ static const rt_codec_info rt_codecs[] = {
     {"shift_jisx0213", CK_OTHER, 0},
     {"tis-620", CK_CHARMAP, 19457},
     {"undefined", CK_UNDEFINED, 0},
-    {"unicode-escape", CK_OTHER, 0},
+    {"unicode-escape", CK_UNICODE_ESCAPE, 0},
     {"utf-16", CK_UTF16, 0},
     {"utf-16-be", CK_UTF16, 2},
     {"utf-16-le", CK_UTF16, 1},

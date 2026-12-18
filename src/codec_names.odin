@@ -8,7 +8,7 @@ Codec_Key :: struct {
 	alias:  bool,
 }
 
-CODEC_IMPLEMENTED :: "ascii, cp037, cp1006, cp1026, cp1125, cp1140, cp1250, cp1251, cp1252, cp1253, cp1254, cp1255, cp1256, cp1257, cp1258, cp273, cp424, cp437, cp500, cp720, cp737, cp775, cp850, cp852, cp855, cp856, cp857, cp858, cp860, cp861, cp862, cp863, cp864, cp865, cp866, cp869, cp874, cp875, hp-roman8, iso8859-1, iso8859-10, iso8859-11, iso8859-13, iso8859-14, iso8859-15, iso8859-16, iso8859-2, iso8859-3, iso8859-4, iso8859-5, iso8859-6, iso8859-7, iso8859-8, iso8859-9, koi8-r, koi8-t, koi8-u, kz1048, mac-arabic, mac-croatian, mac-cyrillic, mac-farsi, mac-greek, mac-iceland, mac-latin2, mac-roman, mac-romanian, mac-turkish, palmos, ptcp154, tis-620, undefined, utf-16, utf-16-be, utf-16-le, utf-32, utf-32-be, utf-32-le, utf-8, utf-8-sig"
+CODEC_IMPLEMENTED :: "ascii, cp037, cp1006, cp1026, cp1125, cp1140, cp1250, cp1251, cp1252, cp1253, cp1254, cp1255, cp1256, cp1257, cp1258, cp273, cp424, cp437, cp500, cp720, cp737, cp775, cp850, cp852, cp855, cp856, cp857, cp858, cp860, cp861, cp862, cp863, cp864, cp865, cp866, cp869, cp874, cp875, hp-roman8, iso8859-1, iso8859-10, iso8859-11, iso8859-13, iso8859-14, iso8859-15, iso8859-16, iso8859-2, iso8859-3, iso8859-4, iso8859-5, iso8859-6, iso8859-7, iso8859-8, iso8859-9, koi8-r, koi8-t, koi8-u, kz1048, mac-arabic, mac-croatian, mac-cyrillic, mac-farsi, mac-greek, mac-iceland, mac-latin2, mac-roman, mac-romanian, mac-turkish, palmos, ptcp154, tis-620, undefined, unicode-escape, utf-16, utf-16-be, utf-16-le, utf-32, utf-32-be, utf-32-le, utf-8, utf-8-sig"
 
 CODEC_KEYS := [?]Codec_Key {
 	{"037", 1, true},
@@ -475,7 +475,7 @@ CODEC_KEYS := [?]Codec_Key {
 	{"ujis", 2, true},
 	{"undefined", 1, false},
 	{"unicode_1_1_utf_7", 2, true},
-	{"unicode_escape", 2, false},
+	{"unicode_escape", 1, false},
 	{"unicodebigunmarked", 1, true},
 	{"unicodelittleunmarked", 1, true},
 	{"us", 1, true},

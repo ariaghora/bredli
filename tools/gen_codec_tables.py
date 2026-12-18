@@ -27,9 +27,9 @@ SPECIAL = {
     'utf-8': ('CK_UTF8', 0), 'ascii': ('CK_ASCII', 0), 'iso8859-1': ('CK_LATIN1', 0),
     'utf-16': ('CK_UTF16', 0), 'utf-16-le': ('CK_UTF16', 1), 'utf-16-be': ('CK_UTF16', 2),
     'utf-32': ('CK_UTF32', 0), 'utf-32-le': ('CK_UTF32', 1), 'utf-32-be': ('CK_UTF32', 2),
-    'utf-8-sig': ('CK_UTF8SIG', 0), 'undefined': ('CK_UNDEFINED', 0),
+    'utf-8-sig': ('CK_UTF8SIG', 0), 'unicode-escape': ('CK_UNICODE_ESCAPE', 0), 'undefined': ('CK_UNDEFINED', 0),
 }
-KINDS = ['CK_UTF8', 'CK_ASCII', 'CK_LATIN1', 'CK_UTF16', 'CK_UTF32', 'CK_CHARMAP', 'CK_UTF8SIG', 'CK_UNDEFINED', 'CK_NOTTEXT', 'CK_OTHER']
+KINDS = ['CK_UTF8', 'CK_ASCII', 'CK_LATIN1', 'CK_UTF16', 'CK_UTF32', 'CK_CHARMAP', 'CK_UTF8SIG', 'CK_UNICODE_ESCAPE', 'CK_UNDEFINED', 'CK_NOTTEXT', 'CK_OTHER']
 UNDEF = 0xFFFE
 
 
