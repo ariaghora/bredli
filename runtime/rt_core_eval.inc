@@ -2381,7 +2381,10 @@ static EvNode *ev_parse_suite(EvParser *P)
     int line = P->lex.cur.line;
     EvNodeVec stmts = { NULL, 0, 0 };
     if (ev_match(P, EV_TOK_NEWLINE)) {
-        ev_expect(P, EV_TOK_INDENT, "expected an indented block");
+        if (P->lex.cur.kind != EV_TOK_INDENT) {
+            ev_indent_err(P->filename, P->lex.cur.line, "expected an indented block");
+        }
+        ev_lex_step(&P->lex);
         while (P->lex.cur.kind != EV_TOK_DEDENT && P->lex.cur.kind != EV_TOK_EOF) {
             if (P->lex.cur.kind == EV_TOK_NEWLINE) { ev_lex_step(&P->lex); continue; }
             EvNode *st = ev_parse_stmt(P);

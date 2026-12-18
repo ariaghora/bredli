@@ -3133,6 +3133,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	if alias, is_alias := ck_module_alias_of(n); is_alias && alias.kind == .Native {
 		ck_check_alias_use(n)
 		if intern_get(alias.native) == "builtins" {
+			ck_eval_used = true
 			ck_mark_eval_globals()
 		}
 		nodes[n].b = 0
@@ -3189,6 +3190,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 		if s.builtin == .Not_Implemented || s.builtin == .Ellipsis || s.builtin == .Open || s.builtin == .Cls_Prepare ||
 		   s.builtin == .Eval || s.builtin == .Exec || s.builtin == .Compile {
 			if s.builtin == .Eval || s.builtin == .Exec {
+				ck_eval_used = true
 				ck_mark_eval_globals()
 			}
 			nodes[n].b = sym
@@ -4361,6 +4363,7 @@ ck_attribute :: proc(n: u32) -> Type_Id {
 			if intern_get(alias.native) == "builtins" {
 				aname := intern_get(nd.b)
 				if aname == "eval" || aname == "exec" {
+					ck_eval_used = true
 					ck_mark_eval_globals()
 				}
 			}
@@ -4795,6 +4798,7 @@ ck_call :: proc(n: u32) -> Type_Id {
 			if bsym.kind == .Builtin {
 				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
 					if bsym.builtin == .Eval || bsym.builtin == .Exec {
+						ck_eval_used = true
 						ck_mark_eval_globals()
 					}
 					return ck_dynamic_call(n)
@@ -5338,6 +5342,7 @@ ck_glob_write_names: map[u32]bool // module-level names that a constant-key glob
 ck_glob_read_any:    bool // a computed-key read exists
 ck_glob_write_any:   bool // a computed-key store exists
 ck_eval_globals:     bool // reachable eval()/exec() may read/write module globals
+ck_eval_used:        bool // program calls or references eval()/exec() (can create dynamic classes/attrs)
 ck_eval_func_indices: map[int]bool // ck_funcs indices containing default-globals eval()/exec()
 
 ck_mark_eval_globals :: proc() {
@@ -5377,6 +5382,7 @@ ck_class_prepare :: proc() {
 	ck_glob_read_names = make(map[u32]bool)
 	ck_glob_write_names = make(map[u32]bool)
 	ck_eval_globals = false
+	ck_eval_used = false
 	ck_eval_func_indices = make(map[int]bool)
 	ck_meth_ret = make(map[u32]Type_Id)
 	ck_init_name = intern("__init__")
@@ -6066,7 +6072,7 @@ ck_is_user_name :: proc(name: u32) -> bool {
 	if ck_attr_names[name] {
 		return true
 	}
-	if len(classes) == 0 && !p_rtc_made {
+	if len(classes) == 0 && !p_rtc_made && !ck_eval_used {
 		return false
 	}
 	text := intern_get(name)
@@ -7485,6 +7491,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 			ck_expr_view(ekws[k + 1], true)
 		}
 		if b == .Eval || b == .Exec {
+			ck_eval_used = true
 			needs_glob := len(eargs) < 2 || nd.c != 0
 			if !needs_glob {
 				gt := nodes[eargs[1]].type
