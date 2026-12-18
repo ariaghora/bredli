@@ -1821,14 +1821,47 @@ ck_builtin_value_lambda :: proc(n: u32) -> bool {
 		call := node_add(Node{kind = .Call, pos = nd.pos, a = callee, b = list_add([]u32{star}), c = kws})
 		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
 		return true
-	case "repr", "len", "abs", "ord", "chr", "id", "hash", "callable", "iter", "bin", "oct", "hex", "ascii", "dir":
+	case "repr", "len", "abs", "ord", "chr", "id", "hash", "callable", "iter", "bin", "oct", "hex", "ascii", "dir", "all", "any", "reversed", "next", "vars":
 		return ck_value_lambda(n, 1)
 	case "zip":
 		return ck_value_lambda(n, 2)
-	case "getattr", "hasattr", "isinstance", "issubclass", "divmod", "pow":
+	case "getattr", "hasattr", "isinstance", "issubclass", "divmod", "pow", "delattr", "map", "filter":
 		return ck_value_lambda(n, 2)
 	case "setattr":
 		return ck_value_lambda(n, 3)
+	case "sum", "enumerate":
+		// `lambda __canopy_bv0, start=0: fn(__canopy_bv0, start)`
+		nd := nodes[n]
+		x_nm := intern("__canopy_bv0")
+		s_nm := intern("start")
+		s_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Int_Lit, pos = nd.pos, a = 0})})
+		params := list_add([]u32{x_nm, 0, 0, s_nm, s_def, 0})
+		call := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm}), node_add(Node{kind = .Name, pos = nd.pos, a = s_nm})})})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
+		return true
+	case "format":
+		// `lambda __canopy_bv0, __canopy_bv1="": format(__canopy_bv0, __canopy_bv1)`
+		nd := nodes[n]
+		x_nm := intern("__canopy_bv0")
+		s_nm := intern("__canopy_bv1")
+		s_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Str_Lit, pos = nd.pos, a = intern("")})})
+		params := list_add([]u32{x_nm, 0, 0, s_nm, s_def, 0})
+		call := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm}), node_add(Node{kind = .Name, pos = nd.pos, a = s_nm})})})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
+		return true
+	case "sorted":
+		// `lambda __canopy_bv0, *, key=None, reverse=False: sorted(__canopy_bv0, key=key, reverse=reverse)`
+		nd := nodes[n]
+		x_nm := intern("__canopy_bv0")
+		k_nm := intern("key")
+		r_nm := intern("reverse")
+		k_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .None_Lit, pos = nd.pos}), c = PF_KWONLY})
+		r_def := node_add(Node{kind = .Param_Default, pos = nd.pos, b = node_add(Node{kind = .Bool_Lit, pos = nd.pos, a = 0}), c = PF_KWONLY})
+		params := list_add([]u32{x_nm, 0, 0, k_nm, k_def, 0, r_nm, r_def, 0})
+		kws := list_add([]u32{k_nm, node_add(Node{kind = .Name, pos = nd.pos, a = k_nm}), r_nm, node_add(Node{kind = .Name, pos = nd.pos, a = r_nm})})
+		call := node_add(Node{kind = .Call, pos = nd.pos, a = node_add(nd), b = list_add([]u32{node_add(Node{kind = .Name, pos = nd.pos, a = x_nm})}), c = kws})
+		nodes[n] = Node{kind = .Lambda, pos = nd.pos, a = params, b = call}
+		return true
 	}
 	return false
 }
