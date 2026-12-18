@@ -105,7 +105,8 @@ pgc = 'canopy_io_gc_test.txt'
 def leak_file(path):
     f = open(path, 'w', encoding='utf-8')
     f.write('flushed_by_gc')
-leak_file(pgc)
+leak_fn = leak_file
+leak_fn(pgc)
 gc.collect()
 with open(pgc, 'r', encoding='utf-8') as f:
     print('gc flushed:', f.read())
