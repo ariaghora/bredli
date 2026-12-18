@@ -1649,9 +1649,9 @@ w_build_classes_and_funcs :: proc() {
 				if nd.d == 1 {
 					for nm in ld_public_names() {
 						id := intern(nm)
-						if _, ok := math_const_from_name(id); ok {
+						if _, is_const := math_const_from_name(id); is_const {
 							w_math_consts[id] = true
-						} else if fn, ok := math_fn_from_name(id); ok {
+						} else if fn, is_fn := math_fn_from_name(id); is_fn {
 							w_math_fns[id] = fn
 						}
 					}
@@ -1659,9 +1659,9 @@ w_build_classes_and_funcs :: proc() {
 					names := list_get(nd.c)
 					for i := 0; i + 1 < len(names); i += 2 {
 						bound := names[i + 1] if names[i + 1] != 0 else names[i]
-						if _, ok := math_const_from_name(names[i]); ok {
+						if _, is_const := math_const_from_name(names[i]); is_const {
 							w_math_consts[bound] = true
-						} else if fn, ok := math_fn_from_name(names[i]); ok {
+						} else if fn, is_fn := math_fn_from_name(names[i]); is_fn {
 							w_math_fns[bound] = fn
 						}
 					}
