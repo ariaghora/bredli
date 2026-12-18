@@ -767,13 +767,45 @@ static rt_class *cls_calc_meta(rt_class *start, rt_val bases)
 }
 
 /* PEP 3115 class preparation: compute winning metaclass from `meta` and `bases`, call `__prepare__`, return (winner, ns). */
+/* PEP 560: resolve non-type bases via __mro_entries__ */
+static rt_val cls_resolve_bases(rt_val bases)
+{
+    if (bases.tag != RT_T_TUPLE) return bases;
+    rt_tuple *t = bases.v.t;
+    bool changed = false;
+    for (int64_t i = 0; i < t->len; i++) {
+        if (t->items[i].tag != RT_T_CLASS) { changed = true; break; }
+    }
+    if (!changed) return bases;
+    rt_list *out = rt_list_new();
+    for (int64_t i = 0; i < t->len; i++) {
+        rt_val b = t->items[i];
+        if (b.tag == RT_T_CLASS) {
+            rt_list_append(out, b);
+            continue;
+        }
+        rt_val mro_fn;
+        if (!attr_lookup(b, cls_nm("__mro_entries__"), &mro_fn)) {
+            rt_list_append(out, b);
+            continue;
+        }
+        rt_val entries = rt_val_call(mro_fn, &bases, 1);
+        if (entries.tag != RT_T_TUPLE) rt_fail("TypeError", "__mro_entries__ must return a tuple");
+        for (int64_t j = 0; j < entries.v.t->len; j++) rt_list_append(out, entries.v.t->items[j]);
+    }
+    rt_tuple *res = rt_tuple_new(out->len);
+    for (int64_t i = 0; i < out->len; i++) res->items[i] = rt_list_item(out, i);
+    return rt_val_tuple(res);
+}
+
 rt_val rt_cls_prepare(rt_val meta, rt_val name, rt_val bases, const char *const *kn, rt_val *kv, int64_t nkw)
 {
     rt_cls_enable();
+    rt_val resolved = cls_resolve_bases(bases);
     rt_val winner = meta;
     if (meta.tag == RT_T_CLASS) {
         rt_class *wm = meta.v.c;
-        if (bases.tag == RT_T_TUPLE) wm = cls_calc_meta(wm, bases);
+        if (resolved.tag == RT_T_TUPLE) wm = cls_calc_meta(wm, resolved);
         winner = rt_val_class(wm);
     }
     rt_val ns;
@@ -782,15 +814,19 @@ rt_val rt_cls_prepare(rt_val meta, rt_val name, rt_val bases, const char *const 
     } else {
         rt_val prep;
         if (attr_lookup(winner, cls_nm("__prepare__"), &prep) && !(prep.tag == RT_T_FUNC && prep.v.fn == &cls_fn_prepare)) {
-            rt_val pargs[2] = { name, bases };
+            rt_val pargs[2] = { name, resolved };
             ns = nkw ? rt_call_kw(prep, pargs, 2, kn, kv, nkw) : rt_val_call(prep, pargs, 2);
         } else {
             ns = rt_val_dict(rt_dict_new());
         }
     }
-    rt_tuple *res = rt_tuple_new(2);
+    if (!rt_val_is(resolved, bases)) {
+        rt_val_setitem(ns, cstr_val("__orig_bases__"), bases);
+    }
+    rt_tuple *res = rt_tuple_new(3);
     res->items[0] = winner;
     res->items[1] = ns;
+    res->items[2] = resolved;
     return rt_val_tuple(res);
 }
 

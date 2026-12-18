@@ -634,12 +634,13 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 
 	prep_meta := p_mk(.Subscript, pos, p_mk(.Name, pos, prep_var), p_int_node(pos, 0))
 	prep_ns2 := p_mk(.Subscript, pos, p_mk(.Name, pos, prep_var), p_int_node(pos, 1))
+	prep_bases := p_mk(.Subscript, pos, p_mk(.Name, pos, prep_var), p_int_node(pos, 2))
 	kw_refs2 := make([dynamic]u32, 0, len(kw_refs), context.temp_allocator)
 	for i := 0; i + 1 < len(kw_refs); i += 2 {
 		append(&kw_refs2, kw_refs[i], p_mk(.Name, pos, nodes[kw_refs[i + 1]].a))
 	}
 	kw_list_ref2 := list_add(kw_refs2[:]) if len(kw_refs2) > 0 else 0
-	make_call := p_mk(.Call, pos, prep_meta, list_add([]u32{rtc_str(pos, text), p_mk(.Name, pos, bases_var), prep_ns2}), kw_list_ref2)
+	make_call := p_mk(.Call, pos, prep_meta, list_add([]u32{rtc_str(pos, text), prep_bases, prep_ns2}), kw_list_ref2)
 	value := make_call
 	if used_super {
 		append(out, node_add(Node{kind = .Assign, pos = pos, a = p_mk(.Name, pos, cls_var), b = make_call}))
