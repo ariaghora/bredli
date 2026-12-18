@@ -1058,7 +1058,17 @@ rt_pint rt_math_perm(rt_val n, int has_k, rt_val k);
  * the rt_obj header of the subclass: the native methods then work on the subclass instances. */
 typedef struct { int index; uint32_t state[624]; } rt_mt_state;          /* _random.Random: the Mersenne Twister, index 624 = regenerate */
 typedef struct { rt_obj hdr; rt_mt_state mt; } rt_random_obj;
+typedef struct {
+    rt_obj hdr;
+    int fd_plus_1;          /* 0 = closed (-1); >= 1 = fd + 1 */
+    int family;
+    int type;
+    int proto;
+    int has_timeout;        /* 0 = blocking (None); 1 = timeout_sec */
+    double timeout_sec;
+} rt_socket_obj;
 extern rt_class rt_nc__random_Random;                                    /* _random.Random */
+extern rt_class rt_nc__socket_socket;                                    /* _socket.socket */
 extern rt_class rt_native_module_class;
 rt_val rt_mod_new(rt_str name);
 rt_val rt_mod_register(rt_str name);
@@ -1107,6 +1117,9 @@ void rt_reg_mod_marshal(void);
 void rt_reg_mod__ctypes(void);
 void rt_reg_mod_select(void);
 void rt_reg_mod__posixsubprocess(void);
+void rt_reg_mod__socket(void);
+void rt_reg_mod_termios(void);
+void rt_reg_mod_fcntl(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with

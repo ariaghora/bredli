@@ -59,3 +59,5 @@
 #include "rt_core_ctypes.c"
 #include "rt_core_select.c"
 #include "rt_core_posixsubprocess.c"
+#include "rt_core_termios.c"
+#include "rt_core_fcntl.c"
