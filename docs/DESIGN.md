@@ -1,11 +1,10 @@
 # canopy design
 
 canopy is an ahead-of-time Python-to-C11 compiler written in Odin targeting CPython 3.15 semantics.
-It emits per-module ISO C11 translation units, links against a cached modular runtime of 39 standalone
-plain-C11 translation units — now 41 standalone plain-C11 translation units (including 20 native stdlib
-core units such as `rt_core_sre.c`, `rt_core_types.c`, `rt_core_codecs.c`, and `rt_core_cmath.c`, backing
-20 native modules in `src/native.odin` alongside `sys` and `math`, `rt_complex.c` for `complex`, plus the
-opt-in `rt_core_eval.c` dynamic evaluator unit) — uses a
+It emits per-module ISO C11 translation units, links against a cached modular runtime of 41 standalone
+plain-C11 translation units (including 20 native stdlib core units such as `rt_core_sre.c`, `rt_core_types.c`,
+`rt_core_codecs.c`, and `rt_core_cmath.c`, backing 20 native modules in `src/native.odin` alongside `sys`
+and `math`, `rt_complex.c` for `complex`, plus the opt-in `rt_core_eval.c` dynamic evaluator unit), uses a
 plain-C11 conservative mark-sweep garbage collector (`runtime/rt_gc.inc`), and dead-strips unused
 runtime code at link time. This document is both the design record and the contract between the
 stages (lexer, parser, checker, emitter, module loader, build driver, runtime). `src/common.odin`
