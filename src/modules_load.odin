@@ -123,6 +123,7 @@ Loaded_Module :: struct {
 	sync_mod_obj: bool, // populate sys.modules[name].__dict__ after module init when eval/exec is used
 	parent:       int,
 	replaced_by:  int, // module that replaced this one via `sys.modules[__name__] = other` (-1 if none)
+	self_replaced: bool, // module assigns a custom object to `sys.modules[__name__]` (e.g. pygments.lexers _automodule)
 	progress:     int,
 	inert:        int, // 0 not decided, 1 yes, 2 no, 3 being decided
 	from_mod:     int, // the module whose import loaded this one (-1 for the main file)
@@ -148,6 +149,7 @@ Loaded_Module :: struct {
 Ld_Import_Info :: struct {
 	copies: [dynamic][2]u32, // destination name, source name
 	calls:  [dynamic][3]u32, // destination name, the module's __getattr__ function, the attribute name
+	mod_gets: [dynamic][3]u32, // destination name, shown module name, attribute name (via getattr(sys.modules[m], attr))
 }
 
 Ld_Found_Kind :: enum u8 {
@@ -2833,6 +2835,39 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 		if ld_register_module_alias(ctx, s) {
 			return
 		}
+		if ctx.func == 0 && len(list_get(nd.c)) == 0 && nodes[nd.a].kind == .Subscript {
+			sub := nodes[nd.a]
+			obj := nodes[sub.a]
+			if obj.kind == .Attribute && intern_get(obj.b) == "modules" && nodes[obj.a].kind == .Name {
+				is_sys := intern_get(nodes[obj.a].a) == "sys"
+				if !is_sys {
+					for st in ld_modules[ctx.mi].sites {
+						if site, known := ld_sites[st]; known {
+							for b in site.binds {
+								if b.kind == .Native && intern_get(b.native) == "sys" && b.name == nodes[obj.a].a {
+									is_sys = true
+								}
+							}
+						}
+					}
+				}
+				if is_sys {
+					key_matches := false
+					if nodes[sub.b].kind == .Name && nodes[sub.b].a == u32(Name_Id.Dunder_Name) {
+						key_matches = true
+					} else if nodes[sub.b].kind == .Str_Lit && intern_get(nodes[sub.b].a) == ld_shown_name(ctx.mi) {
+						key_matches = true
+					}
+					if key_matches {
+						ld_modules[ctx.mi].self_replaced = true
+						if ld_globals_mods == nil {
+							ld_globals_mods = make(map[int]bool)
+						}
+						ld_globals_mods[ctx.mi] = true
+					}
+				}
+			}
+		}
 		if nodes[nd.a].kind == .Name && ctx.func == 0 && intern_get(nodes[nd.a].a) == "__all__" {
 			ld_in_all_assign = true
 		}
@@ -3610,6 +3645,34 @@ ld_record_call :: proc(stmt: u32, dest: u32, getattr: u32, attr: u32) {
 	ld_stmt_info[stmt] = info
 }
 
+ld_record_mod_get :: proc(stmt: u32, dest: u32, mod_name: u32, attr: u32) {
+	info := ld_stmt_info[stmt]
+	append(&info.mod_gets, [3]u32{dest, mod_name, attr})
+	ld_stmt_info[stmt] = info
+}
+
+ld_ensure_sys_natmod :: proc() -> u32 {
+	alias_nm := intern("__canopy_natmod_sys")
+	key := fmt.tprintf("sys|0|%d|false", alias_nm)
+	if !ld_native_done[key] {
+		ld_native_done[strings.clone(key)] = true
+		append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{intern("sys"), alias_nm})}))
+	}
+	return alias_nm
+}
+
+ld_sys_mod_getattr_expr :: proc(pos: u32, mod_name: u32, attr: u32) -> u32 {
+	sys_nm := ld_ensure_sys_natmod()
+	mods := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = sys_nm}), b = intern("modules")})
+	mod_obj := node_add(Node{kind = .Subscript, pos = pos, a = mods, b = node_add(Node{kind = .Str_Lit, pos = pos, a = mod_name})})
+	return node_add(Node{
+		kind = .Call,
+		pos  = pos,
+		a    = node_add(Node{kind = .Name, pos = pos, a = intern("getattr")}),
+		b    = list_add([]u32{mod_obj, node_add(Node{kind = .Str_Lit, pos = pos, a = attr})}),
+	})
+}
+
 ld_bind_from :: proc(mi: int, stmt: u32, bound: u32, exp: Ld_Export) {
 	rec := &ld_modules[mi]
 	if exp.kind == .Func || exp.kind == .Class || exp.kind == .Imported {
@@ -3652,11 +3715,18 @@ ld_compute_attr :: proc(mi: int, stmt: u32, b: Ld_Bind) {
 		return
 	}
 	getattr_exp, has_getattr := ld_modules[b.target].exports[intern("__getattr__")]
-	if has_getattr && getattr_exp.kind == .Func {
+	if has_getattr {
 		copy_name := ld_mangle(mi, b.name)
 		ld_modules[mi].rename[b.name] = copy_name
 		ld_add_export(mi, b.name, .Global, copy_name, false, 0)
 		ld_record_call(stmt, copy_name, getattr_exp.mangled, b.attr)
+		return
+	}
+	if ld_modules[b.target].self_replaced {
+		copy_name := ld_mangle(mi, b.name)
+		ld_modules[mi].rename[b.name] = copy_name
+		ld_add_export(mi, b.name, .Global, copy_name, false, 0)
+		ld_record_mod_get(stmt, copy_name, intern(ld_shown_name(b.target)), b.attr)
 		return
 	}
 	ld_site_error(stmt, "ImportError", ld_missing_name_text(b.target, b.attr))
@@ -4332,7 +4402,14 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 		}
 		cond := node_add(Node{kind = .Compare, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name}), b = list_add([]u32{u32(Op.Is), node_add(Node{kind = .None_Lit, pos = pos})})})
 		if_stmt := node_add(Node{kind = .If, pos = pos, a = cond, b = list_add(if_body[:])})
-		ret_stmt := node_add(Node{kind = .Return, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name})})
+		ret_val := node_add(Node{kind = .Name, pos = pos, a = var_name})
+		if rec.self_replaced {
+			sys_nm := ld_ensure_sys_natmod()
+			mods := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = sys_nm}), b = intern("modules")})
+			get_m := node_add(Node{kind = .Attribute, pos = pos, a = mods, b = intern("get")})
+			ret_val = node_add(Node{kind = .Call, pos = pos, a = get_m, b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern(ld_shown_name(target))}), ret_val})})
+		}
+		ret_stmt := node_add(Node{kind = .Return, pos = pos, a = ret_val})
 		fn_def := node_add(Node{kind = .Func_Def, pos = pos, a = fn_name, b = 0, c = list_add([]u32{if_stmt, ret_stmt}), d = 0})
 		append(out, fn_def)
 	}
@@ -4373,10 +4450,15 @@ rw_module_attr :: proc(n: u32, target: int) {
 		rw_module_value(n, sub)
 		return
 	}
-	if getattr_exp, has_getattr := ld_modules[target].exports[intern("__getattr__")]; has_getattr && getattr_exp.kind == .Func {
+	if getattr_exp, has_getattr := ld_modules[target].exports[intern("__getattr__")]; has_getattr {
 		callee := node_add(Node{kind = .Name, pos = nd.pos, a = getattr_exp.mangled})
 		arg := node_add(Node{kind = .Str_Lit, pos = nd.pos, a = nd.b})
 		nodes[n] = Node{kind = .Call, pos = nd.pos, a = callee, b = list_add([]u32{arg})}
+		return
+	}
+	if ld_modules[target].self_replaced {
+		call := ld_sys_mod_getattr_expr(nd.pos, intern(ld_shown_name(target)), nd.b)
+		nodes[n] = nodes[call]
 		return
 	}
 	if (rw_in_func != 0 || rw_cond > 0) && ld_allows_c_fallback(rw_mi) {
@@ -4609,6 +4691,23 @@ ld_site_assigns :: proc(stmt: u32, out: ^[dynamic]u32) {
 		handler := node_add(Node{kind = .Except_Handler, pos = pos, a = typ, c = list_add([]u32{ld_raise_node(pos, "ImportError", text)})})
 		append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
 	}
+	for g in info.mod_gets {
+		target := node_add(Node{kind = .Name, pos = pos, a = g[0]})
+		call := ld_sys_mod_getattr_expr(pos, g[1], g[2])
+		assign := node_add(Node{kind = .Assign, pos = pos, a = target, b = call})
+		text := fmt.aprintf("cannot import name '%s'", intern_get(g[2]))
+		if site, known := ld_sites[stmt]; known {
+			for b in site.binds {
+				if b.kind == .Attr && b.attr == g[2] {
+					text = ld_missing_name_text(b.target, g[2])
+					break
+				}
+			}
+		}
+		typ := node_add(Node{kind = .Name, pos = pos, a = intern("AttributeError")})
+		handler := node_add(Node{kind = .Except_Handler, pos = pos, a = typ, c = list_add([]u32{ld_raise_node(pos, "ImportError", text)})})
+		append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
+	}
 }
 
 // A native import (math, sys, typing) of an import statement: a statement of its own, in place or at the start of the program.
@@ -4804,7 +4903,7 @@ rw_func_site :: proc(n: u32, out: ^[dynamic]u32) {
 		if b.kind == .Attr {
 			if _, found := ld_modules[b.target].exports[b.attr]; !found {
 				_, has_getattr := ld_modules[b.target].exports[intern("__getattr__")]
-				if !has_getattr {
+				if !has_getattr && !ld_modules[b.target].self_replaced {
 					append(out, ld_raise_node(pos, "ImportError", ld_missing_name_text(b.target, b.attr)))
 					return
 				}
@@ -4824,13 +4923,22 @@ rw_func_site :: proc(n: u32, out: ^[dynamic]u32) {
 					value := node_add(Node{kind = .Name, pos = pos, a = exp.mangled})
 					append(out, node_add(Node{kind = .Assign, pos = pos, a = target, b = value}))
 				}
-			} else {
-				getattr_exp := ld_modules[b.target].exports[intern("__getattr__")]
+			} else if getattr_exp, has_getattr := ld_modules[b.target].exports[intern("__getattr__")]; has_getattr {
 				target := node_add(Node{kind = .Name, pos = pos, a = b.name})
 				callee := node_add(Node{kind = .Name, pos = pos, a = getattr_exp.mangled})
 				arg := node_add(Node{kind = .Str_Lit, pos = pos, a = b.attr})
 				call := node_add(Node{kind = .Call, pos = pos, a = callee, b = list_add([]u32{arg})})
-				append(out, node_add(Node{kind = .Assign, pos = pos, a = target, b = call}))
+				assign := node_add(Node{kind = .Assign, pos = pos, a = target, b = call})
+				typ := node_add(Node{kind = .Name, pos = pos, a = intern("AttributeError")})
+				handler := node_add(Node{kind = .Except_Handler, pos = pos, a = typ, c = list_add([]u32{ld_raise_node(pos, "ImportError", ld_missing_name_text(b.target, b.attr))})})
+				append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
+			} else {
+				target := node_add(Node{kind = .Name, pos = pos, a = b.name})
+				call := ld_sys_mod_getattr_expr(pos, intern(ld_shown_name(b.target)), b.attr)
+				assign := node_add(Node{kind = .Assign, pos = pos, a = target, b = call})
+				typ := node_add(Node{kind = .Name, pos = pos, a = intern("AttributeError")})
+				handler := node_add(Node{kind = .Except_Handler, pos = pos, a = typ, c = list_add([]u32{ld_raise_node(pos, "ImportError", ld_missing_name_text(b.target, b.attr))})})
+				append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
 			}
 		case .Native:
 			ld_emit_native(site, n, b, out, false)
