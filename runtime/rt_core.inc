@@ -18,18 +18,30 @@ static rt_val nm_repr(rt_val *a, int64_t n)
     return rt_val_str(RT_STR("<module '?'>"));
 }
 static rt_func nm_f_repr = { .fn = nm_repr, .name = "module.__repr__", .nparams = -1 };
-static rt_slot nm_slots[] = { { "__repr__", { RT_T_FUNC, { .fn = &nm_f_repr } }, 1, 0, NULL } };
-
-static rt_val nm_construct(rt_val *a, int64_t n)
+static rt_val nm_init(rt_val *a, int64_t n)
 {
-    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "module() takes 1 or 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "module() argument 'name' must be str, not %s", tag_name(a[0]));
-    rt_val m = rt_mod_new(*a[0].v.s);
-    if (n == 2) nm_set(m.v.o, "__doc__", a[1]);
-    return m;
+    (void)n;
+    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_native_module_class))
+        rt_fail("TypeError", "descriptor '__init__' requires a 'module' object");
+    if (a[1].tag != RT_T_STR)
+        rt_fail_fmt("TypeError", "module.__init__() argument 'name' must be str, not %s", tag_name(a[1]));
+    rt_obj *m = a[0].v.o;
+    nm_set(m, "__name__", a[1]);
+    nm_set(m, "__doc__", a[2]);
+    nm_set(m, "__package__", rt_val_none());
+    nm_set(m, "__loader__", rt_val_none());
+    nm_set(m, "__spec__", rt_val_none());
+    return rt_val_none();
 }
+static const char *const nm_init_pnames[] = { "self", "name", "doc" };
+static rt_val nm_init_defaults[] = { { RT_T_NONE, { 0 } } };
+static rt_func nm_f_init = { .fn = nm_init, .name = "module.__init__", .nparams = 3, .ndefaults = 1, .defaults = nm_init_defaults, .pnames = nm_init_pnames };
+static rt_slot nm_slots[] = {
+    { "__init__", { RT_T_FUNC, { .fn = &nm_f_init } }, 1, 0, NULL },
+    { "__repr__", { RT_T_FUNC, { .fn = &nm_f_repr } }, 1, 0, NULL },
+};
 
-rt_class rt_native_module_class = { .name = "module", .slots = nm_slots, .nslots = 1, .construct = nm_construct, .ready = RT_CLS_BUILTIN };
+rt_class rt_native_module_class = { .name = "module", .slots = nm_slots, .nslots = 2, .size = sizeof(rt_obj), .ready = RT_CLS_BUILTIN };
 
 static rt_dict *sys_modules_dict;
 

@@ -46,6 +46,7 @@ static bool cls_unusable_base(rt_class *b)
         descr_init();
         return false;
     }
+    if (b == &rt_native_module_class) return false;
     return b->construct != NULL && !b->is_exc && b != &rt_type_type;
 }
 
@@ -141,7 +142,7 @@ static bool cls_provides(rt_class *c, int which)
         rt_class *m = c->mro[k];
         class_ready(m);
         if (rt_class_is_builtin(m)) {
-            if (m == &rt_type_type || (which == 0 && m->is_exc)) return true;
+            if (m == &rt_type_type || (which == 0 && (m->is_exc || m == &rt_native_module_class))) return true;
             continue;
         }
         ntab *t = cls_ns(m);
@@ -686,7 +687,7 @@ static bool cls_super_fallback(rt_val self, const rt_name *n, rt_val *args, int6
     if (self.tag == RT_T_OBJ) {
         if (is_name(n, "__setattr__") && nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; }
         if (is_name(n, "__delattr__") && nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; }
-        if (is_name(n, "__getattribute__") && nargs == 1) { *out = rt_val_getattr(self, ond_attr_name(args[0])); return true; }
+        if (is_name(n, "__getattribute__") && nargs == 1) { *out = rt_raw_getattr(self, ond_attr_name(args[0])); return true; }
         if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
         if (is_name(n, "__eq__") && nargs == 1) { *out = rt_val_is(self, args[0]) ? rt_val_bool(1) : rt_not_implemented(); return true; }
         if (is_name(n, "__hash__") && nargs == 0) {
@@ -778,7 +779,7 @@ static const rt_name *ond_attr_name(rt_val v)
 }
 static rt_val ond_setattr(rt_val *a, int64_t n) { ond_argc(n, 2); rt_raw_setattr(a[0], ond_attr_name(a[1]), a[2]); return rt_val_none(); }
 static rt_val ond_delattr(rt_val *a, int64_t n) { ond_argc(n, 1); rt_raw_delattr(a[0], ond_attr_name(a[1])); return rt_val_none(); }
-static rt_val ond_getattribute(rt_val *a, int64_t n) { ond_argc(n, 1); return rt_val_getattr(a[0], ond_attr_name(a[1])); }
+static rt_val ond_getattribute(rt_val *a, int64_t n) { ond_argc(n, 1); return rt_raw_getattr(a[0], ond_attr_name(a[1])); }
 static rt_val ond_subclasshook(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); return rt_not_implemented(); }
 static rt_val ond_reduce(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); rt_fail("TypeError", "object.__reduce__() is not implemented"); }
 static rt_val ond_reduce_ex(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); rt_fail("TypeError", "object.__reduce_ex__() is not implemented"); }

@@ -243,13 +243,23 @@ static int f3_dir_cmp(const void *x, const void *y)
 rt_val rt_f3_dir(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_native_module_class) rt_fail("NotImplementedError", "dir() is only supported for a module");
+    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_native_module_class)) rt_fail("NotImplementedError", "dir() is only supported for a module");
     const ntab *t = (const ntab *)a[0].v.o->extra;
     int64_t count = 0;
-    for (int64_t i = 0; t && i < t->cap; i++) if (t->ent[i].name && t->ent[i].name != &ntab_tomb) count++;
+    if (t && t->dict) {
+        for (int64_t i = 0; i < t->dict->nent; i++)
+            if (t->dict->ent[i].key.tag == RT_T_STR) count++;
+    } else {
+        for (int64_t i = 0; t && i < t->cap; i++) if (t->ent[i].name && t->ent[i].name != &ntab_tomb) count++;
+    }
     const rt_name **names = rt_alloc((size_t)(count ? count : 1) * sizeof *names);
     int64_t k = 0;
-    for (int64_t i = 0; t && i < t->cap; i++) if (t->ent[i].name && t->ent[i].name != &ntab_tomb) names[k++] = t->ent[i].name;
+    if (t && t->dict) {
+        for (int64_t i = 0; i < t->dict->nent; i++)
+            if (t->dict->ent[i].key.tag == RT_T_STR) names[k++] = rt_name_intern(*t->dict->ent[i].key.v.s);
+    } else {
+        for (int64_t i = 0; t && i < t->cap; i++) if (t->ent[i].name && t->ent[i].name != &ntab_tomb) names[k++] = t->ent[i].name;
+    }
     qsort(names, (size_t)count, sizeof *names, f3_dir_cmp);
     rt_list *l = rt_list_new();
     for (int64_t i = 0; i < count; i++) rt_list_append(l, rt_val_str(make_str(names[i]->s.p, (size_t)names[i]->s.len)));

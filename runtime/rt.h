@@ -264,6 +264,7 @@ struct rt_class {
 #define RT_CLS_READY 1
 #define RT_CLS_HAS_DEL 2
 #define RT_CLS_BUILTIN 4
+#define RT_CLS_HAS_GETATTRIBUTE 8
 struct rt_obj { rt_class *cls; void *extra; };                         /* generated instance structs start with an rt_obj */
 /* A function value. fn is the thunk of the dynamic calling convention (args are boxed rt_val). name is the __qualname__ ("f",
  * "Dog.speak", "<lambda>"). nparams counts the receiver of a method; nparams < 0 means "any number of arguments, no check" (builtin

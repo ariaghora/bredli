@@ -228,6 +228,18 @@ void class_ready(rt_class *c)
             if (m->extra && ntab_find((const ntab *)m->extra, dn)) { c->ready |= RT_CLS_HAS_DEL; break; }
         }
     }
+    if (!(c->ready & RT_CLS_HAS_GETATTRIBUTE)) {
+        const rt_name *gn = rt_name_c("__getattribute__");
+        for (int32_t k = 0; k < c->nmro; k++) {
+            rt_class *m = c->mro[k];
+            if (m->ready & RT_CLS_HAS_GETATTRIBUTE) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; break; }
+            for (int32_t i = 0; i < m->nslots; i++) {
+                if (m->slots[i].id == gn && m->slots[i].set) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; break; }
+            }
+            if (c->ready & RT_CLS_HAS_GETATTRIBUTE) break;
+            if (m->extra && ntab_find((const ntab *)m->extra, gn)) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; break; }
+        }
+    }
 }
 
 rt_slot *rt_class_slot(rt_class *c, const rt_name *n)
@@ -276,6 +288,9 @@ void rt_class_define(rt_class *c, const char *const *method_names, rt_val *funcs
         if (strcmp(method_names[k], "__del__") == 0) {
             c->ready |= RT_CLS_HAS_DEL;
             rt_gc_mark_subclasses_del(c);
+        }
+        if (strcmp(method_names[k], "__getattribute__") == 0) {
+            c->ready |= RT_CLS_HAS_GETATTRIBUTE;
         }
     }
 }
@@ -1056,8 +1071,12 @@ static bool obj_class_swap(rt_obj *o, rt_class *nc)
 {
     extern int rt_class_is_builtin(rt_class *c);
     rt_class *oc = o->cls;
-    if (rt_class_is_builtin(nc) || rt_class_is_builtin(oc) || cls_has_fields(nc) || cls_has_fields(oc)) return false;
-    if (oc->size != nc->size || oc->is_exc != nc->is_exc) return false;
+    if (cls_has_fields(nc) || cls_has_fields(oc)) return false;
+    bool ok_mod = rt_class_is_subclass(oc, &rt_native_module_class) && rt_class_is_subclass(nc, &rt_native_module_class);
+    if (!ok_mod && (rt_class_is_builtin(nc) || rt_class_is_builtin(oc))) return false;
+    size_t osz = oc->size ? oc->size : sizeof(rt_obj);
+    size_t nsz = nc->size ? nc->size : sizeof(rt_obj);
+    if (osz != nsz || oc->is_exc != nc->is_exc) return false;
     o->cls = nc;
     return true;
 }
@@ -1066,7 +1085,7 @@ static rt_class rt_super_cls;
 static bool super_obj_attr(rt_val recv, const rt_name *n, rt_val *out);
 static bool super_attr_lookup(rt_class *cls, rt_val self, const rt_name *n, rt_val *out);
 
-bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL: presence only */
+static bool attr_lookup_impl(rt_val recv, const rt_name *n, rt_val *out, bool raw)      /* out == NULL: presence only */
 {
     rt_val tmp;
     bool probe = out == NULL;
@@ -1075,6 +1094,43 @@ bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL
     case RT_T_OBJ: {
         if (recv.v.o->cls == &rt_super_cls) {
             return super_obj_attr(recv, n, out);
+        }
+        if (!raw && (recv.v.o->cls->ready & RT_CLS_HAS_GETATTRIBUTE)) {
+            rt_val gat;
+            if (mro_method(recv.v.o->cls, rt_name_c("__getattribute__"), &gat)) {
+                rt_val arg = rt_val_str(n->s);
+                rt_try t;
+                rt_try_push(&t);
+                if (RT_SETJMP(t.jb) == 0) {
+                    rt_val r = call_self(gat, recv, &arg, 1);
+                    rt_try_pop(&t);
+                    *out = r;
+                    return true;
+                }
+                rt_val exc = rt_try_caught(&t);
+                if (rt_exc_match(exc, &rt_exc_AttributeError)) {
+                    rt_val ga;
+                    if (mro_method(recv.v.o->cls, rt_name_c("__getattr__"), &ga)) {
+                        rt_try t2;
+                        rt_try_push(&t2);
+                        if (RT_SETJMP(t2.jb) == 0) {
+                            rt_val r = call_self(ga, recv, &arg, 1);
+                            rt_try_pop(&t2);
+                            *out = r;
+                            return true;
+                        }
+                        rt_val exc2 = rt_try_caught(&t2);
+                        if (rt_exc_match(exc2, &rt_exc_AttributeError)) {
+                            if (probe) return false;
+                            rt_raise_val(exc2);
+                        }
+                        rt_raise_val(exc2);
+                    }
+                    if (probe) return false;
+                    rt_raise_val(exc);
+                }
+                rt_raise_val(exc);
+            }
         }
         bool bind;
         if (!obj_find(recv, n, out, &bind)) {
@@ -1090,7 +1146,7 @@ bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL
                 if (pv.tag != RT_T_OBJ && builtin_attr(pv, n, probe ? NULL : out)) return true;
             }
             rt_val ga;
-            if (cls_live && mro_method(recv.v.o->cls, rt_name_c("__getattr__"), &ga)) {
+            if (!raw && cls_live && mro_method(recv.v.o->cls, rt_name_c("__getattr__"), &ga)) {
                 rt_val arg = rt_val_str(n->s);
                 rt_try t;
                 rt_try_push(&t);
@@ -1118,7 +1174,7 @@ bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL
             rt_val exc = rt_try_caught(&t);
             if (rt_exc_match(exc, &rt_exc_AttributeError)) {
                 rt_val ga;
-                if (cls_live && mro_method(recv.v.o->cls, rt_name_c("__getattr__"), &ga)) {
+                if (!raw && cls_live && mro_method(recv.v.o->cls, rt_name_c("__getattr__"), &ga)) {
                     rt_val arg = rt_val_str(n->s);
                     rt_try t2;
                     rt_try_push(&t2);
@@ -1226,6 +1282,18 @@ rt_val rt_val_getattr(rt_val o, const rt_name *name)
 {
     rt_val out;
     if (!attr_lookup(o, name, &out)) attr_fail(o, name);
+    return out;
+}
+
+bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)
+{
+    return attr_lookup_impl(recv, n, out, false);
+}
+
+rt_val rt_raw_getattr(rt_val o, const rt_name *name)
+{
+    rt_val out;
+    if (!attr_lookup_impl(o, name, &out, true)) attr_fail(o, name);
     return out;
 }
 
@@ -2283,6 +2351,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         if (s) {
             s->fn = v; s->set = 1;
             if (is_name(name, "__del__")) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
+            if (is_name(name, "__getattribute__")) c->ready |= RT_CLS_HAS_GETATTRIBUTE;
             return;
         }
         rt_cattr *a = rt_class_cattr(c, name);
@@ -2321,6 +2390,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         }
         ntab_put((ntab **)&c->extra, name, v);
         if (is_name(name, "__del__")) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
+        if (is_name(name, "__getattribute__")) c->ready |= RT_CLS_HAS_GETATTRIBUTE;
         return;
     }
     case RT_T_FUNC:

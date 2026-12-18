@@ -351,6 +351,7 @@ bool obj_find(rt_val recv, const rt_name *n, rt_val *out, bool *bind);
 bool class_find(rt_class *c, const rt_name *n, rt_val *out);
 bool object_attr(rt_val recv, const rt_name *n, bool probe, rt_val *out);
 bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out);
+rt_val rt_raw_getattr(rt_val o, const rt_name *name);
 bool super_find(rt_class *cls, rt_val self, const rt_name *n, rt_val *out, bool *bind);
 rt_val super_class_get(rt_val cls, rt_val v);
 void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v);
