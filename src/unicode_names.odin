@@ -338,11 +338,5 @@ unicode_name_write :: proc(out: ^strings.Builder, raw_name: string) -> bool {
 		return true
 	}
 
-	// 4. NamedSequences (multi-codepoint)
-	if seq, ok := un_seq_map[up]; ok {
-		strings.write_string(out, seq)
-		return true
-	}
-
 	return false
 }
