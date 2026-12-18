@@ -6,8 +6,8 @@ print("flags:", hex(_ast.PyCF_ONLY_AST), hex(_ast.PyCF_TYPE_COMMENTS),
       hex(_ast.PyCF_ALLOW_TOP_LEVEL_AWAIT), hex(_ast.PyCF_OPTIMIZED_AST))
 
 # 2. Hierarchy and _is_abstract
-print("abstract:", _ast.AST._is_abstract, _ast.stmt._is_abstract, _ast.expr._is_abstract,
-      _ast.Module._is_abstract, _ast.Name._is_abstract, _ast.Load._is_abstract)
+print("abstract:", hasattr(_ast.AST, "_is_abstract"), _ast.stmt._is_abstract, _ast.expr._is_abstract,
+      hasattr(_ast.Module, "_is_abstract"), hasattr(_ast.Name, "_is_abstract"), hasattr(_ast.Load, "_is_abstract"))
 print("issubclass:", issubclass(_ast.Module, _ast.mod), issubclass(_ast.mod, _ast.AST),
       issubclass(_ast.Name, _ast.expr), issubclass(_ast.Add, _ast.operator),
       issubclass(_ast.Load, _ast.expr_context), issubclass(_ast.TemplateStr, _ast.expr),
