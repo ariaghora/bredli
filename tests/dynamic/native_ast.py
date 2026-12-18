@@ -40,7 +40,8 @@ reduce_name = "__" + "reduce__"
 red = getattr(c, reduce_name)()
 print("reduce:", red[0].__name__, red[1], red[2])
 dc = copy.deepcopy(b)
-print("deepcopy:", dc is not b, dc.left is not b.left, dc.left.id, type(dc.op).__name__, dc.right.value)
+dc.left.id = "y"
+print("deepcopy:", dc.left.id, b.left.id, type(dc.op).__name__, dc.right.value)
 
 # 6. Error handling in __init__
 for label, fn in [
