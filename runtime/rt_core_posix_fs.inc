@@ -172,6 +172,8 @@ static rt_val pfs_getcwd(int is_bytes)
 static rt_val posix_getcwd(rt_val *a, int64_t n) { (void)a; pfs_argc("getcwd", n, 0, 0); return pfs_getcwd(0); }
 static rt_val posix_getcwdb(rt_val *a, int64_t n) { (void)a; pfs_argc("getcwdb", n, 0, 0); return pfs_getcwd(1); }
 static rt_val posix_getuid(rt_val *a, int64_t n) { (void)a; pfs_argc("getuid", n, 0, 0); return rt_val_int((rt_int)getuid()); }
+static rt_val posix_getpid(rt_val *a, int64_t n) { (void)a; pfs_argc("getpid", n, 0, 0); return rt_val_int((rt_int)getpid()); }
+static rt_val posix_getppid(rt_val *a, int64_t n) { (void)a; pfs_argc("getppid", n, 0, 0); return rt_val_int((rt_int)getppid()); }
 
 static rt_val posix_readlink(rt_val *a, int64_t n)
 {
@@ -530,6 +532,8 @@ SYS_FUNC(posixf_fstat, posix_fstat, "fstat");
 SYS_FUNC(posixf_getcwd, posix_getcwd, "getcwd");
 SYS_FUNC(posixf_getcwdb, posix_getcwdb, "getcwdb");
 SYS_FUNC(posixf_getuid, posix_getuid, "getuid");
+SYS_FUNC(posixf_getpid, posix_getpid, "getpid");
+SYS_FUNC(posixf_getppid, posix_getppid, "getppid");
 SYS_FUNC(posixf_readlink, posix_readlink, "readlink");
 SYS_FUNC(posixf_mkdir, posix_mkdir, "mkdir");
 static rt_func posixf_rmdir = { .fn = posix_rmdir, .name = "rmdir", .nparams = 1, .pnames = pfs_dirfd_pnames, .sig = &pfs_dirfd_sig };
@@ -667,6 +671,8 @@ static void posix_fs_build(rt_obj *m)
     nm_set(m, "getcwd", sys_func_val(&posixf_getcwd));
     nm_set(m, "getcwdb", sys_func_val(&posixf_getcwdb));
     nm_set(m, "getuid", sys_func_val(&posixf_getuid));
+    nm_set(m, "getpid", sys_func_val(&posixf_getpid));
+    nm_set(m, "getppid", sys_func_val(&posixf_getppid));
     nm_set(m, "readlink", sys_func_val(&posixf_readlink));
     nm_set(m, "mkdir", sys_func_val(&posixf_mkdir));
     nm_set(m, "rmdir", sys_func_val(&posixf_rmdir));
