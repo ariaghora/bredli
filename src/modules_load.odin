@@ -2099,6 +2099,13 @@ ld_body_cannot_fail_at_import :: proc(body: u32) -> bool {
 				}
 			}
 			if !found {
+				for h in NATIVE_MODULES[idx].hidden {
+					if h == intern_get(b.attr) {
+						found = true
+					}
+				}
+			}
+			if !found {
 				return false
 			}
 		}

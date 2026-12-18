@@ -308,6 +308,79 @@ static rt_class thr_rlock_class = {
 
 rt_class rt_nc_thread_local = { .name = "_local", .size = sizeof(rt_obj) };
 
+static rt_class thr_ehargs_class;
+
+static rt_val thr_ehargs_init(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "_ExceptHookArgs() takes 1 argument (%lld given)", (long long)(n - 1));
+    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_ehargs_class))
+        rt_fail("TypeError", "descriptor '__init__' requires a '_thread._ExceptHookArgs' object");
+    rt_iter it = rt_val_iter(a[1]);
+    rt_val item, vals[4];
+    int64_t cnt = 0;
+    while (rt_iter_next(&it, &item)) {
+        if (cnt < 4) vals[cnt] = item;
+        cnt++;
+    }
+    if (cnt != 4) rt_fail_fmt("TypeError", "_thread._ExceptHookArgs() takes a 4-sequence (%lld-sequence given)", (long long)cnt);
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    po->payload = rt_val_tuple(rt_tuple_from(4, vals));
+    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("exc_type"), vals[0]);
+    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("exc_value"), vals[1]);
+    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("exc_traceback"), vals[2]);
+    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("thread"), vals[3]);
+    return rt_val_none();
+}
+
+static rt_val thr_ehargs_repr(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_ehargs_class))
+        rt_fail("TypeError", "descriptor '__repr__' requires a '_thread._ExceptHookArgs' object");
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_tuple *t = po->payload.tag == RT_T_TUPLE ? po->payload.v.t : NULL;
+    const char *labels[4] = { "exc_type=", ", exc_value=", ", exc_traceback=", ", thread=" };
+    size_t mark = g_sb.len;
+    sb_puts("_thread._ExceptHookArgs(");
+    for (int i = 0; i < 4; i++) {
+        sb_puts(labels[i]);
+        rt_val v = (t && i < t->len) ? t->items[i] : rt_val_none();
+        rt_str r = rt_val_repr(v);
+        sb_put(r.p, (size_t)r.len);
+    }
+    sb_putc(')');
+    return rt_val_str(sb_take(mark));
+}
+
+static rt_val thr_excepthook(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "_excepthook() takes exactly 1 argument (%lld given)", (long long)n);
+    rt_val et = rt_val_getattr(a[0], rt_name_c("exc_type"));
+    if (et.tag == RT_T_CLASS && rt_class_is_subclass(et.v.c, &rt_exc_SystemExit)) return rt_val_none();
+    rt_val ev = rt_val_getattr(a[0], rt_name_c("exc_value"));
+    rt_str es = rt_val_to_str(ev);
+    const char *ename = et.tag == RT_T_CLASS ? et.v.c->name : "Exception";
+    fprintf(stderr, "Exception in thread:\n%s: %.*s\n", ename, (int)es.len, es.p);
+    return rt_val_none();
+}
+
+SYS_FUNC(thrf_ehargs_init, thr_ehargs_init, "_ExceptHookArgs.__init__");
+SYS_FUNC(thrf_ehargs_repr, thr_ehargs_repr, "_ExceptHookArgs.__repr__");
+SYS_FUNC(thrf_excepthook, thr_excepthook, "_excepthook");
+
+static rt_slot thr_ehargs_slots[] = {
+    IOS("__init__", thrf_ehargs_init),
+    IOS("__repr__", thrf_ehargs_repr),
+};
+static rt_class *thr_ehargs_bases[1] = { &rt_type_tuple };
+static rt_class thr_ehargs_class = {
+    .name = "_ExceptHookArgs",
+    .slots = thr_ehargs_slots,
+    .nslots = 2,
+    .size = sizeof(rt_pobj),
+    .bases = thr_ehargs_bases,
+    .nbases = 1,
+};
+
 static void thr_init_classes(void)
 {
     if (thr_classes_ready) return;
@@ -317,6 +390,11 @@ static void thr_init_classes(void)
     rt_class_init(&thr_lock_class);
     rt_class_init(&thr_rlock_class);
     rt_class_init(&rt_nc_thread_local);
+    rt_cls_enable();
+    rt_class_init(&thr_ehargs_class);
+    ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_fields"), rt_val_int(4));
+    ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_sequence_fields"), rt_val_int(4));
+    ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_unnamed_fields"), rt_val_int(0));
 }
 
 static void nm_build_thread(rt_obj *m)
@@ -342,6 +420,8 @@ static void nm_build_thread(rt_obj *m)
     nm_set(m, "start_new", sys_func_val(&thrf_start_unsup));
     nm_set(m, "start_joinable_thread", sys_func_val(&thrf_start_unsup));
     nm_set(m, "interrupt_main", sys_func_val(&thrf_interrupt));
+    nm_set(m, "_excepthook", sys_func_val(&thrf_excepthook));
+    nm_set(m, "_ExceptHookArgs", rt_val_class(&thr_ehargs_class));
 }
 
 void rt_reg_mod__thread(void) { rt_native_register("_thread", nm_build_thread); }

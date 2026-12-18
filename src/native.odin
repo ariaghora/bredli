@@ -114,8 +114,9 @@ NATIVE_MODULES := [?]Native_Module {
 		methods = []string{
 			"acquire", "acquire_lock", "release", "release_lock", "locked", "locked_lock",
 			"_is_owned", "_release_save", "_acquire_restore",
+			"exc_type", "exc_value", "exc_traceback", "thread",
 		},
-		hidden = []string{"_local", "_count", "_get_main_thread_ident"},
+		hidden = []string{"_local", "_count", "_get_main_thread_ident", "_excepthook", "_ExceptHookArgs"},
 	},
 	{
 		name = "atexit",
