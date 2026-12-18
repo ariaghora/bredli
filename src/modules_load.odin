@@ -4512,7 +4512,11 @@ ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32
 	if text == "sys" && b.alias != 0 && ld_allows_c_fallback(site.mi) {
 		word = 0
 	}
-	if (text == "math" || native_module_known(text)) && (site.mi > 0 || !site.direct || !in_place) {
+	if rw_in_func != 0 && (text == "math" || native_module_known(text)) && !b.star {
+		if r, ok := rw_f.rename[b.name]; ok {
+			word = r
+		}
+	} else if (text == "math" || native_module_known(text)) && (site.mi > 0 || !site.direct || !in_place) {
 		word = ld_native_name(site.mi, b.name, site.direct && in_place)
 	}
 	node: u32
@@ -4723,11 +4727,8 @@ rw_f_bind :: proc(stmt: u32) {
 					rw_f.rename[b.name] = intern("sys")
 				}
 			} else if (intern_get(b.native) == "math" || native_module_known(intern_get(b.native))) && !b.star {
-				if b.attr == 0 && native_module_known(intern_get(b.native)) {
-					rw_f.rename[b.name] = intern(fmt.tprintf("__canopy_fnat_%d_%s", site.mi, intern_get(b.name)))
-				} else {
-					rw_f.rename[b.name] = ld_native_name(site.mi, b.name, false)
-				}
+				leaf := b.attr if b.attr != 0 else b.name
+				rw_f.rename[b.name] = intern(fmt.tprintf("__canopy_fnat_%d_%s_%s", site.mi, intern_get(b.native), intern_get(leaf)))
 			}
 		case .Star:
 			fatal(nodes[stmt].pos, "import * only allowed at module level")
