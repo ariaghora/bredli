@@ -198,23 +198,11 @@ ld_in_cycle :: proc(mi: int) -> bool {
 				}
 			}
 		}
-		for f in ld_funcs {
-			if f.mi != u {
-				continue
-			}
-			if ld_func_targets_mod(f.mi, mi) {
-				return true
-			}
-		}
 	}
-	return false
-}
-
-ld_func_targets_mod :: proc(u: int, target: int) -> bool {
 	for _, site in ld_sites {
-		if site.mi == u && site.func != 0 {
+		if site.func != 0 && site.mi != mi && seen[site.mi] {
 			for b in site.binds {
-				if b.target == target {
+				if b.target == mi {
 					return true
 				}
 			}
