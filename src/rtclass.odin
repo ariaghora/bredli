@@ -368,8 +368,66 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32, track_uncond := false) {
 		} else {
 			append(out, s)
 		}
-	case .Import, .Import_From:
-		p_fail(nd.pos, "an import in a class body is not supported: the imported name would be an attribute of the class (import it before the class)")
+	case .Import:
+		words := list_get(nd.a)
+		extra := make([dynamic]u32, 0, len(words) / 2, context.temp_allocator)
+		for i := 0; i + 1 < len(words); i += 2 {
+			mod_id := words[i]
+			alias_id := words[i + 1]
+			mod_text := intern_get(mod_id)
+			dot := strings.index_byte(mod_text, '.')
+			orig: u32
+			local_name: u32
+			if alias_id != 0 {
+				orig = alias_id
+				if !rn_hidden(orig) && !rn_skip[orig] {
+					local_name = rn_mangle(orig)
+					words[i + 1] = local_name
+				} else {
+					local_name = orig
+				}
+			} else if dot >= 0 {
+				orig = intern(mod_text[:dot])
+				local_name = orig
+			} else {
+				orig = mod_id
+				if !rn_hidden(orig) && !rn_skip[orig] {
+					local_name = rn_mangle(orig)
+					words[i + 1] = local_name
+				} else {
+					local_name = orig
+				}
+			}
+			if !rn_hidden(orig) && !rn_skip[orig] {
+				rn_record_bind(orig, uncond)
+				append(&extra, node_add(Node{kind = .Assign, pos = nd.pos, a = rn_ns_sub_node(nd.pos, orig), b = p_mk(.Name, nd.pos, local_name)}))
+			}
+		}
+		append(out, s)
+		for st in extra {
+			append(out, st)
+		}
+	case .Import_From:
+		if nd.d == 1 {
+			p_fail(nd.pos, "'from ... import *' in a class body is not supported")
+		}
+		words := list_get(nd.c)
+		extra := make([dynamic]u32, 0, len(words) / 2, context.temp_allocator)
+		for i := 0; i + 1 < len(words); i += 2 {
+			name_id := words[i]
+			alias_id := words[i + 1]
+			orig := alias_id if alias_id != 0 else name_id
+			if !rn_hidden(orig) && !rn_skip[orig] {
+				local_name := rn_mangle(orig)
+				words[i + 1] = local_name
+				rn_record_bind(orig, uncond)
+				append(&extra, node_add(Node{kind = .Assign, pos = nd.pos, a = rn_ns_sub_node(nd.pos, orig), b = p_mk(.Name, nd.pos, local_name)}))
+			}
+		}
+		append(out, s)
+		for st in extra {
+			append(out, st)
+		}
 	case:
 		p_fail(nd.pos, "this statement in a class body is not supported")
 	}
@@ -402,7 +460,7 @@ p_file_has_set_name :: proc() -> bool {
 // The statements a class body may hold that only the class made at run time runs: the static class keeps methods and plain assignments.
 rtc_body_stmt_keyword :: proc(text: string) -> bool {
 	switch text {
-	case "global", "nonlocal", "if", "for", "while", "try", "with", "assert", "raise", "del":
+	case "global", "nonlocal", "if", "for", "while", "try", "with", "assert", "raise", "del", "import", "from":
 		return true
 	}
 	return false
