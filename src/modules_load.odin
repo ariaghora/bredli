@@ -4616,14 +4616,22 @@ ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32
 		append(out, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = dest}), b = node_add(Node{kind = .Name, pos = pos, a = alias_nm})}))
 		return
 	}
-	if rw_dyn_body && native_module_known(text) && b.attr != 0 && !b.star {
+	if (rw_dyn_body || rw_in_func != 0) && native_module_known(text) && b.attr != 0 && !b.star {
 		alias_nm := intern(strings.concatenate({"__canopy_natmod_", text}))
 		key := fmt.tprintf("%s|0|%d|false", text, alias_nm)
 		if !ld_native_done[key] {
 			ld_native_done[strings.clone(key)] = true
 			append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{b.native, alias_nm})}))
 		}
-		dest := ld_native_name(site.mi, b.name, false)
+		dest: u32
+		if rw_in_func != 0 {
+			dest = b.name
+			if r, ok := rw_f.rename[b.name]; ok {
+				dest = r
+			}
+		} else {
+			dest = ld_native_name(site.mi, b.name, false)
+		}
 		attr_load := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = alias_nm}), b = b.attr})
 		assign := node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = dest}), b = attr_load})
 		err_msg := fmt.aprintf("cannot import name '%s' from '%s' (unknown location)", intern_get(b.attr), text)
