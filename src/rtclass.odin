@@ -484,26 +484,12 @@ cv_qual_sep :: proc(sc: ^Cv_Scope) -> string {
 	return ".<locals>."
 }
 
-// The builtin types a class of the program cannot derive from (an instance would need the layout of the builtin value).
-rtc_builtin_type_name :: proc(text: string) -> bool {
-	switch text {
-	case "bool", "range", "memoryview", "slice", "super", "enumerate", "zip", "map", "filter", "reversed":
-		return true
-	}
-	return false
-}
-
 // The class statement `class name(bases, kws): body`, whose header has been parsed (the current token is the `:`), as a run-time class.
 // decs are the decorator expressions, top to bottom. `name` is the enclosing-scope binding name (mangled when nested); `raw_name` is the class name.
 p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, raw_name: u32, bases: u32, kws: u32, decs: []u32) {
 	id := p_rtc_counter
 	p_rtc_counter += 1
 	p_rtc_made = true
-	for b in list_get(bases) {
-		if nodes[b].kind == .Name && rtc_builtin_type_name(intern_get(nodes[b].a)) {
-			p_fail(nodes[b].pos, fmt.tprintf("unsupported base class '%s': only classes defined in this program, built-in exception classes, 'object' and 'type' can be used as bases", intern_get(nodes[b].a)))
-		}
-	}
 	text := intern_get(raw_name)
 	if rtc_targets == nil {
 		rtc_targets = make(map[u32]bool)
