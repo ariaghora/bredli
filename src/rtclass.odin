@@ -402,6 +402,11 @@ p_body_has_class :: proc() -> bool {
 			if stmt_start && depth == 1 {
 				txt := p_tok_text(i)
 				if txt == "def" && p_tok_kind(i + 1) == .Name {
+					// A 0-parameter function defined directly in a class body (e.g. Lib/platform.py `_Processor.get_win32()`)
+					// is a plain function stored on the class namespace, so promote the class to a runtime class.
+					if p_tok_kind(i + 2) == .Op && p_tok_text(i + 2) == "(" && p_tok_kind(i + 3) == .Op && p_tok_text(i + 3) == ")" {
+						return true
+					}
 					fn_name := p_tok_text(i + 1)
 					if seen_defs[fn_name] || seen_assigns[fn_name] {
 						return true
