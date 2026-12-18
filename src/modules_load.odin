@@ -3703,9 +3703,7 @@ ld_compute :: proc(mi: int) {
 				ld_compute(t)
 			}
 		}
-	}
-	for stmt in ld_modules[mi].sites {
-		ld_compute_site(mi, stmt, ld_sites[stmt])
+		ld_compute_site(mi, stmt, site)
 	}
 	if rep := ld_modules[mi].replaced_by; rep >= 0 && rep != mi {
 		ld_compute(rep)
