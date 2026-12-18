@@ -2211,7 +2211,22 @@ ld_register_module_alias :: proc(ctx: Ld_Ctx, s: u32) -> bool {
 		return false
 	}
 	obj := nodes[target.a]
-	if obj.kind != .Attribute || intern_get(obj.b) != "modules" || nodes[obj.a].kind != .Name || intern_get(nodes[obj.a].a) != "sys" {
+	if obj.kind != .Attribute || intern_get(obj.b) != "modules" || nodes[obj.a].kind != .Name {
+		return false
+	}
+	is_sys := intern_get(nodes[obj.a].a) == "sys"
+	if !is_sys {
+		for st in ld_modules[ctx.mi].sites {
+			if site, known := ld_sites[st]; known {
+				for b in site.binds {
+					if b.kind == .Native && intern_get(b.native) == "sys" && b.name == nodes[obj.a].a {
+						is_sys = true
+					}
+				}
+			}
+		}
+	}
+	if !is_sys {
 		return false
 	}
 	found := -1
