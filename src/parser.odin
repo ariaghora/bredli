@@ -759,15 +759,17 @@ p_parse_lambda :: proc() -> u32 {
 	saved_nested := p_gen_nested
 	p_gen = false
 	p_gen_nested = false
+	hoist_before := p_lambda_hoists
 	body := p_parse_expr()
 	is_gen := p_gen
 	is_nested := p_gen_nested
 	p_gen = saved_gen
 	p_gen_nested = saved_nested
 	p_in_lambda -= 1
-	if is_gen {
-		// `lambda: (yield)` is a generator function: the lambda becomes a def (as CPython compiles it) that goes before the
-		// statement, and the expression names it; the closure conversion sees an ordinary nested def
+	inner_defs := p_unhoist_lambdas(hoist_before, -1, -1)
+	if is_gen || len(inner_defs) > 0 {
+		// `lambda: (yield)` or a lambda whose body contains a hoisted generator expression becomes a def (as CPython compiles it)
+		// that goes before the statement, and the expression names it; the closure conversion sees an ordinary nested def.
 		name := intern(fmt.tprintf("__canopy_lamgen%d", p_hoist_count))
 		p_hoist_count += 1
 		if deco_base == nil {
@@ -775,12 +777,19 @@ p_parse_lambda :: proc() -> u32 {
 			deco_owner = make(map[u32]string)
 		}
 		deco_base[name] = "<lambda>"
-		ret := p_mk(.Return, pos, body)
-		fn := node_add(Node{kind = .Func_Def, pos = pos, a = name, b = params, c = list_add([]u32{ret}), flags = {.Generator}})
+		stmts := make([dynamic]u32, 0, len(inner_defs) + 1, context.temp_allocator)
+		append(&stmts, ..inner_defs[:])
+		append(&stmts, p_mk(.Return, pos, body))
+		flags: Node_Flags = {.Generator} if is_gen else {}
+		fn := node_add(Node{kind = .Func_Def, pos = pos, a = name, b = params, c = list_add(stmts[:]), flags = flags})
 		if is_nested {
 			gen_nested[name] = true
 		}
 		append(&p_hoisted, fn)
+		p_lambda_hoists += 1
+		p_lambda_hoist_pos = pos
+		p_lambda_hoist_what = 1
+		append(&p_lam_hoist_list, Lam_Hoist{stmt = fn})
 		return p_mk(.Name, pos, name)
 	}
 	return node_add(Node{kind = .Lambda, pos = pos, a = params, b = body})

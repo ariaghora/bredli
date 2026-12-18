@@ -40,11 +40,8 @@ p_is_fused_consumer :: proc(callee: u32) -> bool {
 
 // The generator expression (element, list ref of Comp_For clauses) as a call of a hoisted generator function.
 p_genexp_value :: proc(pos: u32, elt: u32, clauses_ref: u32, pre_stmts: []u32 = nil) -> u32 {
-	if p_in_class && !p_in_func {
+	if p_in_class && !p_in_func && p_in_lambda == 0 {
 		p_fail(pos, "a generator expression that is stored, returned or passed (and not the argument of sum, min, max, any, all, list, tuple, set, frozenset or sorted) is not supported in a class body yet")
-	}
-	if p_in_lambda > 0 {
-		p_fail(pos, "a generator expression that is stored, returned or passed (and not the argument of sum, min, max, any, all, list, tuple, set, frozenset or sorted) is not supported inside a lambda yet")
 	}
 	cl := make([dynamic]u32, 0, 4, context.temp_allocator)
 	append(&cl, ..list_get(clauses_ref))
@@ -120,11 +117,8 @@ p_genexp_value :: proc(pos: u32, elt: u32, clauses_ref: u32, pre_stmts: []u32 = 
 // A list/set/dict comprehension whose body contains a hoisted generator expression: lift the comprehension into a helper function
 // whose body starts with `pre_stmts`, so nested generator functions capture the comprehension's loop variables via closures.
 p_comp_value :: proc(pos: u32, elt: u32, clauses_ref: u32, comp_kind: u32, pre_stmts: []u32) -> u32 {
-	if p_in_class && !p_in_func {
+	if p_in_class && !p_in_func && p_in_lambda == 0 {
 		p_fail(pos, "a generator expression that is stored, returned or passed (and not the argument of sum, min, max, any, all, list, tuple, set, frozenset or sorted) is not supported in a class body yet")
-	}
-	if p_in_lambda > 0 {
-		p_fail(pos, "a generator expression that is stored, returned or passed (and not the argument of sum, min, max, any, all, list, tuple, set, frozenset or sorted) is not supported inside a lambda yet")
 	}
 	cl := make([dynamic]u32, 0, 4, context.temp_allocator)
 	append(&cl, ..list_get(clauses_ref))
