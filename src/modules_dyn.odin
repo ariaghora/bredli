@@ -499,6 +499,9 @@ ld_visit_module :: proc(t: int, out: ^[dynamic]u32, depth: int, pos: u32) {
 		return
 	}
 	if rec.dyn {
+		if rec.dyn_pending && !ld_defer_func_dyn {
+			ld_expand_dynamic(t)
+		}
 		append(out, ld_call_node(pos, rec.dyn_name))
 		return
 	}
@@ -519,7 +522,11 @@ ld_visit_module_func :: proc(t: int, out: ^[dynamic]u32, pos: u32) {
 	if rec.hoist || t == rw_mi {
 		return
 	}
-	if !rec.dyn {
+	if rec.dyn {
+		if rec.dyn_pending && !ld_defer_func_dyn {
+			ld_expand_dynamic(t)
+		}
+	} else {
 		if rec.expanded {
 			return
 		}
