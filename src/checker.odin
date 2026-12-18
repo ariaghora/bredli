@@ -3598,6 +3598,17 @@ ck_stmt :: proc(s: u32) {
 			fatal(nd.pos, "cannot annotate '%s': it is also defined as a function, so its type cannot be declared", intern_get(nodes[nd.a].a))
 		}
 		if ck_bound[sym] || ck_declared[sym] {
+			if ld_pos_is_lib_or_tp(nd.pos) {
+				if nd.c != 0 {
+					ck_store_check(sym, value_type, nodes[nd.a].pos)
+					nodes[nd.a].type = symbols[sym].type
+					ck_flow_set(&ck_flow, sym)
+					ck_bound[sym] = true
+				} else {
+					nodes[nd.a].type = symbols[sym].type
+				}
+				return
+			}
 			fatal(nd.pos, "variable '%s' already has a type: annotate a variable only once, at its first assignment", intern_get(nodes[nd.a].a))
 		}
 		key := ck_key(ck_cur_func, nodes[nd.a].a)
