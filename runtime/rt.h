@@ -149,7 +149,7 @@ static inline rt_int rt_range_at(rt_int start, rt_int step, uint64_t k) /* start
 #define RT_T_BYTEARRAY 17       /* bytearray: v.by, grows in place */
 #define RT_T_MEMVIEW 18         /* memoryview of a bytes-like object: v.by shares the source's bytes */
 #define RT_T_BIG 15             /* an int outside int64 (v.bg): runtime/rt_big.inc, "big ints" below; IS_NUM and IS_INTLIKE include it */
-#define RT_T_COMPLEX 19         /* complex number: v.cx ({ double re, im; }) */
+#define RT_T_COMPLEX 19         /* complex number: v.cx (double re, double im) */
 #define RT_SET_NULL 254         /* internal: unused slot of a set table (RT_T_DUMMY marks a deleted one) */
 #define RT_T_DUMMY 255          /* internal: deleted dict entry */
 
