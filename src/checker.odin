@@ -5071,7 +5071,7 @@ ck_call :: proc(n: u32) -> Type_Id {
 					return ck_dynamic_call(n)
 				}
 				// print(*xs, sep=..., end=...) flattens the arguments at run time; `**d` could carry `file=` and `flush=`, which print() does not support
-				print_star = bsym.builtin == .Print
+				print_star = bsym.builtin == .Print || (bsym.builtin == .Math_Fn && nd.c == 0 && module_call_info(bsym.node).variadic)
 				kws := list_get(nd.c)
 				for k := 0; k + 1 < len(kws); k += 2 {
 					if kws[k] == 0 {
@@ -5080,6 +5080,12 @@ ck_call :: proc(n: u32) -> Type_Id {
 				}
 				if !print_star {
 					fatal(callee.pos, "star arguments (*xs or **d) in a call of the builtin '%s' are not supported: the builtin takes its arguments at compile time (only print(*xs) is)", intern_get(callee.a))
+				}
+			}
+		} else if callee.kind == .Attribute && nd.c == 0 {
+			if alias, found := ck_module_alias_of(callee.a); found && alias.kind == .Math {
+				if fn, ok := math_fn_from_name(callee.b); ok && module_call_info(u32(fn)).variadic {
+					print_star = true
 				}
 			}
 		}
