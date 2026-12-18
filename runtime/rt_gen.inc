@@ -405,6 +405,27 @@ rt_val rt_iter_wrap(rt_iter it, int kind)
     return rt_val_obj(&w->base);
 }
 
+static rt_val rt_zip_call(rt_val *a, int64_t n)
+{
+    /* rt_sig: nparams=0, nkwonly=1 (strict), varargs=1 (*iterables) -> a[0]=strict, a[1]=iterables tuple */
+    (void)n;
+    rt_bool strict = (a[0].tag != RT_T_DUMMY) ? rt_val_truthy(a[0]) : false;
+    rt_tuple *its_t = a[1].v.t;
+    rt_iter *subs = its_t->len > 0 ? (rt_iter *)rt_alloc((size_t)its_t->len * sizeof(rt_iter)) : NULL;
+    for (int64_t i = 0; i < its_t->len; i++) subs[i] = rt_val_iter(its_t->items[i]);
+    return rt_iter_wrap(rt_iter_zip(its_t->len, subs, strict), 1);
+}
+
+static const char *const rt_zip_pnames[] = { "strict" };
+static const uint8_t rt_zip_kwhasdef[] = { 1 };
+static const rt_sig rt_zip_sig = { .nposonly = 0, .nkwonly = 1, .varargs = 1, .varkw = 0, .kwhasdef = rt_zip_kwhasdef };
+static rt_func rt_zip_fn = {
+    .fn = rt_zip_call, .name = "zip", .nparams = 0, .ndefaults = 0, .defaults = NULL,
+    .pnames = rt_zip_pnames, .sig = &rt_zip_sig,
+};
+
+rt_val rt_zip_val(void) { return rt_val_func(&rt_zip_fn); }
+
 /* the with statement: the parser's try/except/finally calls these three (docs/DESIGN.md "Generators", with) */
 rt_val rt_with_enter(rt_val mgr)
 {

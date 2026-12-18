@@ -1595,6 +1595,9 @@ em_lower_name_plain :: proc(n: Node) -> string {
 		em_use_native_mod("_io")
 		return em_temp(TY_VALUE, "rt_io_open_val()")
 	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Zip {
+		return em_temp(TY_VALUE, "rt_zip_val()")
+	}
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Eval {
 		em_use_native_mod("_eval")
 		return em_temp(TY_VALUE, "rt_eval_fn_val()")

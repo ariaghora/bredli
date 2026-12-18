@@ -3227,7 +3227,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 			return TY_VALUE
 		}
 		if s.builtin == .Not_Implemented || s.builtin == .Ellipsis || s.builtin == .Open || s.builtin == .Cls_Prepare ||
-		   s.builtin == .Eval || s.builtin == .Exec || s.builtin == .Compile {
+		   s.builtin == .Eval || s.builtin == .Exec || s.builtin == .Compile || s.builtin == .Zip {
 			if s.builtin == .Eval || s.builtin == .Exec {
 				ck_eval_used = true
 				ck_mark_eval_globals()
@@ -4864,7 +4864,7 @@ ck_call :: proc(n: u32) -> Type_Id {
 			}
 			bsym := symbols[ck_lookup(callee.a, callee.pos)]
 			if bsym.kind == .Builtin {
-				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
+				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || bsym.builtin == .Zip || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
 					if bsym.builtin == .Eval || bsym.builtin == .Exec {
 						ck_eval_used = true
 						ck_mark_eval_globals()
