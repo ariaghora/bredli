@@ -3525,6 +3525,12 @@ rw_expr :: proc(n: u32) {
 			rw_expr(words[i + 1])
 		}
 	case .Subscript:
+		if rw_mi > 0 && nodes[nd.a].kind == .Attribute && nodes[nodes[nd.a].a].kind == .Name &&
+		   intern_get(nodes[nodes[nd.a].a].a) == "sys" && intern_get(nodes[nd.a].b) == "modules" &&
+		   nodes[nd.b].kind == .Name && nodes[nd.b].a == u32(Name_Id.Dunder_Name) && !rw_is_shadow(nodes[nd.b].a) {
+			rw_module_value(n, rw_mi)
+			return
+		}
 		if !(nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0) {
 			rw_expr(nd.a)
 		}
@@ -4089,6 +4095,13 @@ rw_globals_pop :: proc(s: u32) -> u32 {
 
 rw_assign_target :: proc(t: u32) {
 	nd := nodes[t]
+	if nd.kind == .Subscript {
+		if !(nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0) {
+			rw_expr(nd.a)
+		}
+		rw_expr(nd.b)
+		return
+	}
 	if nd.kind == .Attribute {
 		if target, is_module := rw_module_ref(nd.a); is_module {
 			if _, found := ld_modules[target].exports[nd.b]; !found {
