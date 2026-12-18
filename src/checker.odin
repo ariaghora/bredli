@@ -7614,9 +7614,16 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		return TY_VALUE
 	case .Frozendict:
-		args := ck_args(nd, name, 0, 1)
+		args := list_get(nd.b)
+		if len(args) > 1 {
+			fatal(nd.pos, "frozendict() takes at most 1 positional argument (%d given)", len(args))
+		}
 		for a in args {
 			ck_expr(a, false)
+		}
+		fkws := list_get(nd.c)
+		for k := 0; k + 1 < len(fkws); k += 2 {
+			ck_expr(fkws[k + 1], false)
 		}
 		return TY_VALUE
 	case .Complex_Cls:
