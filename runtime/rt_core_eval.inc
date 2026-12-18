@@ -4880,6 +4880,23 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
         return rt_val_getitem(obj, idx);
     }
     case EV_N_CALL: {
+        if (n->u.call.callee->kind == EV_N_ATTR) {
+            rt_val recv = ev_eval_expr(F, n->u.call.callee->u.attr.obj);
+            if (recv.tag == RT_T_OBJ && recv.v.o->cls == &ev_super_cls) {
+                int has_kw = 0;
+                for (int i = 0; i < n->u.call.nargs; i++) {
+                    if (n->u.call.args[i].kw || n->u.call.args[i].is_star || n->u.call.args[i].is_dblstar) { has_kw = 1; break; }
+                }
+                if (!has_kw) {
+                    EvSuperObj *so = (EvSuperObj *)recv.v.o;
+                    rt_val *vals = n->u.call.nargs > 0 ? (rt_val *)rt_alloc((size_t)n->u.call.nargs * sizeof(rt_val)) : NULL;
+                    for (int i = 0; i < n->u.call.nargs; i++) vals[i] = ev_eval_expr(F, n->u.call.args[i].val);
+                    return rt_super_call_v(so->cls, so->self, rt_name_c(n->u.call.callee->u.attr.attr), vals, n->u.call.nargs);
+                }
+            }
+            rt_val callee = rt_val_getattr(recv, rt_name_c(n->u.call.callee->u.attr.attr));
+            return ev_eval_call(F, callee, n->u.call.args, n->u.call.nargs);
+        }
         rt_val callee = ev_eval_expr(F, n->u.call.callee);
         return ev_eval_call(F, callee, n->u.call.args, n->u.call.nargs);
     }
