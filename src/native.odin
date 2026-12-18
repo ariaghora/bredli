@@ -61,6 +61,7 @@ NATIVE_MODULES := [?]Native_Module {
 			"abs", "len", "repr", "ord", "chr", "open", "int", "float", "bool", "str", "list", "dict", "tuple", "set", "frozenset", "range", "type", "bytes",
 			"object", "property", "classmethod", "staticmethod", "frozendict", "complex", "super", "slice", "sentinel",
 			"bytearray", "memoryview", "BaseException", "Ellipsis", "NotImplemented",
+			"eval", "exec", "compile",
 		},
 	},
 	{
@@ -239,6 +240,12 @@ SYS_VALUE_ATTRS := [?]string{
 	"newlines", "line_buffering", "write_through",
 }
 
+CODE_VALUE_ATTRS := [?]string{
+	"co_filename", "co_name", "co_qualname", "co_firstlineno",
+	"co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
+	"co_flags", "co_code", "co_consts", "co_varnames", "co_names", "co_freevars", "co_cellvars",
+}
+
 native_sys_has :: proc(name: string) -> bool {
 	for a in SYS_NATIVE_ATTRS {
 		if a == name {
@@ -401,6 +408,9 @@ native_desugar_block :: proc(block: u32) -> (u32, bool) {
 
 // The method names of the native classes become known attribute names (see ck_is_user_name): `rng.random()` on a value compiles.
 native_register_attr_names :: proc() {
+	for text in CODE_VALUE_ATTRS {
+		ck_attr_names[intern(text)] = true
+	}
 	if native_sys_used || "open" in intern_map {
 		for text in SYS_VALUE_ATTRS {
 			ck_attr_names[intern(text)] = true

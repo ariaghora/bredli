@@ -838,7 +838,6 @@ rt_bool rt_obj_extra_get(const rt_obj *o, const rt_name *name, rt_val *out);   /
 rt_val rt_val_getattr(rt_val o, const rt_name *name);                    /* getattr(o, name): AttributeError when absent; methods come back bound */
 rt_val rt_val_getattr_default(rt_val o, const rt_name *name, rt_val dflt);   /* getattr(o, name, dflt): AttributeError only is caught */
 void rt_val_setattr(rt_val o, const rt_name *name, rt_val v);            /* a field name writes the field (present = 1), another name goes to the instance table */
-rt_val rt_eval_lib(rt_val code, rt_val ns);                              /* CPython Lib eval() for collections.namedtuple lambda */
 rt_bool rt_val_hasattr(rt_val o, const rt_name *name);
 void rt_val_delattr(rt_val o, const rt_name *name);                      /* a field needs a present flag (else NotImplementedError); AttributeError when absent */
 

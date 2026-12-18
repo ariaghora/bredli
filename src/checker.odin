@@ -1367,6 +1367,9 @@ ck_init :: proc() {
 
 ck_reset :: proc() {
 	ck_object_sym = 0
+	ck_eval_sym = 0
+	ck_exec_sym = 0
+	ck_compile_sym = 0
 	resize(&symbols, ck_sym_mark)
 	resize(&types, ck_types_mark)
 	clear(&ck_globals)
@@ -2954,12 +2957,36 @@ ck_check_calls :: proc() {
 // ---------------------------------------------------------------------------
 
 ck_object_sym: u32 // the Builtin symbol of the name `object` (0: not made yet)
+ck_eval_sym: u32 // the Builtin symbol of `eval` (lazy so user `def eval` / `eval = ...` shadows cleanly)
+ck_exec_sym: u32
+ck_compile_sym: u32
 
 ck_object_symbol :: proc(name: u32) -> u32 {
 	if ck_object_sym == 0 {
 		ck_object_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Object_Cls})
 	}
 	return ck_object_sym
+}
+
+ck_eval_symbol :: proc(name: u32) -> (u32, bool) {
+	switch name {
+	case u32(Name_Id.Eval):
+		if ck_eval_sym == 0 {
+			ck_eval_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Eval})
+		}
+		return ck_eval_sym, true
+	case u32(Name_Id.Exec):
+		if ck_exec_sym == 0 {
+			ck_exec_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Exec})
+		}
+		return ck_exec_sym, true
+	case u32(Name_Id.Compile):
+		if ck_compile_sym == 0 {
+			ck_compile_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Compile})
+		}
+		return ck_compile_sym, true
+	}
+	return 0, false
 }
 
 ck_cbody_ns_sym: u32
@@ -2984,6 +3011,9 @@ ck_lookup_opt :: proc(name: u32) -> (u32, bool) {
 	}
 	if intern_get(name) == "object" {
 		return ck_object_symbol(name), true
+	}
+	if sym, ok := ck_eval_symbol(name); ok {
+		return sym, true
 	}
 	return 0, false
 }
@@ -3015,11 +3045,8 @@ ck_lookup :: proc(name: u32, pos: u32) -> u32 {
 	if text == "object" {
 		return ck_object_symbol(name)
 	}
-	if name >= u32(Name_Id.Eval) && name <= u32(Name_Id.Compile) {
-		if name == u32(Name_Id.Eval) && source_is_combined && ld_in_lib(path_at(pos)) {
-			if sym, ok := ck_globals[name]; ok { return sym }
-		}
-		fatal(pos, "%s is banned: `%s` is not supported and never will be (the name is only banned as the builtin; a program may define its own `%s`)", text, text, text)
+	if sym, ok := ck_eval_symbol(name); ok {
+		return sym
 	}
 	for known in CK_PY_BUILTINS {
 		if known == text {
@@ -3082,6 +3109,9 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	nd := nodes[n]
 	if alias, is_alias := ck_module_alias_of(n); is_alias && alias.kind == .Native {
 		ck_check_alias_use(n)
+		if intern_get(alias.native) == "builtins" {
+			ck_mark_eval_globals()
+		}
 		nodes[n].b = 0
 		nodes[n].c = alias.native
 		nodes[n].d = ATTR_NATIVE
@@ -3133,7 +3163,11 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 			}
 			return TY_VALUE
 		}
-		if s.builtin == .Not_Implemented || s.builtin == .Ellipsis || s.builtin == .Open || s.builtin == .Cls_Prepare {
+		if s.builtin == .Not_Implemented || s.builtin == .Ellipsis || s.builtin == .Open || s.builtin == .Cls_Prepare ||
+		   s.builtin == .Eval || s.builtin == .Exec || s.builtin == .Compile {
+			if s.builtin == .Eval || s.builtin == .Exec {
+				ck_mark_eval_globals()
+			}
 			nodes[n].b = sym
 			if want_ns_try && s.builtin != .Cls_Prepare {
 				nodes[n].flags += {.Cls_Ns_Lookup}
@@ -4301,6 +4335,12 @@ ck_attribute :: proc(n: u32) -> Type_Id {
 	if alias, found := ck_module_alias_of(nd.a); found {
 		ck_check_alias_use(nd.a)
 		if alias.kind == .Native {
+			if intern_get(alias.native) == "builtins" {
+				aname := intern_get(nd.b)
+				if aname == "eval" || aname == "exec" {
+					ck_mark_eval_globals()
+				}
+			}
 			nodes[nd.a].b = 0
 			nodes[nd.a].type = TY_INVALID
 			nodes[n].d = ATTR_NATIVE
@@ -4730,7 +4770,10 @@ ck_call :: proc(n: u32) -> Type_Id {
 			}
 			bsym := symbols[ck_lookup(callee.a, callee.pos)]
 			if bsym.kind == .Builtin {
-				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
+				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
+					if bsym.builtin == .Eval || bsym.builtin == .Exec {
+						ck_mark_eval_globals()
+					}
 					return ck_dynamic_call(n)
 				}
 				// print(*xs, sep=..., end=...) flattens the arguments at run time; `**d` could carry `file=` and `flush=`, which print() does not support
@@ -4752,12 +4795,6 @@ ck_call :: proc(n: u32) -> Type_Id {
 	}
 	#partial switch callee.kind {
 	case .Name:
-		if source_is_combined && ld_in_lib(path_at(nd.pos)) && intern_get(callee.a) == "eval" {
-			if _, bound := ck_lookup_opt(callee.a); !bound {
-				nodes[n].builtin = .Eval_Lib
-				return ck_builtin_call(n, .Eval_Lib, "eval")
-			}
-		}
 		if ck_cbody_ns_sym != 0 && len(ck_comp_vars) == 0 {
 			text := intern_get(callee.a)
 			if !ck_has_prefix(text, "__canopy_") && !(callee.a in ld_display_names) {
@@ -5277,6 +5314,18 @@ ck_glob_read_names:  map[u32]bool // module-level names that a constant-key glob
 ck_glob_write_names: map[u32]bool // module-level names that a constant-key globals()[...] store addresses
 ck_glob_read_any:    bool // a computed-key read exists
 ck_glob_write_any:   bool // a computed-key store exists
+ck_eval_globals:     bool // reachable eval()/exec() may read/write module globals
+
+ck_mark_eval_globals :: proc() {
+	if !ck_eval_globals {
+		ck_eval_globals = true
+		ck_changed = true
+	}
+	if !ck_slot_forced_all {
+		ck_slot_forced_all = true
+		ck_changed = true
+	}
+}
 // ---------------------------------------------------------------------------
 // Classes (milestone 2, item 2): the class table, the methods and the fields. See the block 'Checker output contract: classes'.
 // ---------------------------------------------------------------------------
@@ -5303,6 +5352,7 @@ ck_class_prepare :: proc() {
 	native_register_attr_names()
 	ck_glob_read_names = make(map[u32]bool)
 	ck_glob_write_names = make(map[u32]bool)
+	ck_eval_globals = false
 	ck_meth_ret = make(map[u32]Type_Id)
 	ck_init_name = intern("__init__")
 	clear(&classes)
@@ -6760,17 +6810,17 @@ ck_class_finish :: proc() {
 		s := &symbols[sym]
 		if s.kind == .Class {
 			// registered when a read can address the class, or a computed store could (the runtime aborts a store that names it)
-			s.glob = GLOB_READ if ck_glob_read_any || ck_glob_read_names[name] || ck_glob_write_any else 0
+			s.glob = GLOB_READ if ck_glob_read_any || ck_glob_read_names[name] || ck_glob_write_any || ck_eval_globals else 0
 			continue
 		}
 		if s.kind != .Global && s.kind != .Func {
 			continue
 		}
 		bits: u8
-		if ck_glob_read_any || ck_glob_read_names[name] {
+		if ck_glob_read_any || ck_glob_read_names[name] || ck_eval_globals {
 			bits |= GLOB_READ
 		}
-		if ck_glob_write_any || ck_glob_write_names[name] {
+		if ck_glob_write_any || ck_glob_write_names[name] || ck_eval_globals {
 			bits |= GLOB_WRITE
 		}
 		s.glob = bits
@@ -6781,11 +6831,17 @@ ck_class_finish :: proc() {
 			s.needs_set_flag = true // globals()[name] before the first assignment is a KeyError: the emitter registers the flag
 		}
 		if ck_declared[sym] {
-			if bits & GLOB_READ != 0 && s.type != TY_VALUE {
-				fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be read through globals(): remove its annotation", intern_get(name))
-			}
-			if ck_glob_write_any {
-				fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be replaced through globals() with a computed key: remove its annotation", intern_get(name))
+			explicit_glob := ck_glob_read_any || ck_glob_write_any || ck_glob_read_names[name] || ck_glob_write_names[name]
+			if explicit_glob {
+				if bits & GLOB_READ != 0 && s.type != TY_VALUE {
+					fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be read through globals(): remove its annotation", intern_get(name))
+				}
+				if ck_glob_write_any {
+					fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be replaced through globals() with a computed key: remove its annotation", intern_get(name))
+				}
+			} else if ck_eval_globals && s.type != TY_VALUE {
+				ck_force_value_sym(sym)
+				ck_changed = true
 			}
 		} else if ck_var_types[ck_key(0, name)] != TY_VALUE {
 			ck_var_types[ck_key(0, name)] = TY_VALUE
@@ -7392,13 +7448,26 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		args := ck_args(nd, name, 1, 1)
 		ck_expr(args[0], false)
 		return TY_VALUE
-	case .Eval_Lib:
-		if !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
-			fatal(nd.pos, "eval is banned: `eval` is not supported and never will be (the name is only banned as the builtin; a program may define its own `eval`)")
+	case .Eval, .Exec, .Compile:
+		eargs := list_get(nd.b)
+		for a in eargs {
+			ck_expr_view(a, true)
 		}
-		args := ck_args(nd, name, 1, 3)
-		for a in args {
-			ck_expr(a, false)
+		ekws := list_get(nd.c)
+		for k := 0; k + 1 < len(ekws); k += 2 {
+			ck_expr_view(ekws[k + 1], true)
+		}
+		if b == .Eval || b == .Exec {
+			needs_glob := len(eargs) < 2 || nd.c != 0
+			if !needs_glob {
+				gt := nodes[eargs[1]].type
+				if gt == TY_NONE || gt == TY_VALUE || gt == TY_INVALID {
+					needs_glob = true
+				}
+			}
+			if needs_glob {
+				ck_mark_eval_globals()
+			}
 		}
 		return TY_VALUE
 	case .Object_Cls:

@@ -1924,52 +1924,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
     }
 }
 
-static rt_val nt_new_thunk(rt_val *a, int64_t n)
-{
-    if (n < 2) rt_fail("TypeError", "__new__() missing required positional argument: '_cls'");
-    rt_val tup = rt_val_tuple(rt_tuple_from(n - 2, a + 2));
-    rt_val args[2] = { a[1], tup };
-    return rt_val_call(a[0], args, 2);
-}
 
-rt_val rt_eval_lib(rt_val code, rt_val ns)
-{
-    if (code.tag == RT_T_STR && ns.tag == RT_T_DICT) {
-        const char *p = code.v.s->p;
-        int64_t len = code.v.s->len;
-        if (len > 11 && strncmp(p, "lambda _cls", 11) == 0) {
-            const char *colon = (const char *)memchr(p, ':', (size_t)len);
-            rt_val tnew;
-            if (colon && rt_dict_lookup(ns.v.d, cstr_val("_tuple_new"), &tnew)) {
-                const char *cur = p + 7;
-                int64_t cap = 8, np = 0;
-                const char **pnames = rt_alloc((size_t)cap * sizeof(const char *));
-                while (cur < colon) {
-                    while (cur < colon && (*cur == ' ' || *cur == ',' || *cur == '\t')) cur++;
-                    if (cur >= colon) break;
-                    const char *start = cur;
-                    while (cur < colon && *cur != ',' && *cur != ' ' && *cur != '\t') cur++;
-                    size_t nl = (size_t)(cur - start);
-                    char *nm = rt_alloc(nl + 1);
-                    memcpy(nm, start, nl);
-                    nm[nl] = '\0';
-                    if (np == cap) { cap *= 2; const char **nb = rt_alloc((size_t)cap * sizeof(const char *)); memcpy(nb, pnames, (size_t)np * sizeof(const char *)); pnames = nb; }
-                    pnames[np++] = nm;
-                }
-                rt_func *f = rt_alloc(sizeof *f);
-                memset(f, 0, sizeof *f);
-                f->fn = nt_new_thunk;
-                f->name = "<lambda>";
-                f->nparams = np;
-                f->pnames = pnames;
-                f->env = tnew;
-                f->has_env = 1;
-                return rt_val_func(f);
-            }
-        }
-    }
-    rt_fail("NotImplementedError", "eval() is not supported");
-}
 
 void rt_val_delattr(rt_val o, const rt_name *name)
 {

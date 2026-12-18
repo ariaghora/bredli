@@ -185,7 +185,7 @@ Name_Id :: enum u32 {
 	Not, Or, Pass, Raise, Return, Try, While, With, Yield,
 	// builtin functions
 	Print, Len, Abs, Min, Max, Int, Float, Str, Bool, Range,
-	// banned forever
+	// dynamic evaluation builtins
 	Eval, Exec, Compile,
 	// other words the compiler looks for
 	Sep, End, Dunder_Name, Dunder_Main,
@@ -438,7 +438,9 @@ Builtin :: enum u8 {
 	Slice_Cls, // the name `slice`: builtin class value and slice(stop) / slice(start, stop[, step]) constructor
 	Sentinel_Cls, // PEP 661 Python 3.15 builtin `sentinel(name, repr=...)`
 	Vars, // `vars(obj)` in CPython Lib modules (returns obj.__dict__)
-	Eval_Lib, // `eval(code, ns)` in CPython Lib modules (collections.namedtuple lambda)
+	Eval, // eval(source, globals=None, locals=None)
+	Exec, // exec(source, globals=None, locals=None, *, closure=None)
+	Compile, // compile(source, filename, mode, flags=0, dont_inherit=False, optimize=-1)
 	Object_Cls, // the name `object` where it is a value or a call (`object()`, `object.__new__`); a symbol made on first use (ck_object_symbol)
 	Map, // the name `map`: the class value, and map(f, it, ...) a call of it (runtime/rt_core_itertools.inc)
 	Open, // the builtin `open(...)`: native _io.open (runtime/rt_core_io.inc)

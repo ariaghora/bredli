@@ -39,3 +39,4 @@
 #include "rt_core_sre.c"
 #include "rt_core_types.c"
 #include "rt_core_codecs.c"
+#include "rt_core_eval.c"

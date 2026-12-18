@@ -1577,6 +1577,9 @@ em_lower_name_plain :: proc(n: Node) -> string {
 		if mod_name == "sys" || mod_name == "builtins" {
 			em_use_native_mod("_io")
 		}
+		if mod_name == "builtins" {
+			em_use_native_mod("_eval")
+		}
 		return em_temp(TY_VALUE, fmt.tprintf("rt_native_module(%s)", emf_c_lit(mod_name)))
 	}
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Exc_Class {
@@ -1591,6 +1594,18 @@ em_lower_name_plain :: proc(n: Node) -> string {
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Open {
 		em_use_native_mod("_io")
 		return em_temp(TY_VALUE, "rt_io_open_val()")
+	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Eval {
+		em_use_native_mod("_eval")
+		return em_temp(TY_VALUE, "rt_eval_fn_val()")
+	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Exec {
+		em_use_native_mod("_eval")
+		return em_temp(TY_VALUE, "rt_exec_fn_val()")
+	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Compile {
+		em_use_native_mod("_eval")
+		return em_temp(TY_VALUE, "rt_compile_fn_val()")
 	}
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Cls_Prepare {
 		return em_temp(TY_VALUE, "rt_cls_prepare_fn()")
@@ -1995,6 +2010,9 @@ em_attribute :: proc(n: Node) -> string {
 		if (mod_name == "sys" && (attr_name == "stdin" || attr_name == "stdout" || attr_name == "stderr")) ||
 			(mod_name == "builtins" && attr_name == "open") {
 			em_use_native_mod("_io")
+		}
+		if mod_name == "builtins" && (attr_name == "eval" || attr_name == "exec" || attr_name == "compile") {
+			em_use_native_mod("_eval")
 		}
 		getter := "rt_native_import_name" if n.e == 1 else "rt_native_attr"
 		return em_temp(TY_VALUE, fmt.tprintf("%s(%s, %s)", getter, emf_c_lit(mod_name), emf_c_lit(attr_name)))
@@ -3203,10 +3221,15 @@ em_call :: proc(n: Node) -> string {
 	case .Vars:
 		v := em_lower(args[0])
 		return em_temp(TY_VALUE, fmt.tprintf("rt_val_getattr(%s, rt_name_c(\"__dict__\"))", em_box(v, nodes[args[0]].type)))
-	case .Eval_Lib:
-		c := em_lower(args[0])
-		ns := em_box(em_lower(args[1]), nodes[args[1]].type) if len(args) >= 2 else "rt_val_none()"
-		return em_temp(TY_VALUE, fmt.tprintf("rt_eval_lib(%s, %s)", em_box(c, nodes[args[0]].type), ns))
+	case .Eval:
+		em_use_native_mod("_eval")
+		return emc_call_kw(n, "rt_eval_fn_val()")
+	case .Exec:
+		em_use_native_mod("_eval")
+		return emc_call_kw(n, "rt_exec_fn_val()")
+	case .Compile:
+		em_use_native_mod("_eval")
+		return emc_call_kw(n, "rt_compile_fn_val()")
 	case .Dict:
 		return emc_call_kw(n, "rt_val_class(&rt_type_dict)")
 	case .Any, .All:

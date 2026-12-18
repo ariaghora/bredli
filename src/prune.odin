@@ -1093,6 +1093,10 @@ pr_scan_expr :: proc(st: ^Prune_State, e: u32, allow_non_escaping: bool) {
 				if rc_idx, ok := st.rt_by_hidden[nd.b]; ok {
 					pr_mark_rt_used(st, rc_idx)
 				}
+			case .Builtin:
+				if sym.builtin == .Eval || sym.builtin == .Exec {
+					pr_mark_all_reflection(st)
+				}
 			}
 		}
 	case .Lambda:
@@ -1405,6 +1409,8 @@ pr_scan_call :: proc(st: ^Prune_State, nd: Node) {
 		pr_mark_global_attr(st, st.send_id)
 		pr_mark_global_attr(st, st.throw_id)
 		pr_mark_global_attr(st, st.close_id)
+	case .Eval, .Exec:
+		pr_mark_all_reflection(st)
 	}
 	// 11. All other builtins (len, isinstance, sorted, closure, etc.)
 	pr_scan_call_args_typed(st, nd, nil, 0)

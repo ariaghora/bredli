@@ -3652,6 +3652,7 @@ static EvRes ev_exec_suite(EvFrame *F, EvNode *suite);
 
 static rt_val ev_bi_print_impl(rt_val *a, int64_t n)
 {
+    (void)n;
     /* sig: (*objects, sep=' ', end='\n', file=None, flush=False) */
     rt_val sep = a[0];
     rt_val end = a[1];
