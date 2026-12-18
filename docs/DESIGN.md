@@ -41,7 +41,7 @@ Command line: `canopy file.py -o out` | `--emit-c out.c` | `--cc <path>` (defaul
 `rt_*.inc`, `unicode_tables.h`) is compiled into it by `#load_directory("../runtime")` in `src/main.odin`, so every file in that
 folder is picked up by the next `odin build` and a missing folder is a build error. For `-o`, the driver creates a private
 temporary directory per run (`canopy-XXXXXXXXXX` under `$TMPDIR` or `/tmp`, so concurrent runs never share files), writes the
-generated C and the embedded runtime into it, then builds the program from one C file per Python module and the split runtime archive `libcanopy_rt.a` (the paragraphs after this one); with `--no-split`, or when the C text cannot be split, it compiles `gen.c` to `program.o`, compiles/reuses the 41 split runtime objects archived into `libcanopy_rt.a`, and links with dead-stripping and default symbol stripping (`--no-strip` keeps symbols). It removes the directory
+generated C and the embedded runtime into it, then builds the program from one C file per Python module and the split runtime archive `libcanopy_rt.a` (the paragraphs after this one); with `--no-split`, or when the C text cannot be split, it compiles `gen.c` to `program.o`, compiles/reuses the 42 split runtime objects archived into `libcanopy_rt.a`, and links with dead-stripping and default symbol stripping (`--no-strip` keeps symbols). It removes the directory
 whether the C compiler succeeds or fails (not when canopy is killed by a signal). `$CANOPY_RUNTIME` is an optional override:
 when set, the driver compiles that on-disk runtime directory instead of the embedded copy (for runtime development, so edits
 need no `odin build`). A `runtime/` folder next to the executable is deliberately never used: it could silently differ from the
