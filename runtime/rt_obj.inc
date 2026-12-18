@@ -1493,6 +1493,7 @@ static rt_val type_construct_sentinel(rt_val *a, int64_t n) {
 }
 rt_class rt_type_sentinel = { .name = "sentinel", .slots = sentinel_slots, .nslots = 1, .construct = type_construct_sentinel, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_union = { .name = "UnionType", .qual = "types.UnionType", .ready = RT_CLS_BUILTIN };
+rt_class rt_type_code = { .name = "code", .ready = RT_CLS_BUILTIN };
 
 rt_val rt_val_type(rt_val v)
 {

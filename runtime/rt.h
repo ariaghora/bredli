@@ -893,7 +893,8 @@ void rt_class_init(rt_class *c);                                         /* the 
 rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw);   /* f(args, kn[0]=kv[0], ...): a function, bound method or class value */
 extern rt_class rt_type_int, rt_type_float, rt_type_bool, rt_type_str, rt_type_list, rt_type_dict, rt_type_tuple, rt_type_set, rt_type_frozenset,
     rt_type_NoneType, rt_type_function, rt_type_method, rt_type_type, rt_type_range, rt_type_view, rt_type_frozendict, rt_type_object,
-    rt_type_generic_alias, rt_type_view_values, rt_type_view_items, rt_type_union, rt_type_complex, rt_type_super, rt_type_slice, rt_type_sentinel;   /* the builtin types as class values */
+    rt_type_generic_alias, rt_type_view_values, rt_type_view_items, rt_type_union, rt_type_complex, rt_type_super, rt_type_slice, rt_type_sentinel,
+    rt_type_code;   /* the builtin types as class values */
 rt_val rt_class_getitem(rt_val cls, rt_val key);                         /* C[key]: __class_getitem__, else types.GenericAlias for list, dict, tuple, set, frozenset and type */
 #define object_cls rt_type_object                                        /* the runtime's own name for `object` */
 rt_val rt_val_type(rt_val v);                                            /* type(v) */
@@ -1066,6 +1067,7 @@ void rt_reg_mod__collections(void);
 void rt_reg_mod__sre(void);
 void rt_reg_mod__types(void);
 void rt_reg_mod__codecs(void);
+void rt_reg_mod__eval(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with
@@ -1100,6 +1102,9 @@ rt_bool rt_with_exit(rt_val mgr, rt_val exc);                          /* mgr.__
 rt_val rt_with_exit_none(rt_val mgr);                                  /* mgr.__exit__(None, None, None) */
 rt_val rt_next_builtin(rt_val it, int has_default, rt_val dflt);       /* next(it), next(it, default) */
 rt_val rt_io_open_val(void);
+rt_val rt_eval_fn_val(void);
+rt_val rt_exec_fn_val(void);
+rt_val rt_compile_fn_val(void);
 extern rt_class rt_nc__io__IOBase, rt_nc__io__RawIOBase, rt_nc__io__BufferedIOBase, rt_nc__io__TextIOBase;
 extern rt_class rt_nc_thread_local;
 extern rt_class rt_nc__collections_deque, rt_nc__collections_defaultdict;

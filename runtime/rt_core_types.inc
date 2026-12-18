@@ -9,7 +9,6 @@ typedef struct {
 
 static rt_class ty_mp_cls;
 static rt_class ty_ns_cls;
-static rt_class ty_code_cls = { .name = "code", .ready = RT_CLS_BUILTIN };
 static rt_class ty_cell_cls = { .name = "cell", .ready = RT_CLS_BUILTIN };
 static rt_class ty_tb_cls = { .name = "traceback", .ready = RT_CLS_BUILTIN };
 static rt_class ty_frame_cls = { .name = "frame", .ready = RT_CLS_BUILTIN };
@@ -347,7 +346,7 @@ static void nm_build__types(rt_obj *m)
     nm_set(m, "ModuleType", rt_val_class(&rt_native_module_class));
     nm_set(m, "MappingProxyType", rt_val_class(&ty_mp_cls));
     nm_set(m, "SimpleNamespace", rt_val_class(&ty_ns_cls));
-    nm_set(m, "CodeType", rt_val_class(&ty_code_cls));
+    nm_set(m, "CodeType", rt_val_class(&rt_type_code));
     nm_set(m, "CellType", rt_val_class(&ty_cell_cls));
     nm_set(m, "TracebackType", rt_val_class(&ty_tb_cls));
     nm_set(m, "FrameType", rt_val_class(&ty_frame_cls));

@@ -53,6 +53,9 @@ static void nm_build_builtins(rt_obj *m)
     nm_set(m, "ord", sys_func_val(&bif_ord));
     nm_set(m, "chr", sys_func_val(&bif_chr));
     if (rt_io_open_val_hook) nm_set(m, "open", rt_io_open_val_hook());
+    if (rt_eval_val_hook) nm_set(m, "eval", rt_eval_val_hook());
+    if (rt_exec_val_hook) nm_set(m, "exec", rt_exec_val_hook());
+    if (rt_compile_val_hook) nm_set(m, "compile", rt_compile_val_hook());
     nm_set(m, "int", rt_val_class(&rt_type_int));
     nm_set(m, "float", rt_val_class(&rt_type_float));
     nm_set(m, "bool", rt_val_class(&rt_type_bool));
