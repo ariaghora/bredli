@@ -1156,7 +1156,7 @@
                   "id": "2Fn3mwg4Vw",
                   "name": "Band 2 Diagram Canvas",
                   "width": 1496,
-                  "height": 432,
+                  "height": 464,
                   "layout": "free",
                   "children": [
                     {
@@ -1166,7 +1166,7 @@
                       "x": 0,
                       "y": 0,
                       "width": 432,
-                      "height": 432,
+                      "height": 464,
                       "fills": [{"type": "solid", "color": "$color.nativeBg"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 1.5, "align": "inside"}],
                       "layout": "flex",
@@ -1254,7 +1254,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1318,7 +1318,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1382,7 +1382,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1446,7 +1446,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1510,7 +1510,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1544,7 +1544,7 @@
                       "x": 528,
                       "y": 0,
                       "width": 440,
-                      "height": 432,
+                      "height": 464,
                       "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2, "align": "inside", "dash": [8, 4]}],
                       "layout": "flex",
@@ -1632,7 +1632,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1696,7 +1696,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1760,7 +1760,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1824,7 +1824,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1888,7 +1888,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -1922,7 +1922,7 @@
                       "x": 1064,
                       "y": 0,
                       "width": 432,
-                      "height": 432,
+                      "height": 464,
                       "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonAccent"}, "width": 1.5, "align": "inside"}],
                       "layout": "flex",
@@ -2010,7 +2010,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -2073,7 +2073,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -2233,7 +2233,7 @@
                                   "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                                   "layout": "flex",
                                   "flexDirection": "row",
-                                  "padding": [2, 6],
+                                  "padding": [4, 8],
                                   "alignItems": "center",
                                   "cornerRadius": 4,
                                   "children": [
@@ -2300,8 +2300,8 @@
                       "id": "18YicwzM5i",
                       "name": "Arrow Native to Bridge",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2.5, "align": "center"}],
-                      "from": [432, 152],
-                      "to": [528, 152],
+                      "from": [432, 156],
+                      "to": [528, 156],
                       "route": "straight",
                       "markerEnd": "triangle"
                     },
@@ -2309,8 +2309,8 @@
                       "type": "frame",
                       "id": "Q81VJsg9Cp",
                       "name": "Label Native to Bridge",
-                      "x": 440,
-                      "y": 120,
+                      "x": 432,
+                      "y": 128,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
@@ -2333,8 +2333,8 @@
                       "id": "WMoyNBgFue",
                       "name": "Arrow Bridge to Native",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2.5, "align": "center"}],
-                      "from": [528, 288],
-                      "to": [432, 288],
+                      "from": [528, 316],
+                      "to": [432, 316],
                       "route": "straight",
                       "markerEnd": "triangle"
                     },
@@ -2342,8 +2342,8 @@
                       "type": "frame",
                       "id": "2q3zmF08FN",
                       "name": "Label Bridge to Native",
-                      "x": 440,
-                      "y": 256,
+                      "x": 436,
+                      "y": 288,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
@@ -2366,8 +2366,8 @@
                       "id": "i0tOLzeOav",
                       "name": "Arrow Bridge to CPython",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2.5, "align": "center"}],
-                      "from": [968, 152],
-                      "to": [1064, 152],
+                      "from": [968, 156],
+                      "to": [1064, 156],
                       "route": "straight",
                       "markerEnd": "triangle"
                     },
@@ -2376,7 +2376,7 @@
                       "id": "E2Ne9SazRg",
                       "name": "Label Bridge to CPython",
                       "x": 980,
-                      "y": 120,
+                      "y": 128,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
@@ -2399,8 +2399,8 @@
                       "id": "DfOFu16GuE",
                       "name": "Arrow CPython to Bridge",
                       "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonAccent"}, "width": 2.5, "align": "center"}],
-                      "from": [1064, 288],
-                      "to": [968, 288],
+                      "from": [1064, 316],
+                      "to": [968, 316],
                       "route": "straight",
                       "markerEnd": "triangle"
                     },
@@ -2409,7 +2409,7 @@
                       "id": "tyaUR5DkYH",
                       "name": "Label CPython to Bridge",
                       "x": 980,
-                      "y": 256,
+                      "y": 288,
                       "fills": [{"type": "solid", "color": "#ffffff"}],
                       "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
                       "layout": "flex",
@@ -2426,6 +2426,739 @@
                           "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
                         }
                       ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "BzTMqsj64U",
+              "name": "Band 3 — End-to-End Call \u0026 Lifecycle Flow",
+              "width": "fill",
+              "fills": [{"type": "solid", "color": "$color.bandBg"}],
+              "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+              "layout": "flex",
+              "flexDirection": "column",
+              "gap": 16,
+              "padding": 20,
+              "alignItems": "stretch",
+              "cornerRadius": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "WqGyib3iUV",
+                  "name": "BAND 3 Header",
+                  "width": "fill",
+                  "layout": "flex",
+                  "flexDirection": "row",
+                  "justifyContent": "space-between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "db066vd1b0",
+                      "name": "BAND 3 Title Group",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "upd3NabCb6",
+                          "name": "BAND 3 Badge",
+                          "fills": [{"type": "solid", "color": "$color.ink"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "qCNu0xrYm0",
+                              "name": "BAND 3 Badge Text",
+                              "runs": [{"text": "BAND 3"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "5S67S94jJe",
+                          "name": "BAND 3 Title",
+                          "runs": [{"text": "End-to-End Call \u0026 Lifecycle Flow"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 16, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "04Kra2MfJ2",
+                      "name": "BAND 3 Hint",
+                      "runs": [{"text": "Six runtime stages from first import through automatic GC reference cleanup"}],
+                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 500, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkMuted"}]}
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "ziuQNJvjD8",
+                  "name": "Band 3 Flow Canvas",
+                  "width": 1496,
+                  "height": 156,
+                  "layout": "free",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "veYVKw02S3",
+                      "name": "Step 1 — Import",
+                      "x": 4,
+                      "y": 0,
+                      "width": 228,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "dDJjjZt2tl",
+                          "name": "Step 1 Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "HwSldSLoJB",
+                              "name": "Step 1 Title Group",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "3vrVRdQNS5",
+                                  "name": "Step 1 Number",
+                                  "width": 24,
+                                  "height": 24,
+                                  "fills": [{"type": "solid", "color": "$color.nativeInk"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "esUWOh9q30",
+                                      "name": "Step 1 Digit",
+                                      "runs": [{"text": "1"}],
+                                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1, "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "eOaqeFj705",
+                                  "name": "Step 1 Title",
+                                  "runs": [{"text": "Import"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "uOtBi5WhAq",
+                          "name": "Step 1 Code",
+                          "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "jYcuf0m65l",
+                              "name": "Step 1 Code Text",
+                              "runs": [{"text": "rt_pybridge_import()"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "SdCllmjHbt",
+                          "name": "Step 1 Desc",
+                          "width": "fill",
+                          "runs": [{"text": "Compiled code hits import numpy or pydantic_core and emits a bridge import call."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "NsdYAbbgnp",
+                      "name": "Step 2 — Lazy Init",
+                      "x": 256,
+                      "y": 0,
+                      "width": 228,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "ixzBIUrQSZ",
+                          "name": "Step 2 Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "M9M6joj4A1",
+                              "name": "Step 2 Title Group",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "n12x0b3wyW",
+                                  "name": "Step 2 Number",
+                                  "width": 24,
+                                  "height": 24,
+                                  "fills": [{"type": "solid", "color": "$color.bridgeInk"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "GzIvFybkqo",
+                                      "name": "Step 2 Digit",
+                                      "runs": [{"text": "2"}],
+                                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1, "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "pj09dXKQBJ",
+                                  "name": "Step 2 Title",
+                                  "runs": [{"text": "Lazy Init"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "YibHVTXlZr",
+                          "name": "Step 2 Code",
+                          "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "SaskseaWGH",
+                              "name": "Step 2 Code Text",
+                              "runs": [{"text": "dlopen(\"libpython\")"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "Q2yvopC7Yb",
+                          "name": "Step 2 Desc",
+                          "width": "fill",
+                          "runs": [{"text": "First call dlopen()s libpython, runs Py_InitializeEx(0), and configures .venv sys.path."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "MJUIo4YUr8",
+                      "name": "Step 3 — Wrap",
+                      "x": 508,
+                      "y": 0,
+                      "width": 228,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "gwIdtWnMtc",
+                          "name": "Step 3 Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "bbqRzP4S4M",
+                              "name": "Step 3 Title Group",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "5LRhCRVV3l",
+                                  "name": "Step 3 Number",
+                                  "width": 24,
+                                  "height": 24,
+                                  "fills": [{"type": "solid", "color": "$color.cpythonInk"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "iMuY1XqBnJ",
+                                      "name": "Step 3 Digit",
+                                      "runs": [{"text": "3"}],
+                                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1, "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "ZBaEeFrhtg",
+                                  "name": "Step 3 Title",
+                                  "runs": [{"text": "Wrap"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "1dDDusGki1",
+                          "name": "Step 3 Code",
+                          "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "RzSruiRMj0",
+                              "name": "Step 3 Code Text",
+                              "runs": [{"text": "RT_T_PYOBJ"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "QI0RirsXWL",
+                          "name": "Step 3 Desc",
+                          "width": "fill",
+                          "runs": [{"text": "PyImport_ImportModule returns PyObject*, wrapped as RT_T_PYOBJ inside a Canopy rt_val."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "sxL9Qo8Qgl",
+                      "name": "Step 4 — Call / Attr",
+                      "x": 760,
+                      "y": 0,
+                      "width": 228,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "duCGB6RWz8",
+                          "name": "Step 4 Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "CwZ8VCIVFi",
+                              "name": "Step 4 Title Group",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "3I8H8UWJuN",
+                                  "name": "Step 4 Number",
+                                  "width": 24,
+                                  "height": 24,
+                                  "fills": [{"type": "solid", "color": "$color.cpythonInk"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "mYiP5oKFCl",
+                                      "name": "Step 4 Digit",
+                                      "runs": [{"text": "4"}],
+                                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1, "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "m06WWwi7L0",
+                                  "name": "Step 4 Title",
+                                  "runs": [{"text": "Call / Attr"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "xhFbBe2SfQ",
+                          "name": "Step 4 Code",
+                          "fills": [{"type": "solid", "color": "$color.cpythonBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.cpythonBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "YZIrxHACs5",
+                              "name": "Step 4 Code Text",
+                              "runs": [{"text": "PyObject_Call"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.cpythonInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "3JGKWhRURF",
+                          "name": "Step 4 Desc",
+                          "width": "fill",
+                          "runs": [{"text": "obj.method(x) forwards via GetAttrString / Call; marshals primitives \u0026 passes handles zero-copy."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "1U2H8uiXFl",
+                      "name": "Step 5 — Errors",
+                      "x": 1012,
+                      "y": 0,
+                      "width": 228,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "qCealTSVUh",
+                          "name": "Step 5 Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "Y3EtflbG28",
+                              "name": "Step 5 Title Group",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "sDk8wtVnfV",
+                                  "name": "Step 5 Number",
+                                  "width": 24,
+                                  "height": 24,
+                                  "fills": [{"type": "solid", "color": "$color.bridgeInk"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "KVseSEYFBg",
+                                      "name": "Step 5 Digit",
+                                      "runs": [{"text": "5"}],
+                                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1, "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "2WHoYE7qXk",
+                                  "name": "Step 5 Title",
+                                  "runs": [{"text": "Errors"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "LiYA25Dtzm",
+                          "name": "Step 5 Code",
+                          "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "wiZiACNV2i",
+                              "name": "Step 5 Code Text",
+                              "runs": [{"text": "PyErr → rt_exc_raise"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "31rH1niCRW",
+                          "name": "Step 5 Desc",
+                          "width": "fill",
+                          "runs": [{"text": "CPython PyErr translates cleanly into Canopy rt_exc_raise, caught by normal try/except."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "t0IpbhI9Hg",
+                      "name": "Step 6 — GC Cleanup",
+                      "x": 1264,
+                      "y": 0,
+                      "width": 228,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "1LvTX6Su48",
+                          "name": "Step 6 Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "S7vlzgw6FJ",
+                              "name": "Step 6 Title Group",
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "gap": 8,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "RNDrDCgdNI",
+                                  "name": "Step 6 Number",
+                                  "width": 24,
+                                  "height": 24,
+                                  "fills": [{"type": "solid", "color": "$color.nativeInk"}],
+                                  "layout": "flex",
+                                  "flexDirection": "row",
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "cornerRadius": 6,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "ZlyV1GVEtL",
+                                      "name": "Step 6 Digit",
+                                      "runs": [{"text": "6"}],
+                                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 700, "lineHeight": 1, "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "C1xBZJ28uF",
+                                  "name": "Step 6 Title",
+                                  "runs": [{"text": "GC Cleanup"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "71hL9h41ur",
+                          "name": "Step 6 Code",
+                          "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "huF2lz64Ts",
+                              "name": "Step 6 Code Text",
+                              "runs": [{"text": "finalizer → Py_DECREF"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "yC7sJ9qyi7",
+                          "name": "Step 6 Desc",
+                          "width": "fill",
+                          "runs": [{"text": "When Canopy's mark-sweep GC sweeps an unreachable RT_T_PYOBJ, its finalizer calls Py_DECREF."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "path",
+                      "id": "99frzZMU6s",
+                      "name": "Arrow Step 1 to 2",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": [232, 80],
+                      "to": [256, 80],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "UnzgIN6tRy",
+                      "name": "Arrow Step 2 to 3",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": [484, 80],
+                      "to": [508, 80],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "8wQk08ojrG",
+                      "name": "Arrow Step 3 to 4",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": [736, 80],
+                      "to": [760, 80],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "tDNBwzpDpT",
+                      "name": "Arrow Step 4 to 5",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": [988, 80],
+                      "to": [1012, 80],
+                      "route": "straight",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "xjPGmnre33",
+                      "name": "Arrow Step 5 to 6",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": [1240, 80],
+                      "to": [1264, 80],
+                      "route": "straight",
+                      "markerEnd": "triangle"
                     }
                   ]
                 }
