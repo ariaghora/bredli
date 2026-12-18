@@ -1683,7 +1683,11 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 				for t in list_get(nd.c) {
 					add_target(t, m)
 				}
-			case .Ann_Assign, .Aug_Assign:
+			case .Ann_Assign:
+				if nd.c != 0 {
+					add_target(nd.a, m)
+				}
+			case .Aug_Assign:
 				add_target(nd.a, m)
 			case .Import:
 				words := list_get(nd.a)
