@@ -57,5 +57,5 @@ except RuntimeError:
 
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
-    warnings.warn_explicit("hello warning", UserWarning, "test.py", 1)
+    warnings.warn_explicit("hello warning", UserWarning, "test.py", 1, line="")
 print("warn-count:", len(caught))
