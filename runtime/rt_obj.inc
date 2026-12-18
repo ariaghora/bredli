@@ -843,6 +843,12 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
     if (is_name(n, "__module__")) { *out = cstr_val("__main__"); return true; }
     if (is_name(n, "__defaults__")) { *out = f->ndefaults > 0 ? rt_val_tuple(rt_tuple_from(f->ndefaults, f->defaults)) : rt_val_none(); return true; }
     if (is_name(n, "__kwdefaults__")) { *out = rt_val_none(); return true; }
+    if (is_name(n, "__globals__")) {
+        rt_val gd = rt_val_dict(rt_globals_dict());
+        ntab_put(func_attrs(f, true), n, gd);
+        *out = gd;
+        return true;
+    }
     if (is_name(n, "__type_params__")) { *out = rt_val_tuple(rt_tuple_from(0, NULL)); return true; }
     if (is_name(n, "__annotations__")) {
         rt_val ad = rt_val_dict(rt_dict_new());
@@ -2386,11 +2392,17 @@ static void rt_obj_run_finalizer(rt_obj *o)
     sort_keys_next = saved_sort_keys_next;
 }
 
+static rt_dict *g_live_dict;
+
 rt_val rt_globals_get(rt_str name)
 {
     gent *g = g_find(rt_name_intern(name));
-    if (!g_is_bound(g)) rt_fail_fmt("NameError", "name '%.*s' is not defined", (int)name.len, name.p);
-    return *g->slot;
+    if (g_is_bound(g)) return *g->slot;
+    if (g_live_dict) {
+        rt_val out;
+        if (rt_dict_lookup(g_live_dict, rt_val_str(name), &out)) return out;
+    }
+    rt_fail_fmt("NameError", "name '%.*s' is not defined", (int)name.len, name.p);
 }
 
 void rt_globals_set(rt_str name, rt_val v)
@@ -2478,10 +2490,14 @@ void rt_globals_delitem(rt_val key)
 
 rt_dict *rt_globals_dict(void)
 {
-    rt_dict *d = rt_dict_new();
-    rt_dict_set(d, cstr_val("__name__"), cstr_val("__main__"));
-    rt_dict_set(d, cstr_val("__package__"), rt_val_none());
-    rt_dict_set(d, cstr_val("__spec__"), rt_val_none());
+    if (!g_live_dict) {
+        g_live_dict = rt_dict_new();
+        rt_gc_add_root(&g_live_dict, sizeof g_live_dict);
+        rt_dict_set(g_live_dict, cstr_val("__name__"), cstr_val("__main__"));
+        rt_dict_set(g_live_dict, cstr_val("__package__"), rt_val_none());
+        rt_dict_set(g_live_dict, cstr_val("__spec__"), rt_val_none());
+    }
+    rt_dict *d = g_live_dict;
     for (int64_t i = 0; i < g_cap; i++) {
         if (!g_tab[i].name || !g_is_bound(&g_tab[i])) continue;
         rt_dict_set(d, rt_val_str(g_tab[i].name->s), *g_tab[i].slot);
