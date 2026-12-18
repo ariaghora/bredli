@@ -707,6 +707,18 @@ emf_operands :: proc(i: u32) {
 			}
 		}
 	case .Name:
+	case .Dict_Display:
+		words := list_get(n.a)
+		for k := 0; k + 1 < len(words); k += 2 {
+			if words[k] != 0 {
+				emf_discard(em_lower(words[k]))
+			}
+			emf_discard(em_lower(words[k + 1]))
+		}
+	case .Set_Display, .List_Display, .Tuple_Display:
+		for item in list_get(n.a) {
+			emf_discard(em_lower(nodes[item].a if nodes[item].kind == .Starred else item))
+		}
 	case:
 		em_internal(n.pos, "a run-time error on a construct the emitter does not know")
 	}
