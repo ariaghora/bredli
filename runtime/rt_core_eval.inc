@@ -92,6 +92,7 @@ typedef enum {
     EV_TOK_STR,
     EV_TOK_BYTES,
     EV_TOK_FSTRING,
+    EV_TOK_TSTRING,
     /* Keywords */
     EV_TOK_FALSE,
     EV_TOK_NONE,
@@ -184,9 +185,11 @@ typedef struct {
     EvTokKind kind;
     int line;
     int col;
+    int end_line;
+    int end_col;
     const char *text;   /* NUL-terminated identifier or raw token text */
     size_t len;
-    int str_flags;      /* bit 0: raw, bit 1: triple */
+    int str_flags;      /* bit 0: raw, bit 1: triple, bit 2: u-prefix */
     rt_val lit;         /* pre-parsed literal for INT, FLOAT, STR, BYTES */
 } EvTok;
 
@@ -209,6 +212,8 @@ typedef struct {
     EvTok cur;
     EvTok peek_tok;
     int has_peek;
+    int last_end_line;
+    int last_end_col;
 } EvLexer;
 
 typedef struct {
@@ -806,7 +811,7 @@ static void ev_decode_str_escapes(const char *src, size_t len, int is_raw, int i
     }
 }
 
-static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_bytes, int is_fstr)
+static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_bytes, int is_fstr, int is_u)
 {
     EvTok tok;
     memset(&tok, 0, sizeof tok);
@@ -826,7 +831,7 @@ static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_byt
         ev_lex_skip_fstr_body(L, line, q, triple, 0);
         size_t qlen = triple ? 3 : 1;
         size_t body_len = (L->pos >= body_start + qlen) ? (L->pos - qlen - body_start) : 0;
-        tok.kind = EV_TOK_FSTRING;
+        tok.kind = (is_fstr == 2) ? EV_TOK_TSTRING : EV_TOK_FSTRING;
         tok.text = body_len > 0 ? ev_strndup(L->src + body_start, body_len) : "";
         tok.len = body_len;
         tok.str_flags = (is_raw ? 1 : 0) | (triple ? 2 : 0);
@@ -848,6 +853,7 @@ static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_byt
                 tok.lit = is_bytes ? rt_bytes_lit(cp, (int64_t)buf.len) : rt_val_str((rt_str){ cp, (int64_t)buf.len });
                 tok.text = cp;
                 tok.len = buf.len;
+                tok.str_flags = (is_raw ? 1 : 0) | (is_u ? 4 : 0);
                 return tok;
             }
             if (ev_lex_ch_at(L, 1) == q && ev_lex_ch_at(L, 2) == q) {
@@ -861,6 +867,7 @@ static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_byt
                 tok.lit = is_bytes ? rt_bytes_lit(cp, (int64_t)buf.len) : rt_val_str((rt_str){ cp, (int64_t)buf.len });
                 tok.text = cp;
                 tok.len = buf.len;
+                tok.str_flags = (is_raw ? 1 : 0) | 2 | (is_u ? 4 : 0);
                 return tok;
             }
         }
@@ -1024,7 +1031,7 @@ static EvTok ev_lex_next_raw(EvLexer *L)
 
         /* String literal (plain) */
         if (c == '\'' || c == '"') {
-            return ev_lex_string(L, line, col, 0, 0, 0);
+            return ev_lex_string(L, line, col, 0, 0, 0, 0);
         }
 
         /* String prefix + quote or identifier */
@@ -1032,13 +1039,14 @@ static EvTok ev_lex_next_raw(EvLexer *L)
             /* Check 1-char or 2-char string prefix followed by quote */
             char c1 = ev_lex_ch_at(L, 1);
             char c2 = ev_lex_ch_at(L, 2);
-            if ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U' || c == 'f' || c == 'F') &&
+            if ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U' || c == 'f' || c == 'F' || c == 't' || c == 'T') &&
                 (c1 == '\'' || c1 == '"')) {
                 ev_lex_adv(L);
                 return ev_lex_string(L, line, col,
                     (c == 'r' || c == 'R'),
                     (c == 'b' || c == 'B'),
-                    (c == 'f' || c == 'F'));
+                    (c == 't' || c == 'T') ? 2 : (c == 'f' || c == 'F') ? 1 : 0,
+                    (c == 'u' || c == 'U'));
             }
             if (c2 == '\'' || c2 == '"') {
                 char lc0 = (char)tolower((unsigned char)c);
@@ -1046,12 +1054,17 @@ static EvTok ev_lex_next_raw(EvLexer *L)
                 if ((lc0 == 'r' && lc1 == 'b') || (lc0 == 'b' && lc1 == 'r')) {
                     ev_lex_adv(L);
                     ev_lex_adv(L);
-                    return ev_lex_string(L, line, col, 1, 1, 0);
+                    return ev_lex_string(L, line, col, 1, 1, 0, 0);
                 }
                 if ((lc0 == 'r' && lc1 == 'f') || (lc0 == 'f' && lc1 == 'r')) {
                     ev_lex_adv(L);
                     ev_lex_adv(L);
-                    return ev_lex_string(L, line, col, 1, 0, 1);
+                    return ev_lex_string(L, line, col, 1, 0, 1, 0);
+                }
+                if ((lc0 == 'r' && lc1 == 't') || (lc0 == 't' && lc1 == 'r')) {
+                    ev_lex_adv(L);
+                    ev_lex_adv(L);
+                    return ev_lex_string(L, line, col, 1, 0, 2, 0);
                 }
             }
 
@@ -1158,6 +1171,16 @@ static EvTok ev_lex_next_raw(EvLexer *L)
     }
 }
 
+static EvTok ev_lex_next_tok(EvLexer *L)
+{
+    EvTok tok = ev_lex_next_raw(L);
+    if (tok.end_line == 0) {
+        tok.end_line = L->line;
+        tok.end_col = L->col;
+    }
+    return tok;
+}
+
 static void ev_lex_init(EvLexer *L, const char *src, size_t len, const char *filename, int mode)
 {
     memset(L, 0, sizeof *L);
@@ -1183,23 +1206,28 @@ static void ev_lex_init(EvLexer *L, const char *src, size_t len, const char *fil
     L->at_bol = 1;
     L->indent_stack[0] = 0;
     L->indent_top = 0;
-    L->cur = ev_lex_next_raw(L);
+    L->cur = ev_lex_next_tok(L);
 }
 
 static void ev_lex_step(EvLexer *L)
 {
+    if (L->cur.kind != EV_TOK_NEWLINE && L->cur.kind != EV_TOK_INDENT &&
+        L->cur.kind != EV_TOK_DEDENT && L->cur.kind != EV_TOK_EOF) {
+        L->last_end_line = L->cur.end_line;
+        L->last_end_col = L->cur.end_col;
+    }
     if (L->has_peek) {
         L->cur = L->peek_tok;
         L->has_peek = 0;
     } else {
-        L->cur = ev_lex_next_raw(L);
+        L->cur = ev_lex_next_tok(L);
     }
 }
 
 static EvTok ev_lex_peek(EvLexer *L)
 {
     if (!L->has_peek) {
-        L->peek_tok = ev_lex_next_raw(L);
+        L->peek_tok = ev_lex_next_tok(L);
         L->has_peek = 1;
     }
     return L->peek_tok;
@@ -1229,6 +1257,7 @@ typedef enum {
     EV_N_STARRED,
     EV_N_LAMBDA,
     EV_N_JOINED_STR,
+    EV_N_TEMPLATE_STR,
     EV_N_LISTCOMP,
     EV_N_SETCOMP,
     EV_N_DICTCOMP,
@@ -1262,7 +1291,8 @@ typedef enum {
     EV_N_CLASSDEF,
     EV_N_IMPORT,
     EV_N_IMPORT_FROM,
-    EV_N_MATCH
+    EV_N_MATCH,
+    EV_N_TYPE_ALIAS
 } EvNodeKind;
 
 typedef enum {
@@ -1329,9 +1359,19 @@ static void ev_nvec_push(EvNodeVec *v, EvNode *n)
 
 typedef struct {
     const char *name;
+    EvNode *ann;        /* optional annotation expr */
     EvNode *dflt;       /* default expr or NULL */
     int kind;           /* 0=posonly, 1=pos, 2=varargs, 3=kwonly, 4=varkw */
+    int line, col, end_line, end_col;
 } EvParam;
+
+typedef struct {
+    int kind;           /* 0=TypeVar, 1=TypeVarTuple, 2=ParamSpec */
+    const char *name;
+    EvNode *bound;
+    EvNode *dflt;
+    int line, col, end_line, end_col;
+} EvTypeParam;
 
 typedef struct {
     EvParam *items;
@@ -1353,6 +1393,7 @@ typedef struct {
     int is_star;
     int is_dblstar;
     EvNode *val;
+    int line, col, end_line, end_col;
 } EvCallArg;
 
 typedef struct {
@@ -1360,6 +1401,7 @@ typedef struct {
     const char *name;   /* NULL if no `as name` */
     EvNode *name_node;  /* EV_N_NAME resolved by scope pass, or NULL */
     EvNode *body;       /* EV_N_SUITE */
+    int line, col, end_line, end_col;
 } EvHandler;
 
 typedef struct {
@@ -1371,6 +1413,7 @@ typedef struct {
     const char *name;
     const char *asname;
     EvNode *bind_node;  /* EV_N_NAME for binding */
+    int line, col, end_line, end_col;
 } EvAlias;
 
 typedef struct {
@@ -1378,6 +1421,8 @@ typedef struct {
     rt_str lit;                 /* literal bytes when !is_expr */
     const char *debug_prefix;   /* non-NULL when '=' debug specifier present */
     size_t debug_len;
+    const char *raw_expr;       /* raw expression text for PEP 750 Interpolation.str */
+    size_t raw_expr_len;
     EvNode *expr;               /* expression AST when is_expr */
     int conv;                   /* 0, 's', 'r', 'a' */
     EvNode *spec;               /* optional format spec (EV_N_CONST or EV_N_JOINED_STR) */
@@ -1408,6 +1453,11 @@ typedef struct EvPattern EvPattern;
 struct EvPattern {
     EvPatternKind kind;
     int line;
+    int col;
+    int end_line;
+    int end_col;
+    int is_neg;
+    rt_val orig_lit;
     union {
         EvNode *name_node;      /* EV_PAT_CAPTURE */
         rt_val lit;             /* EV_PAT_SINGLETON, EV_PAT_LITERAL */
@@ -1452,6 +1502,11 @@ typedef struct {
 struct EvNode {
     EvNodeKind kind;
     int line;
+    int col;
+    int end_line;
+    int end_col;
+    int paren;
+    const char *str_kind;
     union {
         rt_val constant;
         struct {
@@ -1519,6 +1574,7 @@ struct EvNode {
             EvNode *target;
             EvNode *ann;
             EvNode *val;
+            int simple;
         } ann;
         struct {
             EvNode *test;
@@ -1537,6 +1593,7 @@ struct EvNode {
             int nhandlers;
             EvNode *orelse;
             EvNode *finalbody;
+            int is_star;
         } trystmt;
         struct {
             EvWithItem *items;
@@ -1554,6 +1611,9 @@ struct EvNode {
             EvNode *body;       /* EV_N_SUITE for def, expr for lambda */
             EvNode **decos;
             int ndecos;
+            EvNode *returns;
+            EvTypeParam *type_params;
+            int ntype_params;
             EvScope *scope;
             int is_lambda;
             int is_async;
@@ -1567,6 +1627,8 @@ struct EvNode {
             EvNode *body;       /* EV_N_SUITE */
             EvNode **decos;
             int ndecos;
+            EvTypeParam *type_params;
+            int ntype_params;
             EvScope *scope;
         } cls;
         struct {
@@ -1575,6 +1637,7 @@ struct EvNode {
             EvAlias *aliases;
             int naliases;
             int is_star;
+            int is_lazy;
         } imp;
         struct {
             EvFStrPart *parts;
@@ -1594,6 +1657,12 @@ struct EvNode {
             EvMatchCase *cases;
             int ncases;
         } matchstmt;
+        struct {
+            EvNode *name_node;
+            EvTypeParam *type_params;
+            int ntype_params;
+            EvNode *val;
+        } typealias;
     } u;
 };
 
@@ -1604,6 +1673,21 @@ static EvNode *ev_node(EvNodeKind kind, int line)
     n->kind = kind;
     n->line = line;
     return n;
+}
+
+static EvNode *ev_node_at(EvNodeKind kind, int line, int col)
+{
+    EvNode *n = ev_node(kind, line);
+    n->col = col;
+    return n;
+}
+
+static void ev_node_span(EvNode *n, const EvNode *start, const EvNode *end)
+{
+    n->line = start->line;
+    n->col = start->col;
+    n->end_line = end->end_line;
+    n->end_col = end->end_col;
 }
 
 static EvNode *ev_name_node(const char *id, int line)
@@ -1619,6 +1703,61 @@ typedef struct {
     EvLexer lex;
     const char *filename;
 } EvParser;
+
+static void ev_node_end(EvParser *P, EvNode *n)
+{
+    n->end_line = P->lex.last_end_line;
+    n->end_col = P->lex.last_end_col;
+}
+
+static EvNode *ev_parse_expr(EvParser *P);
+static void ev_expect(EvParser *P, EvTokKind k, const char *msg);
+static int ev_match(EvParser *P, EvTokKind k);
+
+static EvTypeParam *ev_parse_type_params(EvParser *P, int *out_n)
+{
+    *out_n = 0;
+    if (!ev_match(P, EV_TOK_LBRACK)) return NULL;
+    EvTypeParam *tps = NULL;
+    int len = 0, cap = 0;
+    while (P->lex.cur.kind != EV_TOK_RBRACK && P->lex.cur.kind != EV_TOK_EOF) {
+        EvTok st = P->lex.cur;
+        int kind = 0;
+        if (ev_match(P, EV_TOK_DSTAR)) kind = 2;
+        else if (ev_match(P, EV_TOK_STAR)) kind = 1;
+        if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected type parameter name");
+        const char *nm = P->lex.cur.text;
+        ev_lex_step(&P->lex);
+        EvNode *bound = NULL;
+        if (kind == 0 && ev_match(P, EV_TOK_COLON)) {
+            bound = ev_parse_expr(P);
+        }
+        EvNode *dflt = NULL;
+        if (ev_match(P, EV_TOK_ASSIGN)) {
+            dflt = ev_parse_expr(P);
+        }
+        if (len == cap) {
+            int ncap = cap ? cap * 2 : 4;
+            EvTypeParam *nt = (EvTypeParam *)rt_alloc((size_t)ncap * sizeof(EvTypeParam));
+            if (len > 0) memcpy(nt, tps, (size_t)len * sizeof(EvTypeParam));
+            tps = nt;
+            cap = ncap;
+        }
+        tps[len].kind = kind;
+        tps[len].name = nm;
+        tps[len].bound = bound;
+        tps[len].dflt = dflt;
+        tps[len].line = st.line;
+        tps[len].col = st.col;
+        tps[len].end_line = P->lex.last_end_line;
+        tps[len].end_col = P->lex.last_end_col;
+        len++;
+        if (!ev_match(P, EV_TOK_COMMA)) break;
+    }
+    ev_expect(P, EV_TOK_RBRACK, "expected ']'");
+    *out_n = len;
+    return tps;
+}
 
 static EvNode *ev_parse_expr(EvParser *P);
 static EvNode *ev_parse_or(EvParser *P);
@@ -1679,8 +1818,10 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
             ev_lex_step(&P->lex);
             if (P->lex.cur.kind == EV_TOK_IDENT) {
                 const char *pname = P->lex.cur.text;
+                int pline = P->lex.cur.line, pcol = P->lex.cur.col;
                 ev_lex_step(&P->lex);
-                if (allow_ann && ev_match(P, EV_TOK_COLON)) (void)ev_parse_expr(P);
+                EvNode *ann = NULL;
+                if (allow_ann && ev_match(P, EV_TOK_COLON)) ann = ev_parse_expr(P);
                 if (ps.len == cap) {
                     int ncap = cap ? cap * 2 : 4;
                     EvParam *ni = (EvParam *)rt_alloc((size_t)ncap * sizeof(EvParam));
@@ -1690,8 +1831,13 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
                 }
                 ps.varargs_idx = ps.len;
                 ps.items[ps.len].name = pname;
+                ps.items[ps.len].ann = ann;
                 ps.items[ps.len].dflt = NULL;
                 ps.items[ps.len].kind = 2;
+                ps.items[ps.len].line = pline;
+                ps.items[ps.len].col = pcol;
+                ps.items[ps.len].end_line = P->lex.last_end_line;
+                ps.items[ps.len].end_col = P->lex.last_end_col;
                 ps.len++;
             }
             if (!ev_match(P, EV_TOK_COMMA)) break;
@@ -1701,8 +1847,10 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
             ev_lex_step(&P->lex);
             if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
             const char *pname = P->lex.cur.text;
+            int pline = P->lex.cur.line, pcol = P->lex.cur.col;
             ev_lex_step(&P->lex);
-            if (allow_ann && ev_match(P, EV_TOK_COLON)) (void)ev_parse_expr(P);
+            EvNode *ann = NULL;
+            if (allow_ann && ev_match(P, EV_TOK_COLON)) ann = ev_parse_expr(P);
             if (ps.len == cap) {
                 int ncap = cap ? cap * 2 : 4;
                 EvParam *ni = (EvParam *)rt_alloc((size_t)ncap * sizeof(EvParam));
@@ -1712,8 +1860,13 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
             }
             ps.varkw_idx = ps.len;
             ps.items[ps.len].name = pname;
+            ps.items[ps.len].ann = ann;
             ps.items[ps.len].dflt = NULL;
             ps.items[ps.len].kind = 4;
+            ps.items[ps.len].line = pline;
+            ps.items[ps.len].col = pcol;
+            ps.items[ps.len].end_line = P->lex.last_end_line;
+            ps.items[ps.len].end_col = P->lex.last_end_col;
             ps.len++;
             ev_match(P, EV_TOK_COMMA);
             break;
@@ -1723,10 +1876,13 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
         }
         const char *pname = P->lex.cur.text;
         int pline = P->lex.cur.line;
+        int pcol = P->lex.cur.col;
         ev_lex_step(&P->lex);
+        EvNode *ann = NULL;
         if (allow_ann && ev_match(P, EV_TOK_COLON)) {
-            (void)ev_parse_expr(P);
+            ann = ev_parse_expr(P);
         }
+        int pel = P->lex.last_end_line, pec = P->lex.last_end_col;
         EvNode *dflt = NULL;
         if (ev_match(P, EV_TOK_ASSIGN)) {
             dflt = ev_parse_expr(P);
@@ -1742,8 +1898,13 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
             cap = ncap;
         }
         ps.items[ps.len].name = pname;
+        ps.items[ps.len].ann = ann;
         ps.items[ps.len].dflt = dflt;
         ps.items[ps.len].kind = seen_star ? 3 : 1;
+        ps.items[ps.len].line = pline;
+        ps.items[ps.len].col = pcol;
+        ps.items[ps.len].end_line = pel;
+        ps.items[ps.len].end_col = pec;
         ps.len++;
         if (seen_star) ps.nkwonly++;
         else ps.npos++;
@@ -2128,6 +2289,8 @@ static void ev_parse_fstr_body(EvParser *P, const char *s, size_t len, int line,
             part.is_expr = 1;
             part.debug_prefix = dbg;
             part.debug_len = dbg_len;
+            part.raw_expr = ev_strndup(s + expr_start, expr_end - expr_start);
+            part.raw_expr_len = expr_end - expr_start;
             part.expr = expr;
             part.conv = conv;
             part.spec = spec_node;
@@ -2221,22 +2384,26 @@ static EvNode *ev_parse_atom(EvParser *P)
     switch (t.kind) {
     case EV_TOK_INT:
     case EV_TOK_FLOAT: {
-        EvNode *n = ev_node(EV_N_CONST, t.line);
+        EvNode *n = ev_node_at(EV_N_CONST, t.line, t.col);
         n->u.constant = t.lit;
         ev_lex_step(&P->lex);
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_STR:
     case EV_TOK_BYTES:
-    case EV_TOK_FSTRING: {
+    case EV_TOK_FSTRING:
+    case EV_TOK_TSTRING: {
         int is_b = (t.kind == EV_TOK_BYTES);
         int has_fstr = (t.kind == EV_TOK_FSTRING);
+        int has_tstr = (t.kind == EV_TOK_TSTRING);
+        int is_u = (t.kind == EV_TOK_STR && (t.str_flags & 4) != 0);
         EvFStrPart *parts = NULL;
         int plen = 0, pcap = 0;
         EvBuf cat;
         ev_buf_init(&cat);
 
-        if (has_fstr) {
+        if (has_fstr || has_tstr) {
             ev_parse_fstr_body(P, t.text, t.len, t.line, (t.str_flags & 1) != 0, 0, &parts, &plen, &pcap);
         } else {
             ev_buf_puts(&cat, t.text, t.len);
@@ -2244,13 +2411,25 @@ static EvNode *ev_parse_atom(EvParser *P)
         ev_lex_step(&P->lex);
         int multi = 0;
 
-        while (P->lex.cur.kind == EV_TOK_STR || P->lex.cur.kind == EV_TOK_BYTES || P->lex.cur.kind == EV_TOK_FSTRING) {
+        while (P->lex.cur.kind == EV_TOK_STR || P->lex.cur.kind == EV_TOK_BYTES ||
+               P->lex.cur.kind == EV_TOK_FSTRING || P->lex.cur.kind == EV_TOK_TSTRING) {
             EvTok nt = P->lex.cur;
             if ((nt.kind == EV_TOK_BYTES) != is_b) {
                 ev_syntax_err(P->filename, nt.line, "cannot mix bytes and nonbytes literals");
             }
             multi = 1;
-            if (nt.kind == EV_TOK_FSTRING) {
+            if (nt.kind == EV_TOK_TSTRING) {
+                if (has_fstr) ev_syntax_err(P->filename, nt.line, "cannot mix t-string and f-string literals");
+                if (!has_tstr) {
+                    has_tstr = 1;
+                    if (cat.len > 0) {
+                        ev_fpart_push_lit(&parts, &plen, &pcap, cat.data, cat.len);
+                        cat.len = 0;
+                    }
+                }
+                ev_parse_fstr_body(P, nt.text, nt.len, nt.line, (nt.str_flags & 1) != 0, 0, &parts, &plen, &pcap);
+            } else if (nt.kind == EV_TOK_FSTRING) {
+                if (has_tstr) ev_syntax_err(P->filename, nt.line, "cannot mix t-string and f-string literals");
                 if (!has_fstr) {
                     has_fstr = 1;
                     if (cat.len > 0) {
@@ -2259,7 +2438,7 @@ static EvNode *ev_parse_atom(EvParser *P)
                     }
                 }
                 ev_parse_fstr_body(P, nt.text, nt.len, nt.line, (nt.str_flags & 1) != 0, 0, &parts, &plen, &pcap);
-            } else if (has_fstr) {
+            } else if (has_fstr || has_tstr) {
                 ev_fpart_push_lit(&parts, &plen, &pcap, nt.text, nt.len);
             } else {
                 ev_buf_puts(&cat, nt.text, nt.len);
@@ -2267,59 +2446,71 @@ static EvNode *ev_parse_atom(EvParser *P)
             ev_lex_step(&P->lex);
         }
 
-        if (has_fstr) {
-            EvNode *n = ev_node(EV_N_JOINED_STR, t.line);
+        if (has_fstr || has_tstr) {
+            EvNode *n = ev_node_at(has_tstr ? EV_N_TEMPLATE_STR : EV_N_JOINED_STR, t.line, t.col);
             n->u.fstr.parts = parts;
             n->u.fstr.len = plen;
+            ev_node_end(P, n);
             return n;
         }
-        EvNode *n = ev_node(EV_N_CONST, t.line);
+        EvNode *n = ev_node_at(EV_N_CONST, t.line, t.col);
         if (!multi) {
             n->u.constant = t.lit;
+            if (is_u) n->str_kind = "u";
         } else {
             const char *cp = cat.len > 0 ? ev_strndup(cat.data, cat.len) : "";
             n->u.constant = is_b ? rt_bytes_lit(cp, (int64_t)cat.len)
                                  : rt_val_str((rt_str){ cp, (int64_t)cat.len });
         }
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_TRUE: {
-        EvNode *n = ev_node(EV_N_CONST, t.line);
+        EvNode *n = ev_node_at(EV_N_CONST, t.line, t.col);
         n->u.constant = rt_val_bool(true);
         ev_lex_step(&P->lex);
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_FALSE: {
-        EvNode *n = ev_node(EV_N_CONST, t.line);
+        EvNode *n = ev_node_at(EV_N_CONST, t.line, t.col);
         n->u.constant = rt_val_bool(false);
         ev_lex_step(&P->lex);
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_NONE: {
-        EvNode *n = ev_node(EV_N_CONST, t.line);
+        EvNode *n = ev_node_at(EV_N_CONST, t.line, t.col);
         n->u.constant = rt_val_none();
         ev_lex_step(&P->lex);
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_ELLIPSIS: {
-        EvNode *n = ev_node(EV_N_CONST, t.line);
+        EvNode *n = ev_node_at(EV_N_CONST, t.line, t.col);
         n->u.constant = rt_ellipsis();
         ev_lex_step(&P->lex);
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_IDENT: {
         ev_lex_step(&P->lex);
-        return ev_name_node(t.text, t.line);
+        EvNode *n = ev_name_node(t.text, t.line);
+        n->col = t.col;
+        ev_node_end(P, n);
+        return n;
     }
     case EV_TOK_LPAREN: {
         ev_lex_step(&P->lex);
         if (ev_match(P, EV_TOK_RPAREN)) {
-            EvNode *n = ev_node(EV_N_TUPLE, t.line);
+            EvNode *n = ev_node_at(EV_N_TUPLE, t.line, t.col);
+            ev_node_end(P, n);
             return n;
         }
         if (P->lex.cur.kind == EV_TOK_YIELD) {
             EvNode *yn = ev_parse_yield_expr(P);
             ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+            yn->paren = 1;
             return yn;
         }
         EvNode *first = ev_parse_star_expr(P);
@@ -2330,11 +2521,12 @@ static EvNode *ev_parse_atom(EvParser *P)
             int nc = 0, has_async = 0;
             EvCompClause *cs = ev_parse_comp_clauses(P, &nc, &has_async);
             ev_expect(P, EV_TOK_RPAREN, "expected ')'");
-            EvNode *n = ev_node(EV_N_GENEXP, t.line);
+            EvNode *n = ev_node_at(EV_N_GENEXP, t.line, t.col);
             n->u.comp.elt = first;
             n->u.comp.clauses = cs;
             n->u.comp.nclauses = nc;
             n->u.comp.is_async = has_async;
+            ev_node_end(P, n);
             return n;
         }
         if (P->lex.cur.kind == EV_TOK_COMMA) {
@@ -2345,12 +2537,14 @@ static EvNode *ev_parse_atom(EvParser *P)
                 ev_nvec_push(&v, ev_parse_star_expr(P));
             }
             ev_expect(P, EV_TOK_RPAREN, "expected ')'");
-            EvNode *n = ev_node(EV_N_TUPLE, t.line);
+            EvNode *n = ev_node_at(EV_N_TUPLE, t.line, t.col);
             n->u.seq.items = v.items;
             n->u.seq.len = v.len;
+            ev_node_end(P, n);
             return n;
         }
         ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+        first->paren = 1;
         return first;
     }
     case EV_TOK_LBRACK: {
@@ -2365,11 +2559,12 @@ static EvNode *ev_parse_atom(EvParser *P)
                 int nc = 0, has_async = 0;
                 EvCompClause *cs = ev_parse_comp_clauses(P, &nc, &has_async);
                 ev_expect(P, EV_TOK_RBRACK, "expected ']'");
-                EvNode *n = ev_node(EV_N_LISTCOMP, t.line);
+                EvNode *n = ev_node_at(EV_N_LISTCOMP, t.line, t.col);
                 n->u.comp.elt = first;
                 n->u.comp.clauses = cs;
                 n->u.comp.nclauses = nc;
                 n->u.comp.is_async = has_async;
+                ev_node_end(P, n);
                 return n;
             }
             ev_nvec_push(&v, first);
@@ -2379,15 +2574,18 @@ static EvNode *ev_parse_atom(EvParser *P)
             }
         }
         ev_expect(P, EV_TOK_RBRACK, "expected ']'");
-        EvNode *n = ev_node(EV_N_LIST, t.line);
+        EvNode *n = ev_node_at(EV_N_LIST, t.line, t.col);
         n->u.seq.items = v.items;
         n->u.seq.len = v.len;
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_LBRACE: {
         ev_lex_step(&P->lex);
         if (ev_match(P, EV_TOK_RBRACE)) {
-            return ev_node(EV_N_DICT, t.line);
+            EvNode *n = ev_node_at(EV_N_DICT, t.line, t.col);
+            ev_node_end(P, n);
+            return n;
         }
         int is_dict = 0;
         EvDictEntry *dents = NULL;
@@ -2415,12 +2613,13 @@ static EvNode *ev_parse_atom(EvParser *P)
                     int nc = 0, has_async = 0;
                     EvCompClause *cs = ev_parse_comp_clauses(P, &nc, &has_async);
                     ev_expect(P, EV_TOK_RBRACE, "expected '}'");
-                    EvNode *n = ev_node(EV_N_DICTCOMP, t.line);
+                    EvNode *n = ev_node_at(EV_N_DICTCOMP, t.line, t.col);
                     n->u.comp.elt = first;
                     n->u.comp.val = val;
                     n->u.comp.clauses = cs;
                     n->u.comp.nclauses = nc;
                     n->u.comp.is_async = has_async;
+                    ev_node_end(P, n);
                     return n;
                 }
                 dcap = 4;
@@ -2436,11 +2635,12 @@ static EvNode *ev_parse_atom(EvParser *P)
                     int nc = 0, has_async = 0;
                     EvCompClause *cs = ev_parse_comp_clauses(P, &nc, &has_async);
                     ev_expect(P, EV_TOK_RBRACE, "expected '}'");
-                    EvNode *n = ev_node(EV_N_SETCOMP, t.line);
+                    EvNode *n = ev_node_at(EV_N_SETCOMP, t.line, t.col);
                     n->u.comp.elt = first;
                     n->u.comp.clauses = cs;
                     n->u.comp.nclauses = nc;
                     n->u.comp.is_async = has_async;
+                    ev_node_end(P, n);
                     return n;
                 }
                 ev_nvec_push(&sitems, first);
@@ -2471,9 +2671,10 @@ static EvNode *ev_parse_atom(EvParser *P)
                 }
             }
             ev_expect(P, EV_TOK_RBRACE, "expected '}'");
-            EvNode *n = ev_node(EV_N_DICT, t.line);
+            EvNode *n = ev_node_at(EV_N_DICT, t.line, t.col);
             n->u.dict.entries = dents;
             n->u.dict.len = dlen;
+            ev_node_end(P, n);
             return n;
         } else {
             while (ev_match(P, EV_TOK_COMMA)) {
@@ -2481,9 +2682,10 @@ static EvNode *ev_parse_atom(EvParser *P)
                 ev_nvec_push(&sitems, ev_parse_star_expr(P));
             }
             ev_expect(P, EV_TOK_RBRACE, "expected '}'");
-            EvNode *n = ev_node(EV_N_SET, t.line);
+            EvNode *n = ev_node_at(EV_N_SET, t.line, t.col);
             n->u.seq.items = sitems.items;
             n->u.seq.len = sitems.len;
+            ev_node_end(P, n);
             return n;
         }
     }
@@ -2510,6 +2712,8 @@ static EvCallArg *ev_parse_call_args(EvParser *P, int *out_n)
         }
         EvCallArg *a = &args[len];
         memset(a, 0, sizeof *a);
+        a->line = P->lex.cur.line;
+        a->col = P->lex.cur.col;
         if (ev_match(P, EV_TOK_DSTAR)) {
             a->is_dblstar = 1;
             a->val = ev_parse_expr(P);
@@ -2539,13 +2743,17 @@ static EvCallArg *ev_parse_call_args(EvParser *P, int *out_n)
                     ev_syntax_err(P->filename, P->lex.cur.line, "Generator expression must be parenthesized");
                 }
                 EvNode *gn = ev_node(EV_N_GENEXP, a->val->line);
+                gn->col = a->val->col;
                 gn->u.comp.elt = a->val;
                 gn->u.comp.clauses = cs;
                 gn->u.comp.nclauses = nc;
                 gn->u.comp.is_async = has_async;
+                ev_node_end(P, gn);
                 a->val = gn;
             }
         }
+        a->end_line = P->lex.last_end_line;
+        a->end_col = P->lex.last_end_col;
         len++;
         if (!ev_match(P, EV_TOK_COMMA)) break;
     }
@@ -2556,6 +2764,7 @@ static EvCallArg *ev_parse_call_args(EvParser *P, int *out_n)
 static EvNode *ev_parse_slice_item(EvParser *P)
 {
     int line = P->lex.cur.line;
+    int col = P->lex.cur.col;
     EvNode *lower = NULL;
     if (P->lex.cur.kind != EV_TOK_COLON) {
         lower = ev_parse_named_expr(P);
@@ -2573,10 +2782,11 @@ static EvNode *ev_parse_slice_item(EvParser *P)
             step = ev_parse_expr(P);
         }
     }
-    EvNode *sl = ev_node(EV_N_SLICE, line);
+    EvNode *sl = ev_node_at(EV_N_SLICE, line, col);
     sl->u.slice.lower = lower;
     sl->u.slice.upper = upper;
     sl->u.slice.step = step;
+    ev_node_end(P, sl);
     return sl;
 }
 
@@ -2585,22 +2795,23 @@ static EvNode *ev_parse_primary(EvParser *P)
     rt_nest_enter();
     EvNode *n = ev_parse_atom(P);
     for (;;) {
-        int line = P->lex.cur.line;
         if (ev_match(P, EV_TOK_DOT)) {
             if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected attribute name");
-            EvNode *a = ev_node(EV_N_ATTR, line);
+            EvNode *a = ev_node_at(EV_N_ATTR, n->line, n->col);
             a->u.attr.obj = n;
             a->u.attr.attr = P->lex.cur.text;
             ev_lex_step(&P->lex);
+            ev_node_end(P, a);
             n = a;
         } else if (ev_match(P, EV_TOK_LPAREN)) {
             int nargs = 0;
             EvCallArg *args = ev_parse_call_args(P, &nargs);
             ev_expect(P, EV_TOK_RPAREN, "expected ')'");
-            EvNode *c = ev_node(EV_N_CALL, line);
+            EvNode *c = ev_node_at(EV_N_CALL, n->line, n->col);
             c->u.call.callee = n;
             c->u.call.args = args;
             c->u.call.nargs = nargs;
+            ev_node_end(P, c);
             n = c;
         } else if (ev_match(P, EV_TOK_LBRACK)) {
             EvNode *first = ev_parse_slice_item(P);
@@ -2612,15 +2823,17 @@ static EvNode *ev_parse_primary(EvParser *P)
                     if (P->lex.cur.kind == EV_TOK_RBRACK) break;
                     ev_nvec_push(&v, ev_parse_slice_item(P));
                 }
-                EvNode *tup = ev_node(EV_N_TUPLE, line);
+                EvNode *tup = ev_node_at(EV_N_TUPLE, first->line, first->col);
                 tup->u.seq.items = v.items;
                 tup->u.seq.len = v.len;
+                ev_node_end(P, tup);
                 idx = tup;
             }
             ev_expect(P, EV_TOK_RBRACK, "expected ']'");
-            EvNode *s = ev_node(EV_N_SUBSCRIPT, line);
+            EvNode *s = ev_node_at(EV_N_SUBSCRIPT, n->line, n->col);
             s->u.sub.obj = n;
             s->u.sub.idx = idx;
+            ev_node_end(P, s);
             n = s;
         } else {
             break;
@@ -2635,18 +2848,21 @@ static EvNode *ev_parse_factor(EvParser *P);
 static EvNode *ev_parse_yield_expr(EvParser *P)
 {
     int line = P->lex.cur.line;
+    int col = P->lex.cur.col;
     ev_expect(P, EV_TOK_YIELD, "expected 'yield'");
     if (ev_match(P, EV_TOK_FROM)) {
-        EvNode *n = ev_node(EV_N_YIELD_FROM, line);
+        EvNode *n = ev_node_at(EV_N_YIELD_FROM, line, col);
         n->u.op.a = ev_parse_expr(P);
+        ev_node_end(P, n);
         return n;
     }
-    EvNode *n = ev_node(EV_N_YIELD, line);
+    EvNode *n = ev_node_at(EV_N_YIELD, line, col);
     EvTokKind k = P->lex.cur.kind;
     if (k != EV_TOK_NEWLINE && k != EV_TOK_SEMI && k != EV_TOK_EOF &&
         k != EV_TOK_RPAREN && k != EV_TOK_RBRACK && k != EV_TOK_RBRACE && k != EV_TOK_ASSIGN) {
         n->u.op.a = ev_parse_expr_list(P, 1, 0);
     }
+    ev_node_end(P, n);
     return n;
 }
 
@@ -2654,9 +2870,11 @@ static EvNode *ev_parse_await_primary(EvParser *P)
 {
     if (P->lex.cur.kind == EV_TOK_AWAIT) {
         int line = P->lex.cur.line;
+        int col = P->lex.cur.col;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_AWAIT, line);
+        EvNode *n = ev_node_at(EV_N_AWAIT, line, col);
         n->u.op.a = ev_parse_primary(P);
+        ev_node_end(P, n);
         return n;
     }
     return ev_parse_primary(P);
@@ -2666,13 +2884,13 @@ static EvNode *ev_parse_power(EvParser *P)
 {
     EvNode *left = ev_parse_await_primary(P);
     if (P->lex.cur.kind == EV_TOK_DSTAR) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_factor(P);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = EV_OP_POW;
         n->u.op.a = left;
         n->u.op.b = right;
+        ev_node_span(n, left, right);
         return n;
     }
     return left;
@@ -2683,10 +2901,12 @@ static EvNode *ev_parse_factor(EvParser *P)
     EvTokKind k = P->lex.cur.kind;
     if (k == EV_TOK_PLUS || k == EV_TOK_MINUS || k == EV_TOK_TILDE) {
         int line = P->lex.cur.line;
+        int col = P->lex.cur.col;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_UNARY, line);
+        EvNode *n = ev_node_at(EV_N_UNARY, line, col);
         n->u.op.op = (k == EV_TOK_PLUS) ? EV_OP_UPLUS : (k == EV_TOK_MINUS) ? EV_OP_UMINUS : EV_OP_INVERT;
         n->u.op.a = ev_parse_factor(P);
+        ev_node_end(P, n);
         return n;
     }
     return ev_parse_power(P);
@@ -2704,12 +2924,13 @@ static EvNode *ev_parse_term(EvParser *P)
         else if (k == EV_TOK_DSLASH) op = EV_OP_FLOORDIV;
         else if (k == EV_TOK_PERCENT) op = EV_OP_MOD;
         else break;
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *right = ev_parse_factor(P);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = op;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_factor(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2719,13 +2940,14 @@ static EvNode *ev_parse_arith(EvParser *P)
 {
     EvNode *left = ev_parse_term(P);
     while (P->lex.cur.kind == EV_TOK_PLUS || P->lex.cur.kind == EV_TOK_MINUS) {
-        int line = P->lex.cur.line;
         EvOp op = (P->lex.cur.kind == EV_TOK_PLUS) ? EV_OP_ADD : EV_OP_SUB;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *right = ev_parse_term(P);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = op;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_term(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2735,13 +2957,14 @@ static EvNode *ev_parse_shift(EvParser *P)
 {
     EvNode *left = ev_parse_arith(P);
     while (P->lex.cur.kind == EV_TOK_LSHIFT || P->lex.cur.kind == EV_TOK_RSHIFT) {
-        int line = P->lex.cur.line;
         EvOp op = (P->lex.cur.kind == EV_TOK_LSHIFT) ? EV_OP_LSHIFT : EV_OP_RSHIFT;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *right = ev_parse_arith(P);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = op;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_arith(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2751,12 +2974,13 @@ static EvNode *ev_parse_bitand(EvParser *P)
 {
     EvNode *left = ev_parse_shift(P);
     while (P->lex.cur.kind == EV_TOK_AMP) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *right = ev_parse_shift(P);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = EV_OP_BITAND;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_shift(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2766,12 +2990,13 @@ static EvNode *ev_parse_bitxor(EvParser *P)
 {
     EvNode *left = ev_parse_bitand(P);
     while (P->lex.cur.kind == EV_TOK_CARET) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *right = ev_parse_bitand(P);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = EV_OP_BITXOR;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_bitand(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2781,12 +3006,13 @@ static EvNode *ev_parse_bitor(EvParser *P)
 {
     EvNode *left = ev_parse_bitxor(P);
     while (P->lex.cur.kind == EV_TOK_PIPE) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BINOP, line);
+        EvNode *right = ev_parse_bitxor(P);
+        EvNode *n = ev_node(EV_N_BINOP, left->line);
         n->u.op.op = EV_OP_BITOR;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_bitxor(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2844,6 +3070,7 @@ static EvNode *ev_parse_comparison(EvParser *P)
     n->u.cmp.ops = ops;
     n->u.cmp.comparators = comps;
     n->u.cmp.len = len;
+    ev_node_span(n, left, comps[len - 1]);
     return n;
 }
 
@@ -2851,10 +3078,12 @@ static EvNode *ev_parse_not(EvParser *P)
 {
     if (P->lex.cur.kind == EV_TOK_NOT) {
         int line = P->lex.cur.line;
+        int col = P->lex.cur.col;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_UNARY, line);
+        EvNode *n = ev_node_at(EV_N_UNARY, line, col);
         n->u.op.op = EV_OP_NOT;
         n->u.op.a = ev_parse_not(P);
+        ev_node_end(P, n);
         return n;
     }
     return ev_parse_comparison(P);
@@ -2864,12 +3093,13 @@ static EvNode *ev_parse_and(EvParser *P)
 {
     EvNode *left = ev_parse_not(P);
     while (P->lex.cur.kind == EV_TOK_AND) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BOOLOP, line);
+        EvNode *right = ev_parse_not(P);
+        EvNode *n = ev_node(EV_N_BOOLOP, left->line);
         n->u.op.op = EV_OP_AND;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_not(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2879,12 +3109,13 @@ static EvNode *ev_parse_or(EvParser *P)
 {
     EvNode *left = ev_parse_and(P);
     while (P->lex.cur.kind == EV_TOK_OR) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_BOOLOP, line);
+        EvNode *right = ev_parse_and(P);
+        EvNode *n = ev_node(EV_N_BOOLOP, left->line);
         n->u.op.op = EV_OP_OR;
         n->u.op.a = left;
-        n->u.op.b = ev_parse_and(P);
+        n->u.op.b = right;
+        ev_node_span(n, left, right);
         left = n;
     }
     return left;
@@ -2894,28 +3125,30 @@ static EvNode *ev_parse_expr(EvParser *P)
 {
     if (P->lex.cur.kind == EV_TOK_LAMBDA) {
         int line = P->lex.cur.line;
+        int col = P->lex.cur.col;
         ev_lex_step(&P->lex);
         EvParams ps = ev_parse_params(P, EV_TOK_COLON, 0);
         ev_expect(P, EV_TOK_COLON, "expected ':' in lambda");
         EvNode *body = ev_parse_expr(P);
-        EvNode *n = ev_node(EV_N_LAMBDA, line);
+        EvNode *n = ev_node_at(EV_N_LAMBDA, line, col);
         n->u.func.name = "<lambda>";
         n->u.func.params = ps;
         n->u.func.body = body;
         n->u.func.is_lambda = 1;
+        ev_node_end(P, n);
         return n;
     }
     EvNode *body = ev_parse_or(P);
     if (P->lex.cur.kind == EV_TOK_IF) {
-        int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
         EvNode *cond = ev_parse_or(P);
         ev_expect(P, EV_TOK_ELSE, "expected 'else' after 'if' expression");
         EvNode *orelse = ev_parse_expr(P);
-        EvNode *n = ev_node(EV_N_IFEXP, line);
+        EvNode *n = ev_node(EV_N_IFEXP, body->line);
         n->u.ifexp.cond = cond;
         n->u.ifexp.body = body;
         n->u.ifexp.orelse = orelse;
+        ev_node_span(n, body, orelse);
         return n;
     }
     return body;
@@ -2931,9 +3164,10 @@ static EvNode *ev_parse_named_expr(EvParser *P)
         }
         ev_lex_step(&P->lex);
         EvNode *val = ev_parse_expr(P);
-        EvNode *n = ev_node(EV_N_WALRUS, line);
+        EvNode *n = ev_node(EV_N_WALRUS, e->line);
         n->u.walrus.target = e;
         n->u.walrus.val = val;
+        ev_node_span(n, e, val);
         return n;
     }
     return e;
@@ -2943,9 +3177,11 @@ static EvNode *ev_parse_star_expr(EvParser *P)
 {
     if (P->lex.cur.kind == EV_TOK_STAR) {
         int line = P->lex.cur.line;
+        int col = P->lex.cur.col;
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_STARRED, line);
+        EvNode *n = ev_node_at(EV_N_STARRED, line, col);
         n->u.op.a = ev_parse_bitor(P);
+        ev_node_end(P, n);
         return n;
     }
     return ev_parse_named_expr(P);
@@ -2953,7 +3189,6 @@ static EvNode *ev_parse_star_expr(EvParser *P)
 
 static EvNode *ev_parse_expr_list(EvParser *P, int allow_star, int stop_at_in)
 {
-    int line = P->lex.cur.line;
     EvNode *first = allow_star ? ev_parse_star_expr(P) : ev_parse_named_expr(P);
     if (P->lex.cur.kind != EV_TOK_COMMA) return first;
     EvNodeVec v = { NULL, 0, 0 };
@@ -2967,9 +3202,10 @@ static EvNode *ev_parse_expr_list(EvParser *P, int allow_star, int stop_at_in)
         }
         ev_nvec_push(&v, allow_star ? ev_parse_star_expr(P) : ev_parse_named_expr(P));
     }
-    EvNode *t = ev_node(EV_N_TUPLE, line);
+    EvNode *t = ev_node_at(EV_N_TUPLE, first->line, first->col);
     t->u.seq.items = v.items;
     t->u.seq.len = v.len;
+    ev_node_end(P, t);
     return t;
 }
 
@@ -3023,42 +3259,89 @@ static void ev_check_assign_target(EvParser *P, EvNode *t)
 static EvNode *ev_parse_simple_stmt(EvParser *P)
 {
     EvTok t = P->lex.cur;
+    /* Soft keyword: `type Name[T] = expr` (PEP 695) */
+    if (t.kind == EV_TOK_IDENT && t.len == 4 && memcmp(t.text, "type", 4) == 0) {
+        EvTok nx = ev_lex_peek(&P->lex);
+        if (nx.kind == EV_TOK_IDENT) {
+            EvLexer saved = P->lex;
+            ev_lex_step(&P->lex); /* consume 'type' */
+            EvTok nm_tok = P->lex.cur;
+            ev_lex_step(&P->lex); /* consume Name */
+            int ok_ta = 0;
+            if (P->lex.cur.kind == EV_TOK_ASSIGN) {
+                ok_ta = 1;
+            } else if (P->lex.cur.kind == EV_TOK_LBRACK) {
+                int depth = 0;
+                while (P->lex.cur.kind != EV_TOK_EOF) {
+                    if (P->lex.cur.kind == EV_TOK_LBRACK) depth++;
+                    else if (P->lex.cur.kind == EV_TOK_RBRACK) {
+                        depth--;
+                        if (depth == 0) { ev_lex_step(&P->lex); break; }
+                    }
+                    ev_lex_step(&P->lex);
+                }
+                if (P->lex.cur.kind == EV_TOK_ASSIGN) ok_ta = 1;
+            }
+            P->lex = saved;
+            if (ok_ta) {
+                ev_lex_step(&P->lex); /* consume 'type' */
+                EvNode *nm_node = ev_name_node(nm_tok.text, nm_tok.line);
+                nm_node->col = nm_tok.col;
+                ev_lex_step(&P->lex); /* consume Name */
+                ev_node_end(P, nm_node);
+                int ntp = 0;
+                EvTypeParam *tps = ev_parse_type_params(P, &ntp);
+                ev_expect(P, EV_TOK_ASSIGN, "expected '=' in type alias");
+                EvNode *val = ev_parse_expr(P);
+                EvNode *ta = ev_node_at(EV_N_TYPE_ALIAS, t.line, t.col);
+                ta->u.typealias.name_node = nm_node;
+                ta->u.typealias.type_params = tps;
+                ta->u.typealias.ntype_params = ntp;
+                ta->u.typealias.val = val;
+                ev_node_end(P, ta);
+                return ta;
+            }
+        }
+    }
     switch (t.kind) {
     case EV_TOK_PASS:
         ev_lex_step(&P->lex);
-        return ev_node(EV_N_PASS, t.line);
+        { EvNode *n = ev_node_at(EV_N_PASS, t.line, t.col); ev_node_end(P, n); return n; }
     case EV_TOK_BREAK:
         ev_lex_step(&P->lex);
-        return ev_node(EV_N_BREAK, t.line);
+        { EvNode *n = ev_node_at(EV_N_BREAK, t.line, t.col); ev_node_end(P, n); return n; }
     case EV_TOK_CONTINUE:
         ev_lex_step(&P->lex);
-        return ev_node(EV_N_CONTINUE, t.line);
+        { EvNode *n = ev_node_at(EV_N_CONTINUE, t.line, t.col); ev_node_end(P, n); return n; }
     case EV_TOK_RETURN: {
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_RETURN, t.line);
+        EvNode *n = ev_node_at(EV_N_RETURN, t.line, t.col);
         if (P->lex.cur.kind != EV_TOK_NEWLINE && P->lex.cur.kind != EV_TOK_SEMI && P->lex.cur.kind != EV_TOK_EOF) {
             n->u.op.a = ev_parse_expr_list(P, 1, 0);
         }
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_RAISE: {
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_RAISE, t.line);
+        EvNode *n = ev_node_at(EV_N_RAISE, t.line, t.col);
         if (P->lex.cur.kind != EV_TOK_NEWLINE && P->lex.cur.kind != EV_TOK_SEMI && P->lex.cur.kind != EV_TOK_EOF) {
             n->u.op.a = ev_parse_expr(P);
             if (ev_match(P, EV_TOK_FROM)) {
                 n->u.op.b = ev_parse_expr(P);
             }
         }
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_ASSERT: {
         ev_lex_step(&P->lex);
-        EvNode *n = ev_node(EV_N_ASSERT, t.line);
+        EvNode *n = ev_node_at(EV_N_ASSERT, t.line, t.col);
         n->u.op.a = ev_parse_expr(P);
         if (ev_match(P, EV_TOK_COMMA)) {
             n->u.op.b = ev_parse_expr(P);
         }
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_DEL: {
@@ -3071,9 +3354,10 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             if (!ev_match(P, EV_TOK_COMMA)) break;
             if (P->lex.cur.kind == EV_TOK_NEWLINE || P->lex.cur.kind == EV_TOK_SEMI || P->lex.cur.kind == EV_TOK_EOF) break;
         }
-        EvNode *n = ev_node(EV_N_DEL, t.line);
+        EvNode *n = ev_node_at(EV_N_DEL, t.line, t.col);
         n->u.seq.items = targets.items;
         n->u.seq.len = targets.len;
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_GLOBAL:
@@ -3095,9 +3379,10 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             ev_lex_step(&P->lex);
             if (!ev_match(P, EV_TOK_COMMA)) break;
         }
-        EvNode *n = ev_node(is_glob ? EV_N_GLOBAL : EV_N_NONLOCAL, t.line);
+        EvNode *n = ev_node_at(is_glob ? EV_N_GLOBAL : EV_N_NONLOCAL, t.line, t.col);
         n->u.names.names = ns;
         n->u.names.len = len;
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_IMPORT: {
@@ -3106,6 +3391,7 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
         int len = 0, cap = 0;
         for (;;) {
             if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            int al_line = P->lex.cur.line, al_col = P->lex.cur.col;
             EvBuf mod;
             ev_buf_init(&mod);
             const char *first_part = P->lex.cur.text;
@@ -3133,12 +3419,17 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             als[len].name = ev_strndup(mod.data, mod.len);
             als[len].asname = asname;
             als[len].bind_node = ev_name_node(asname ? asname : first_part, t.line);
+            als[len].line = al_line;
+            als[len].col = al_col;
+            als[len].end_line = P->lex.last_end_line;
+            als[len].end_col = P->lex.last_end_col;
             len++;
             if (!ev_match(P, EV_TOK_COMMA)) break;
         }
-        EvNode *n = ev_node(EV_N_IMPORT, t.line);
+        EvNode *n = ev_node_at(EV_N_IMPORT, t.line, t.col);
         n->u.imp.aliases = als;
         n->u.imp.naliases = len;
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_FROM: {
@@ -3163,11 +3454,12 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             mod_name = ev_strndup(mod.data, mod.len);
         }
         ev_expect(P, EV_TOK_IMPORT, "expected 'import'");
-        EvNode *n = ev_node(EV_N_IMPORT_FROM, t.line);
+        EvNode *n = ev_node_at(EV_N_IMPORT_FROM, t.line, t.col);
         n->u.imp.level = level;
         n->u.imp.module = mod_name;
         if (ev_match(P, EV_TOK_STAR)) {
             n->u.imp.is_star = 1;
+            ev_node_end(P, n);
             return n;
         }
         int paren = ev_match(P, EV_TOK_LPAREN);
@@ -3176,6 +3468,7 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
         for (;;) {
             if (paren && P->lex.cur.kind == EV_TOK_RPAREN) break;
             if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            int al_line = P->lex.cur.line, al_col = P->lex.cur.col;
             const char *nm = P->lex.cur.text;
             ev_lex_step(&P->lex);
             const char *asname = NULL;
@@ -3194,18 +3487,24 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             als[len].name = nm;
             als[len].asname = asname;
             als[len].bind_node = ev_name_node(asname ? asname : nm, t.line);
+            als[len].line = al_line;
+            als[len].col = al_col;
+            als[len].end_line = P->lex.last_end_line;
+            als[len].end_col = P->lex.last_end_col;
             len++;
             if (!ev_match(P, EV_TOK_COMMA)) break;
         }
         if (paren) ev_expect(P, EV_TOK_RPAREN, "expected ')'");
         n->u.imp.aliases = als;
         n->u.imp.naliases = len;
+        ev_node_end(P, n);
         return n;
     }
     case EV_TOK_YIELD: {
         EvNode *yn = ev_parse_yield_expr(P);
-        EvNode *n = ev_node(EV_N_EXPR_STMT, t.line);
+        EvNode *n = ev_node_at(EV_N_EXPR_STMT, yn->line, yn->col);
         n->u.op.a = yn;
+        ev_node_end(P, n);
         return n;
     }
     default: {
@@ -3218,10 +3517,12 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             if (ev_match(P, EV_TOK_ASSIGN)) {
                 val = (P->lex.cur.kind == EV_TOK_YIELD) ? ev_parse_yield_expr(P) : ev_parse_expr_list(P, 1, 0);
             }
-            EvNode *n = ev_node(EV_N_ANNASSIGN, t.line);
+            EvNode *n = ev_node_at(EV_N_ANNASSIGN, t.line, t.col);
             n->u.ann.target = first;
             n->u.ann.ann = ann;
             n->u.ann.val = val;
+            n->u.ann.simple = (first->kind == EV_N_NAME && !first->paren) ? 1 : 0;
+            ev_node_end(P, n);
             return n;
         }
         /* Augmented assignment */
@@ -3232,10 +3533,11 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             }
             ev_lex_step(&P->lex);
             EvNode *val = (P->lex.cur.kind == EV_TOK_YIELD) ? ev_parse_yield_expr(P) : ev_parse_expr_list(P, 1, 0);
-            EvNode *n = ev_node(EV_N_AUGASSIGN, t.line);
+            EvNode *n = ev_node_at(EV_N_AUGASSIGN, t.line, t.col);
             n->u.aug.op = aug;
             n->u.aug.target = first;
             n->u.aug.val = val;
+            ev_node_end(P, n);
             return n;
         }
         /* Chained assignment: t1 = t2 = ... = val */
@@ -3258,17 +3560,20 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
                     break;
                 }
             }
-            EvNode *n = ev_node(EV_N_ASSIGN, t.line);
+            EvNode *n = ev_node_at(EV_N_ASSIGN, t.line, t.col);
             n->u.assign.targets = targets.items;
             n->u.assign.ntargets = targets.len;
             n->u.assign.val = rhs;
+            ev_node_end(P, n);
             return n;
         }
         if (first->kind == EV_N_STARRED) {
             ev_syntax_err(P->filename, first->line, "can't use starred expression here");
         }
-        EvNode *n = ev_node(EV_N_EXPR_STMT, t.line);
+        EvNode *n = ev_node_at(EV_N_EXPR_STMT, first->line, first->col);
         n->u.op.a = first;
+        n->end_line = first->end_line;
+        n->end_col = first->end_col;
         return n;
     }
     }
@@ -3319,37 +3624,48 @@ static EvNode *ev_parse_suite(EvParser *P)
 static EvNode *ev_parse_funcdef(EvParser *P, EvNodeVec *decos, int is_async)
 {
     int line = P->lex.cur.line;
+    int col = P->lex.cur.col;
     ev_expect(P, EV_TOK_DEF, "expected 'def'");
     if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected function name");
     const char *fname = P->lex.cur.text;
     ev_lex_step(&P->lex);
+    int ntp = 0;
+    EvTypeParam *tps = ev_parse_type_params(P, &ntp);
     ev_expect(P, EV_TOK_LPAREN, "expected '('");
     EvParams ps = ev_parse_params(P, EV_TOK_RPAREN, 1);
     ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+    EvNode *returns = NULL;
     if (ev_match(P, EV_TOK_ARROW)) {
-        (void)ev_parse_expr(P);
+        returns = ev_parse_expr(P);
     }
     ev_expect(P, EV_TOK_COLON, "expected ':'");
     EvNode *body = ev_parse_suite(P);
-    EvNode *n = ev_node(EV_N_FUNCDEF, line);
+    EvNode *n = ev_node_at(EV_N_FUNCDEF, line, col);
     n->u.func.name = fname;
     n->u.func.bind_node = ev_name_node(fname, line);
     n->u.func.params = ps;
     n->u.func.body = body;
     n->u.func.decos = decos ? decos->items : NULL;
     n->u.func.ndecos = decos ? decos->len : 0;
+    n->u.func.returns = returns;
+    n->u.func.type_params = tps;
+    n->u.func.ntype_params = ntp;
     n->u.func.is_lambda = 0;
     n->u.func.is_async = is_async;
+    ev_node_end(P, n);
     return n;
 }
 
 static EvNode *ev_parse_classdef(EvParser *P, EvNodeVec *decos)
 {
     int line = P->lex.cur.line;
+    int col = P->lex.cur.col;
     ev_expect(P, EV_TOK_CLASS, "expected 'class'");
     if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected class name");
     const char *cname = P->lex.cur.text;
     ev_lex_step(&P->lex);
+    int ntp = 0;
+    EvTypeParam *tps = ev_parse_type_params(P, &ntp);
     EvCallArg *args = NULL;
     int nargs = 0;
     if (ev_match(P, EV_TOK_LPAREN)) {
@@ -3358,7 +3674,7 @@ static EvNode *ev_parse_classdef(EvParser *P, EvNodeVec *decos)
     }
     ev_expect(P, EV_TOK_COLON, "expected ':'");
     EvNode *body = ev_parse_suite(P);
-    EvNode *n = ev_node(EV_N_CLASSDEF, line);
+    EvNode *n = ev_node_at(EV_N_CLASSDEF, line, col);
     n->u.cls.name = cname;
     n->u.cls.bind_node = ev_name_node(cname, line);
     n->u.cls.args = args;
@@ -3366,10 +3682,13 @@ static EvNode *ev_parse_classdef(EvParser *P, EvNodeVec *decos)
     n->u.cls.body = body;
     n->u.cls.decos = decos ? decos->items : NULL;
     n->u.cls.ndecos = decos ? decos->len : 0;
+    n->u.cls.type_params = tps;
+    n->u.cls.ntype_params = ntp;
+    ev_node_end(P, n);
     return n;
 }
 
-static EvNode *ev_parse_if_tail(EvParser *P, int line)
+static EvNode *ev_parse_if_tail(EvParser *P, int line, int col)
 {
     EvNode *test = ev_parse_named_expr(P);
     ev_expect(P, EV_TOK_COLON, "expected ':'");
@@ -3377,8 +3696,9 @@ static EvNode *ev_parse_if_tail(EvParser *P, int line)
     EvNode *orelse = NULL;
     if (P->lex.cur.kind == EV_TOK_ELIF) {
         int el = P->lex.cur.line;
+        int ec = P->lex.cur.col;
         ev_lex_step(&P->lex);
-        EvNode *inner = ev_parse_if_tail(P, el);
+        EvNode *inner = ev_parse_if_tail(P, el, ec);
         EvNode *su = ev_node(EV_N_SUITE, el);
         EvNodeVec v = { NULL, 0, 0 };
         ev_nvec_push(&v, inner);
@@ -3389,10 +3709,11 @@ static EvNode *ev_parse_if_tail(EvParser *P, int line)
         ev_expect(P, EV_TOK_COLON, "expected ':'");
         orelse = ev_parse_suite(P);
     }
-    EvNode *n = ev_node(EV_N_IF, line);
+    EvNode *n = ev_node_at(EV_N_IF, line, col);
     n->u.ifstmt.test = test;
     n->u.ifstmt.body = body;
     n->u.ifstmt.orelse = orelse;
+    ev_node_end(P, n);
     return n;
 }
 
@@ -3437,6 +3758,11 @@ static EvPattern *ev_parse_pat_literal_or_val(EvParser *P, int allow_value)
         }
         ev_lex_step(&P->lex);
         EvPattern *p = ev_pat_new(EV_PAT_LITERAL, t.line);
+        p->col = t.col;
+        p->end_line = P->lex.last_end_line;
+        p->end_col = P->lex.last_end_col;
+        p->is_neg = 1;
+        p->orig_lit = nt.lit;
         p->u.lit = rt_val_neg(nt.lit);
         return p;
     }
@@ -3990,6 +4316,7 @@ static int ev_is_match_stmt(EvParser *P)
 static EvNode *ev_parse_match(EvParser *P)
 {
     int line = P->lex.cur.line;
+    int col = P->lex.cur.col;
     ev_lex_step(&P->lex); /* consume 'match' */
     EvNode *subject = ev_parse_expr_list(P, 1, 0);
     ev_expect(P, EV_TOK_COLON, "expected ':'");
@@ -4027,14 +4354,15 @@ static EvNode *ev_parse_match(EvParser *P)
     }
     ev_expect(P, EV_TOK_DEDENT, "expected dedent after match block");
     if (ncases == 0) ev_syntax_err(P->filename, line, "match statement requires at least one case");
-    EvNode *n = ev_node(EV_N_MATCH, line);
+    EvNode *n = ev_node_at(EV_N_MATCH, line, col);
     n->u.matchstmt.subject = subject;
     n->u.matchstmt.cases = cases;
     n->u.matchstmt.ncases = ncases;
+    ev_node_end(P, n);
     return n;
 }
 
-static EvNode *ev_parse_for_stmt(EvParser *P, int line, int is_async)
+static EvNode *ev_parse_for_stmt(EvParser *P, int line, int col, int is_async)
 {
     ev_expect(P, EV_TOK_FOR, "expected 'for'");
     EvNode *target = ev_parse_for_target(P);
@@ -4047,15 +4375,16 @@ static EvNode *ev_parse_for_stmt(EvParser *P, int line, int is_async)
         ev_expect(P, EV_TOK_COLON, "expected ':'");
         orelse = ev_parse_suite(P);
     }
-    EvNode *res = ev_node(is_async ? EV_N_ASYNC_FOR : EV_N_FOR, line);
+    EvNode *res = ev_node_at(is_async ? EV_N_ASYNC_FOR : EV_N_FOR, line, col);
     res->u.forstmt.target = target;
     res->u.forstmt.iter = iter;
     res->u.forstmt.body = body;
     res->u.forstmt.orelse = orelse;
+    ev_node_end(P, res);
     return res;
 }
 
-static EvNode *ev_parse_with_stmt(EvParser *P, int line, int is_async)
+static EvNode *ev_parse_with_stmt(EvParser *P, int line, int col, int is_async)
 {
     ev_expect(P, EV_TOK_WITH, "expected 'with'");
     EvWithItem *items = NULL;
@@ -4102,10 +4431,11 @@ static EvNode *ev_parse_with_stmt(EvParser *P, int line, int is_async)
     if (paren_with) ev_expect(P, EV_TOK_RPAREN, "expected ')'");
     ev_expect(P, EV_TOK_COLON, "expected ':'");
     EvNode *body = ev_parse_suite(P);
-    EvNode *res = ev_node(is_async ? EV_N_ASYNC_WITH : EV_N_WITH, line);
+    EvNode *res = ev_node_at(is_async ? EV_N_ASYNC_WITH : EV_N_WITH, line, col);
     res->u.withstmt.items = items;
     res->u.withstmt.nitems = ni;
     res->u.withstmt.body = body;
+    ev_node_end(P, res);
     return res;
 }
 
@@ -4127,10 +4457,12 @@ static EvNode *ev_parse_stmt(EvParser *P)
         ev_lex_step(&P->lex);
         if (P->lex.cur.kind == EV_TOK_DEF) {
             res = ev_parse_funcdef(P, NULL, 1);
+            res->line = t.line;
+            res->col = t.col;
         } else if (P->lex.cur.kind == EV_TOK_FOR) {
-            res = ev_parse_for_stmt(P, t.line, 1);
+            res = ev_parse_for_stmt(P, t.line, t.col, 1);
         } else if (P->lex.cur.kind == EV_TOK_WITH) {
-            res = ev_parse_with_stmt(P, t.line, 1);
+            res = ev_parse_with_stmt(P, t.line, t.col, 1);
         } else {
             rt_nest_leave();
             ev_syntax_err(P->filename, P->lex.cur.line, "expected 'def', 'for', or 'with' after 'async'");
@@ -4138,7 +4470,7 @@ static EvNode *ev_parse_stmt(EvParser *P)
         break;
     case EV_TOK_IF:
         ev_lex_step(&P->lex);
-        res = ev_parse_if_tail(P, t.line);
+        res = ev_parse_if_tail(P, t.line, t.col);
         break;
     case EV_TOK_WHILE: {
         ev_lex_step(&P->lex);
@@ -4150,14 +4482,15 @@ static EvNode *ev_parse_stmt(EvParser *P)
             ev_expect(P, EV_TOK_COLON, "expected ':'");
             orelse = ev_parse_suite(P);
         }
-        res = ev_node(EV_N_WHILE, t.line);
+        res = ev_node_at(EV_N_WHILE, t.line, t.col);
         res->u.ifstmt.test = test;
         res->u.ifstmt.body = body;
         res->u.ifstmt.orelse = orelse;
+        ev_node_end(P, res);
         break;
     }
     case EV_TOK_FOR: {
-        res = ev_parse_for_stmt(P, t.line, 0);
+        res = ev_parse_for_stmt(P, t.line, t.col, 0);
         break;
     }
     case EV_TOK_TRY: {
@@ -4167,12 +4500,19 @@ static EvNode *ev_parse_stmt(EvParser *P)
         EvHandler *hs = NULL;
         int nh = 0, cap = 0;
         int seen_bare = 0;
+        int seen_star = -1;
         while (P->lex.cur.kind == EV_TOK_EXCEPT) {
             int eline = P->lex.cur.line;
+            int ecol = P->lex.cur.col;
             ev_lex_step(&P->lex);
-            if (P->lex.cur.kind == EV_TOK_STAR) {
+            int cur_star = 0;
+            if (ev_match(P, EV_TOK_STAR)) {
+                cur_star = 1;
+            }
+            if (seen_star == -1) seen_star = cur_star;
+            else if (seen_star != cur_star) {
                 rt_nest_leave();
-                ev_not_impl("except* (exception groups) in eval/exec are not implemented yet");
+                ev_syntax_err(P->filename, eline, "cannot have both 'except' and 'except*' on the same 'try'");
             }
             if (seen_bare) ev_syntax_err(P->filename, eline, "default 'except:' must be last");
             EvNode *etype = NULL;
@@ -4187,6 +4527,10 @@ static EvNode *ev_parse_stmt(EvParser *P)
                     ev_lex_step(&P->lex);
                 }
             } else {
+                if (cur_star) {
+                    rt_nest_leave();
+                    ev_syntax_err(P->filename, eline, "expected one or more exception types");
+                }
                 seen_bare = 1;
             }
             ev_expect(P, EV_TOK_COLON, "expected ':'");
@@ -4202,6 +4546,10 @@ static EvNode *ev_parse_stmt(EvParser *P)
             hs[nh].name = ename;
             hs[nh].name_node = enode;
             hs[nh].body = hbody;
+            hs[nh].line = eline;
+            hs[nh].col = ecol;
+            hs[nh].end_line = P->lex.last_end_line;
+            hs[nh].end_col = P->lex.last_end_col;
             nh++;
         }
         EvNode *orelse = NULL;
@@ -4218,16 +4566,18 @@ static EvNode *ev_parse_stmt(EvParser *P)
         if (nh == 0 && !finalbody) {
             ev_syntax_err(P->filename, t.line, "expected 'except' or 'finally' block");
         }
-        res = ev_node(EV_N_TRY, t.line);
+        res = ev_node_at(EV_N_TRY, t.line, t.col);
         res->u.trystmt.body = body;
         res->u.trystmt.handlers = hs;
         res->u.trystmt.nhandlers = nh;
         res->u.trystmt.orelse = orelse;
         res->u.trystmt.finalbody = finalbody;
+        res->u.trystmt.is_star = (seen_star == 1) ? 1 : 0;
+        ev_node_end(P, res);
         break;
     }
     case EV_TOK_WITH: {
-        res = ev_parse_with_stmt(P, t.line, 0);
+        res = ev_parse_with_stmt(P, t.line, t.col, 0);
         break;
     }
     case EV_TOK_AT: {
@@ -4241,8 +4591,11 @@ static EvNode *ev_parse_stmt(EvParser *P)
         } else if (P->lex.cur.kind == EV_TOK_CLASS) {
             res = ev_parse_classdef(P, &decos);
         } else if (P->lex.cur.kind == EV_TOK_ASYNC) {
+            int al = P->lex.cur.line, ac = P->lex.cur.col;
             ev_lex_step(&P->lex);
             res = ev_parse_funcdef(P, &decos, 1);
+            res->line = al;
+            res->col = ac;
         } else {
             ev_syntax_err(P->filename, P->lex.cur.line, "expected 'def' or 'class' after decorator");
         }
@@ -7768,6 +8121,7 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
         return ev_res_none();
     }
     case EV_N_TRY: {
+        if (n->u.trystmt.is_star) ev_not_impl("except* (exception groups) in eval/exec are not implemented yet");
         if (!n->u.trystmt.finalbody) return ev_exec_try_core(F, n);
         EvRes res = ev_res_none();
         int has_exc = 0;
@@ -9975,21 +10329,21 @@ static rt_val ev_exec_impl(rt_val *a, int64_t n)
     return rt_val_none();
 }
 
+#include "rt_core_eval_ast.inc"
+
 static rt_val ev_compile_impl(rt_val *a, int64_t n)
 {
     (void)n;
     ev_init_types();
-    /* sig: (source, filename, mode, flags=0, dont_inherit=False, optimize=-1) */
+    /* sig: (source, filename, mode, flags=0, dont_inherit=False, optimize=-1, *, module=None, _feature_version=-1) */
     rt_val src = a[0];
     rt_val fn_v = a[1];
     rt_val mode_v = a[2];
     rt_val flags_v = a[3];
     rt_val dont_v = a[4];
     rt_val opt_v = a[5];
-
-    const char *p = NULL;
-    size_t len = 0;
-    ev_extract_source(src, "compile", &p, &len);
+    (void)a[6]; /* module */
+    (void)a[7]; /* _feature_version */
 
     const char *filename = "<string>";
     if (fn_v.tag == RT_T_STR) {
@@ -10003,15 +10357,20 @@ static rt_val ev_compile_impl(rt_val *a, int64_t n)
     if (mode_v.tag != RT_T_STR) {
         rt_fail_fmt("TypeError", "compile() argument 'mode' must be str, not %s", tag_name(mode_v));
     }
-    int mode = EV_MODE_EXEC;
-    if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "eval", 4) == 0) mode = EV_MODE_EVAL;
-    else if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "exec", 4) == 0) mode = EV_MODE_EXEC;
-    else if (mode_v.v.s->len == 6 && memcmp(mode_v.v.s->p, "single", 6) == 0) mode = EV_MODE_SINGLE;
-    else rt_fail("ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
-
     if (flags_v.tag != RT_T_INT && flags_v.tag != RT_T_BOOL) {
         rt_fail("TypeError", "compile() argument 'flags' must be int");
     }
+    int64_t flags = flags_v.v.i;
+    int only_ast = (flags & 0x0400) != 0;
+
+    int mode = EV_MODE_EXEC;
+    int is_func_type = 0;
+    if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "eval", 4) == 0) mode = EV_MODE_EVAL;
+    else if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "exec", 4) == 0) mode = EV_MODE_EXEC;
+    else if (mode_v.v.s->len == 6 && memcmp(mode_v.v.s->p, "single", 6) == 0) mode = EV_MODE_SINGLE;
+    else if (only_ast && mode_v.v.s->len == 9 && memcmp(mode_v.v.s->p, "func_type", 9) == 0) is_func_type = 1;
+    else rt_fail("ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
+
     (void)dont_v;
     if (opt_v.tag != RT_T_INT && opt_v.tag != RT_T_BOOL) {
         rt_fail("TypeError", "compile() argument 'optimize' must be int");
@@ -10019,6 +10378,52 @@ static rt_val ev_compile_impl(rt_val *a, int64_t n)
     if (opt_v.v.i < -1 || opt_v.v.i > 2) {
         rt_fail("ValueError", "compile(): invalid optimize value");
     }
+
+    if (rt_ast_is_node(src)) {
+        if (only_ast) return src;
+        EvCode *code = ev_compile_from_ast(src, filename, mode);
+        return rt_val_obj(&code->hdr);
+    }
+
+    const char *p = NULL;
+    size_t len = 0;
+    ev_extract_source(src, "compile", &p, &len);
+
+    if (only_ast) {
+        if (is_func_type) {
+            EvParser P;
+            P.filename = filename;
+            ev_lex_init(&P.lex, p, len, filename, EV_MODE_EVAL);
+            ev_expect(&P, EV_TOK_LPAREN, "expected '('");
+            rt_list *argtypes = rt_list_new();
+            if (P.lex.cur.kind != EV_TOK_RPAREN) {
+                for (;;) {
+                    if (ev_match(&P, EV_TOK_DSTAR) || ev_match(&P, EV_TOK_STAR)) {
+                        rt_list_append(argtypes, ev_expr_to_ast(ev_parse_expr(&P), RT_AST_LOAD));
+                    } else {
+                        rt_list_append(argtypes, ev_expr_to_ast(ev_parse_expr(&P), RT_AST_LOAD));
+                    }
+                    if (!ev_match(&P, EV_TOK_COMMA)) break;
+                    if (P.lex.cur.kind == EV_TOK_RPAREN) break;
+                }
+            }
+            ev_expect(&P, EV_TOK_RPAREN, "expected ')'");
+            ev_expect(&P, EV_TOK_ARROW, "expected '->'");
+            EvNode *ret = ev_parse_expr(&P);
+            if (P.lex.cur.kind != EV_TOK_EOF) ev_syntax_err(filename, P.lex.cur.line, "invalid syntax");
+            rt_ast_init_types();
+            rt_val ft = rt_ast_node_new(RT_AST_FUNCTION_TYPE);
+            rt_ast_set_field(ft, "argtypes", rt_val_list(argtypes));
+            rt_ast_set_field(ft, "returns", ev_expr_to_ast(ret, RT_AST_LOAD));
+            return ft;
+        }
+        if (mode == EV_MODE_EVAL) {
+            while (len > 0 && (*p == ' ' || *p == '\t')) { p++; len--; }
+        }
+        EvNode *root = ev_parse_source(p, len, filename, mode);
+        return ev_root_to_ast(root, mode);
+    }
+
     if (mode == EV_MODE_EVAL) {
         while (len > 0 && (*p == ' ' || *p == '\t')) { p++; len--; }
     }
@@ -10053,15 +10458,21 @@ static rt_func evf_exec = {
     .sig = &ev_exec_sig
 };
 
-static const char *const ev_compile_pnames[] = { "source", "filename", "mode", "flags", "dont_inherit", "optimize" };
+static const char *const ev_compile_pnames[] = {
+    "source", "filename", "mode", "flags", "dont_inherit", "optimize", "module", "_feature_version"
+};
 static rt_val ev_compile_defaults[3];
+static const uint8_t ev_compile_kwhas[] = { 1, 1 };
+static rt_val ev_compile_kwvals[2];
+static const rt_sig ev_compile_sig = { 0, 2, 0, 0, ev_compile_kwhas, NULL, ev_compile_kwvals };
 static rt_func evf_compile = {
     .fn = ev_compile_impl,
     .name = "compile",
     .nparams = 6,
     .ndefaults = 3,
     .defaults = ev_compile_defaults,
-    .pnames = ev_compile_pnames
+    .pnames = ev_compile_pnames,
+    .sig = &ev_compile_sig
 };
 
 static int ev_fns_inited;
@@ -10077,6 +10488,8 @@ static void ev_init_fns(void)
     ev_compile_defaults[0] = rt_val_int(0);
     ev_compile_defaults[1] = rt_val_bool(false);
     ev_compile_defaults[2] = rt_val_int(-1);
+    ev_compile_kwvals[0] = rt_val_none();
+    ev_compile_kwvals[1] = rt_val_int(-1);
 }
 
 rt_val rt_eval_fn_val(void)
