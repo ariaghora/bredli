@@ -169,6 +169,17 @@ rt_int rt_val_as_int(rt_val v)
 /* a Value used as a repeat count (`xs * v`, `xs *= v`): an int or a bool, else CPython's TypeError */
 rt_int rt_val_count(rt_val v)
 {
+    if (v.tag == RT_T_OBJ) {
+        if (rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
+        if (v.tag == RT_T_OBJ) {
+            rt_val idx;
+            if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
+                if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) return idx.v.i;
+                if (idx.tag == RT_T_BIG) rt_big_index_fail(1);
+                rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));
+            }
+        }
+    }
     if (v.tag == RT_T_BOOL) return v.v.i;
     if (v.tag == RT_T_BIG) rt_big_index_fail(1);
     if (v.tag != RT_T_INT) rt_fail_fmt("TypeError", "can't multiply sequence by non-int of type '%s'", tag_name(v));
@@ -600,20 +611,16 @@ rt_val rt_val_mul(rt_val a, rt_val b)
         return rt_complex_ops->mul(a, b);
     OBJ_BINOP("__mul__", "__rmul__");
     if (RT_BYTES_P(a)) {
-        if (!IS_INTLIKE(b)) rt_fail_fmt("TypeError", "can't multiply sequence by non-int of type '%s'", tag_name(b));
-        return rt_bytes_ops->mul(a, vcount(b));
+        return rt_bytes_ops->mul(a, rt_val_count(b));
     }
     if (IS_SEQ(a)) {
-        if (!IS_INTLIKE(b)) rt_fail_fmt("TypeError", "can't multiply sequence by non-int of type '%s'", tag_name(b));
-        return repeat_seq(a, vcount(b));
+        return repeat_seq(a, rt_val_count(b));
     }
     if (IS_SEQ(b)) {
-        if (!IS_INTLIKE(a)) rt_fail_fmt("TypeError", "can't multiply sequence by non-int of type '%s'", tag_name(a));
-        return repeat_seq(b, vcount(a));
+        return repeat_seq(b, rt_val_count(a));
     }
     if (RT_BYTES_P(b)) {
-        if (!IS_INTLIKE(a)) rt_fail_fmt("TypeError", "can't multiply sequence by non-int of type '%s'", tag_name(a));
-        return rt_bytes_ops->mul(b, vcount(a));
+        return rt_bytes_ops->mul(b, rt_val_count(a));
     }
     unsupported_op("*", a, b);
 }

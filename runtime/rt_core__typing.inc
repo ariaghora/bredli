@@ -1277,6 +1277,12 @@ static rt_val typ_fref_init(rt_val *a, int64_t n)
     rt_raw_setattr(a[0], rt_name_c("__forward_is_class__"), is_cls);
     rt_raw_setattr(a[0], rt_name_c("__forward_evaluated__"), rt_val_bool(false));
     rt_raw_setattr(a[0], rt_name_c("__forward_value__"), rt_val_none());
+    rt_val fcode = rt_val_none();
+    if (rt_compile_val_hook) {
+        rt_val cargs[3] = { a[1], sys_cstr("<string>"), sys_cstr("eval") };
+        fcode = rt_val_call(rt_compile_val_hook(), cargs, 3);
+    }
+    rt_raw_setattr(a[0], rt_name_c("__forward_code__"), fcode);
     return rt_val_none();
 }
 

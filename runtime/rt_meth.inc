@@ -12,11 +12,11 @@ static const char *const complex_known[] = { "conjugate", "from_number", "imag",
 static const char *const range_known[] = { "count", "index", "start", "step", "stop", NULL };      /* a range is never a value of an accepted program */
 static const char *const view_known[] = { "isdisjoint", "mapping", NULL };
 
-static const char *const list_impl[] = { "__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__", "append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort", NULL };
-static const char *const tuple_impl[] = { "__contains__", "__getitem__", "__len__", "count", "index", NULL };
-static const char *const dict_impl[] = { "__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__", "clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values", NULL };
+static const char *const list_impl[] = { "__contains__", "__delitem__", "__getitem__", "__iter__", "__len__", "__setitem__", "append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort", NULL };
+static const char *const tuple_impl[] = { "__contains__", "__getitem__", "__iter__", "__len__", "count", "index", NULL };
+static const char *const dict_impl[] = { "__contains__", "__delitem__", "__getitem__", "__iter__", "__len__", "__setitem__", "clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values", NULL };
 static const char *const str_impl[] = {
-    "__contains__", "__eq__", "__getitem__", "__len__", "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "index", "isalnum", "isalpha", "isascii", "isdecimal",
+    "__contains__", "__eq__", "__getitem__", "__iter__", "__len__", "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "index", "isalnum", "isalpha", "isascii", "isdecimal",
     "isdigit", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
     "maketrans", "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
     "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
@@ -41,22 +41,24 @@ const char *const *known_methods(rt_val v)
     }
 }
 static const char *const set_impl[] = {
-    "__contains__", "__len__", "add", "clear", "copy", "difference", "difference_update", "discard", "intersection", "intersection_update",
+    "__contains__", "__iter__", "__len__", "add", "clear", "copy", "difference", "difference_update", "discard", "intersection", "intersection_update",
     "isdisjoint", "issubset", "issuperset", "pop", "remove", "symmetric_difference", "symmetric_difference_update", "union", "update", NULL };
 static const char *const frozenset_impl[] = {
-    "__contains__", "__len__", "copy", "difference", "intersection", "isdisjoint", "issubset", "issuperset", "symmetric_difference", "union", NULL };
-static const char *const range_impl[] = { "__contains__", "__getitem__", "__len__", "count", "index", NULL };
+    "__contains__", "__iter__", "__len__", "copy", "difference", "intersection", "isdisjoint", "issubset", "issuperset", "symmetric_difference", "union", NULL };
+static const char *const range_impl[] = { "__contains__", "__getitem__", "__iter__", "__len__", "count", "index", NULL };
 static const char *const bytes_impl[] = {
-    "__contains__", "__getitem__", "__len__", "capitalize", "center", "count", "decode", "endswith", "expandtabs", "find", "hex", "index",
+    "__contains__", "__getitem__", "__iter__", "__len__", "capitalize", "center", "count", "decode", "endswith", "expandtabs", "find", "hex", "index",
     "isalnum", "isalpha", "isascii", "isdigit", "islower", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
     "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
     "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
 static const char *const bytearray_impl[] = {
-    "__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__", "append", "capitalize", "center", "clear", "copy", "count",
+    "__contains__", "__delitem__", "__getitem__", "__iter__", "__len__", "__setitem__", "append", "capitalize", "center", "clear", "copy", "count",
     "decode", "endswith", "expandtabs", "extend", "find", "hex", "index", "insert", "isalnum", "isalpha", "isascii", "isdigit", "islower",
     "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip", "partition", "pop", "remove", "removeprefix", "removesuffix",
     "replace", "reverse", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip",
     "swapcase", "title", "translate", "upper", "zfill", NULL };
+
+static const char *const view_impl[] = { "__contains__", "__iter__", "__len__", NULL };
 
 static const char *const *impl_methods(rt_val v)
 {
@@ -69,6 +71,7 @@ static const char *const *impl_methods(rt_val v)
     case RT_T_RANGE: return range_impl;
     case RT_T_BYTES: return bytes_impl;
     case RT_T_BYTEARRAY: return bytearray_impl;
+    case RT_T_VIEW: return view_impl;
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return int_impl;
     case RT_T_FLOAT: return float_impl;
     case RT_T_COMPLEX: return complex_impl;
@@ -123,7 +126,7 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
 /* ---------- bound builtin methods as values: x.count, [].append, 'a'.join ---------- */
 
 #define BM_NAMES(X) \
-    X(__contains__) X(__delitem__) X(__eq__) X(__getitem__) X(__len__) X(__setitem__) \
+    X(__contains__) X(__delitem__) X(__eq__) X(__getitem__) X(__iter__) X(__len__) X(__setitem__) \
     X(add) X(discard) X(append) X(as_integer_ratio) X(bit_count) X(bit_length) X(center) X(clear) X(conjugate) X(copy) X(count) X(decode) X(endswith) X(expandtabs) \
     X(extend) X(fromkeys) X(find) X(format) X(get) X(index) X(insert) X(is_integer) X(isascii) X(isspace) X(items) X(join) X(keys) X(ljust) X(lower) \
     X(lstrip) X(partition) X(pop) X(popitem) X(remove) X(removeprefix) X(removesuffix) X(replace) X(reverse) X(rfind) X(rindex) X(rjust) \
@@ -1577,6 +1580,11 @@ bool builtin_method_call(rt_val recv, const char *name, rt_val *args, int64_t na
     if (IS("__len__") && (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY)) {
         need_args(tag_name(recv), name, nargs, 0, 0);
         *out = rt_val_int(rt_val_len(recv));
+        return true;
+    }
+    if (IS("__iter__") && (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY || recv.tag == RT_T_VIEW)) {
+        need_args(tag_name(recv), name, nargs, 0, 0);
+        *out = rt_iter_builtin(recv, 0, rt_val_none());
         return true;
     }
     if (IS("__getitem__") && (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY)) {
