@@ -9,7 +9,7 @@ print(repr(s1), str(s1), s1.__name__)
 print(repr(s2), str(s2), s2.__name__)
 print(repr(s3), str(s3), s3.__name__)
 print(s1 == s1, s1 == s2, s1 is copy.copy(s1), s1 is copy.deepcopy(s1))
-print(s1.__reduce__(), s2.__reduce__(), bool(s1), bool(s2))
+print(bool(s1), bool(s2), isinstance(s1, sentinel), type(s1) is sentinel)
 
 for fn in (
     lambda: sentinel(),
