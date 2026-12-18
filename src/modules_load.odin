@@ -3540,9 +3540,15 @@ ld_native_name :: proc(mi: int, name: u32, direct: bool) -> u32 {
 }
 
 ld_compute_native :: proc(mi: int, site: ^Ld_Site, b: Ld_Bind) {
-	if intern_get(b.native) == "sys" && b.alias != 0 && ld_in_lib(ld_modules[mi].path) {
+	if intern_get(b.native) == "sys" && b.attr == 0 && b.alias != 0 && ld_allows_c_fallback(mi) {
 		// CPython Lib modules write `import sys as _sys`: alias `_sys` directly to `sys`.
 		ld_modules[mi].rename[b.name] = intern("sys")
+		return
+	}
+	if intern_get(b.native) == "sys" && b.attr != 0 && !b.star && ld_allows_c_fallback(mi) {
+		mangled := ld_native_name(mi, b.name, false)
+		ld_modules[mi].rename[b.name] = mangled
+		ld_add_export(mi, b.name, .Global, mangled, false, 0)
 		return
 	}
 	if intern_get(b.native) != "math" && !native_module_known(intern_get(b.native)) {
@@ -4484,8 +4490,26 @@ ld_emit_native :: proc(site: ^Ld_Site, stmt: u32, b: Ld_Bind, out: ^[dynamic]u32
 		append(out, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{assign}), b = list_add([]u32{handler})}))
 		return
 	}
+	if text == "sys" && b.attr != 0 && !b.star && ld_allows_c_fallback(site.mi) {
+		key := "sys|0|0|false"
+		if !ld_native_done[key] {
+			ld_native_done[strings.clone(key)] = true
+			append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{b.native, 0})}))
+		}
+		dest := b.name
+		if rw_in_func == 0 {
+			if r := ld_modules[site.mi].rename[b.name]; r != 0 {
+				dest = r
+			} else {
+				dest = ld_native_name(site.mi, b.name, false)
+			}
+		}
+		attr_load := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), b = b.attr})
+		append(out, node_add(Node{kind = .Assign, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = dest}), b = attr_load}))
+		return
+	}
 	word := b.alias
-	if text == "sys" && b.alias != 0 && ld_in_lib(ld_modules[site.mi].path) {
+	if text == "sys" && b.alias != 0 && ld_allows_c_fallback(site.mi) {
 		word = 0
 	}
 	if (text == "math" || native_module_known(text)) && (site.mi > 0 || !site.direct || !in_place) {
@@ -4692,7 +4716,13 @@ rw_f_bind :: proc(stmt: u32) {
 				rw_push_shadow(b.name)
 			}
 		case .Native:
-			if (intern_get(b.native) == "math" || native_module_known(intern_get(b.native))) && !b.star {
+			if intern_get(b.native) == "sys" && !b.star && ld_allows_c_fallback(site.mi) {
+				if b.attr != 0 {
+					rw_push_shadow(b.name)
+				} else if b.alias != 0 {
+					rw_f.rename[b.name] = intern("sys")
+				}
+			} else if (intern_get(b.native) == "math" || native_module_known(intern_get(b.native))) && !b.star {
 				if b.attr == 0 && native_module_known(intern_get(b.native)) {
 					rw_f.rename[b.name] = intern(fmt.tprintf("__canopy_fnat_%d_%s", site.mi, intern_get(b.name)))
 				} else {
