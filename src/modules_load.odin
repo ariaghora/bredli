@@ -3486,7 +3486,7 @@ ld_compute_site :: proc(mi: int, stmt: u32, site: ^Ld_Site) {
 				ld_compute_attr(mi, stmt, Ld_Bind{kind = .Attr, name = nm, target = b.target, attr = nm})
 			}
 		case .Native:
-			ld_compute_native(mi, site, b)
+			// Already computed before recursing into site.chain in ld_compute.
 		}
 	}
 }
@@ -3496,6 +3496,15 @@ ld_compute :: proc(mi: int) {
 		return
 	}
 	ld_modules[mi].computing = true
+	// Register native re-exports before recursing so circular submodules (e.g. ctypes._endian importing Array/Structure/Union from ctypes) see them.
+	for stmt in ld_modules[mi].sites {
+		site := ld_sites[stmt]
+		for b in site.binds {
+			if b.kind == .Native {
+				ld_compute_native(mi, site, b)
+			}
+		}
+	}
 	for stmt in ld_modules[mi].sites {
 		site := ld_sites[stmt]
 		for t in site.chain {
