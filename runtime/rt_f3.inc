@@ -186,6 +186,8 @@ static rt_val f3_round_int(rt_val x, rt_val nd)
 
 rt_val rt_f3_round(rt_val *a, int64_t n)
 {
+    if (n < 1) rt_fail("TypeError", "round() missing required argument 'number' (pos 1)");
+    if (n > 2) rt_fail_fmt("TypeError", "round() takes at most 2 arguments (%lld given)", (long long)n);
     rt_val x = a[0], out;
     bool has_nd = n >= 2 && a[1].tag != RT_T_NONE;
     if (x.tag == RT_T_OBJ) {
