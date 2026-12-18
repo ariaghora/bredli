@@ -403,6 +403,12 @@ ld_expand_dynamic :: proc(mi: int) {
 			}
 		}
 	}
+	if mi > 0 && ld_modules[mi].sync_mod_obj {
+		mpos := nodes[ld_modules[mi].root].pos
+		call := node_add(Node{kind = .Name, pos = mpos, a = intern("__canopy_selfmod")})
+		rw_module_value(call, mi)
+		append(&body, node_add(Node{kind = .Expr_Stmt, pos = mpos, a = call}))
+	}
 	rw_mi = saved_mi
 	rw_in_func = saved_func
 	rw_shadow = saved_shadow

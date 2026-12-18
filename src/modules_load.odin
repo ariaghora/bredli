@@ -120,6 +120,7 @@ Loaded_Module :: struct {
 	dyn_flag:     u32,
 	has_all:      bool,
 	all_bad:      bool,
+	sync_mod_obj: bool, // populate sys.modules[name].__dict__ after module init when eval/exec is used
 	parent:       int,
 	replaced_by:  int, // module that replaced this one via `sys.modules[__name__] = other` (-1 if none)
 	progress:     int,
@@ -5351,6 +5352,12 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 			}
 		}
 	}
+	if mi > 0 && ld_modules[mi].sync_mod_obj {
+		pos := nodes[ld_modules[mi].root].pos
+		call := node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_selfmod")})
+		rw_module_value(call, mi)
+		append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = call}))
+	}
 	rw_mi = saved_mi
 	rw_in_func = saved_func
 	rw_shadow = saved_shadow
@@ -5483,6 +5490,7 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 		ld_compute(mi)
 	}
 	ld_decide_hoists()
+	ld_mark_eval_mod_objs()
 	inert_out := make([dynamic]u32, 0, 64)
 	for mi in 1 ..< len(ld_modules) {
 		if ld_modules[mi].hoist {
@@ -5511,6 +5519,48 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 
 
 
+
+ld_mark_eval_mod_objs :: proc() {
+	if !ld_refs[intern("eval")] && !ld_refs[intern("exec")] {
+		return
+	}
+	wanted := make(map[string]bool, 16, context.temp_allocator)
+	for nd in nodes {
+		if nd.kind != .Str_Lit {
+			continue
+		}
+		s := intern_get(nd.a)
+		if !strings.contains(s, "import") {
+			continue
+		}
+		// Scan for `from <dotted> import` or `import <dotted>` tokens inside dynamic code strings.
+		rest := s
+		for len(rest) > 0 {
+			idx := strings.index(rest, "from ")
+			if idx < 0 {
+				break
+			}
+			rest = rest[idx + 5:]
+			end := 0
+			for end < len(rest) {
+				c := rest[end]
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' {
+					end += 1
+				} else {
+					break
+				}
+			}
+			if end > 0 {
+				wanted[rest[:end]] = true
+			}
+		}
+	}
+	for mi in 1 ..< len(ld_modules) {
+		if ld_modules[mi].parent == -1 || wanted[ld_modules[mi].name_text] {
+			ld_modules[mi].sync_mod_obj = true
+		}
+	}
+}
 
 ld_display_names: map[u32]u32 // mangled name id -> original (unmangled) interned name
 
