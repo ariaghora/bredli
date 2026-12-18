@@ -120,9 +120,6 @@ ck_del_name :: proc(target: u32) {
 		}
 		fatal(nd.pos, "undefined name '%s': name '%s' is not defined here", text, text)
 	}
-	if symbols[sym].kind == .Param {
-		fatal(nd.pos, "cannot delete '%s': it is a parameter (deleting a parameter is not supported)", text)
-	}
 	ck_check_assigned(target, sym)
 	nodes[target].b = sym
 	nodes[target].type = symbols[sym].type

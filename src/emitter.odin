@@ -1503,6 +1503,12 @@ em_function :: proc(fn: u32, cname := "") {
 	for k in 0 ..< len(params) / 3 {
 		append(&declared, params[3 * k])
 		em_ln("(void)py_", intern_get(params[3 * k]), ";")
+		psym := params[3 * k + 2]
+		if psym != 0 && symbols[psym].needs_set_flag {
+			flag := em_flag_name(psym)
+			em_ln(vol, "rt_bool ", flag, " = true;")
+			em_ln("(void)", flag, ";")
+		}
 	}
 	for lsym, lid in symbols {
 		if lsym.kind != .Local || lsym.func != fn {

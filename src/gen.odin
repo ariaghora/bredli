@@ -279,6 +279,10 @@ emg_function :: proc(fn: u32, cname: string) {
 		append(&declared, params[3 * k])
 		name := fmt.tprintf("py_%s", intern_get(params[3 * k]))
 		append(&vars, Var{em_cdecl(em_c_type(ptypes[k]), name), name, "", "", true})
+		psym := params[3 * k + 2]
+		if psym != 0 && symbols[psym].needs_set_flag {
+			append(&vars, Var{fmt.tprintf("rt_bool %s", em_flag_name(psym)), em_flag_name(psym), "true", "rt_bool", false})
+		}
 	}
 	for lsym, lid in symbols {
 		if lsym.kind != .Local || lsym.func != fn {
