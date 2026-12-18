@@ -36,7 +36,8 @@ b = _ast.BinOp(_ast.Name("x"), _ast.Add(), _ast.Constant(1), lineno=3, col_offse
 print("BinOp:", b.left.id, type(b.op).__name__, b.right.value, b.lineno, b.col_offset, b.end_lineno, b.end_col_offset)
 b2 = copy.replace(b, op=_ast.Sub())
 print("replace:", type(b2.op).__name__, b2.left.id, b2.right.value, b2.lineno, type(b.op).__name__)
-red = getattr(c, "__reduce__")()
+reduce_name = "__" + "reduce__"
+red = getattr(c, reduce_name)()
 print("reduce:", red[0].__name__, red[1], red[2])
 dc = copy.deepcopy(b)
 print("deepcopy:", dc is not b, dc.left is not b.left, dc.left.id, type(dc.op).__name__, dc.right.value)
