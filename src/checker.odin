@@ -268,6 +268,7 @@ MODULE LEVEL: a call of a user function at module level is accepted only if the 
 
 import "core:math"
 import "core:fmt"
+import "core:slice"
 /*
 Checker output contract: instances and function values (milestone 2, round 2: items 4 and 5)
 =====================================================================================================================
@@ -431,6 +432,7 @@ Func_Template :: struct {
 	sym:         u32, // the symbol ck_globals gives the name (template symbol, or the only instance symbol), this round
 	inst0:       int, // non-generic: its only instance, -1 before it is created
 	top_pos:     u32, // position of the module-level statement that holds the def / lambda (execution-order rule)
+	top_order:   int, // precomputed ck_order_pos(top_pos)
 	def_index:   int, // index of the def among the defs of the same name; lambda index for a lambda
 	enclosing:   u32, // lambda: the Func_Def node of the function that contains it, 0 at module level
 	esc:         [dynamic]Ck_Esc, // where the function is made a value (a read of its name, a lambda, a def of a slot name) (this round)
@@ -525,6 +527,7 @@ ck_new_tmpl :: proc(node: u32, lambda_node: u32) -> int {
 		lambda_node = lambda_node,
 		generic = generic && lambda_node == 0,
 		top_pos = nd.pos,
+		top_order = ck_order_pos(nd.pos),
 		def_index = index,
 		dyn_inst = -1,
 		inst0 = -1,
@@ -857,6 +860,7 @@ ck_activate :: proc(idx: int) {
 		inst = idx,
 		inferred = node.d == 0,
 		spec = t.generic || t.lambda_node != 0 || inst.node != t.node,
+		top_order = t.top_order if t.lambda_node != 0 else ck_order_pos(nodes[inst.node].pos),
 	})
 }
 // A function of a CPython Lib module may name a parameter like a builtin (abc.py: `def __init__(self, callable)`, os.py: `def _add(str, fn)`) as
@@ -1133,7 +1137,9 @@ check :: proc() {
 			ck_check_func(i)
 			free_all(context.temp_allocator)
 		}
-		ck_check_calls()
+		if !ck_changed || ck_strict || (!ck_eval_globals && len(ck_eval_func_indices) > 0) {
+			ck_check_calls()
+		}
 		ck_class_finish()
 		free_all(context.temp_allocator)
 		if ck_changed {
@@ -1172,6 +1178,7 @@ Ck_Func :: struct {
 	spec:        bool, // a specialised copy (instance of a generic function) or a lambda: P2 applies
 	dyn_calls:   bool, // the body makes a dynamic call (a call through a value)
 	method:      u32, // cmethods index when this entry is a method of a class (then `inst` is -1), else 0
+	top_order:   int, // precomputed ck_order_pos(ck_fn_pos(fn))
 }
 
 // A declared int/float/bool variable or parameter: its slot key (see ck_key) and the tags it may take on.
@@ -1187,6 +1194,7 @@ Ck_Site :: struct {
 	assigned: []u64, // bit set of the symbols definitely assigned at the call
 	dyn:      bool, // a dynamic call (callee == 0): it may reach any function that escapes
 	top_pos:  u32, // position of the module-level statement that makes the call
+	top_order: int, // precomputed ck_order_pos(top_pos)
 }
 
 // Definite-assignment state: bit sets indexed by symbol id; `dead` = unreachable (everything holds).
@@ -1987,7 +1995,9 @@ ck_lambda :: proc(n: u32) -> Type_Id {
 	ck_check_params(ck_tmpls[ti].node)
 	ck_tmpls[ti].enclosing = ck_cur_func
 	ck_tmpls[ti].top_pos = ck_top_pos
+	ck_tmpls[ti].top_order = ck_order_pos(ck_top_pos)
 	idx := ck_tmpl_dyn_inst(ti)
+	ck_funcs[ck_func_of[ck_insts[idx].sym]].top_order = ck_tmpls[ti].top_order
 	ck_esc_add(ti)
 	nodes[n].c = ck_insts[idx].sym
 	return TY_VALUE
@@ -2029,7 +2039,7 @@ ck_dynamic_call :: proc(n: u32) -> Type_Id {
 	} else if !ck_flow.dead {
 		bits := make([]u64, len(ck_flow.must), context.allocator)
 		copy(bits, ck_flow.must[:])
-		append(&ck_sites, Ck_Site{pos = nd.pos, assigned = bits, dyn = true, top_pos = ck_top_pos})
+		append(&ck_sites, Ck_Site{pos = nd.pos, assigned = bits, dyn = true, top_pos = ck_top_pos, top_order = ck_order_pos(ck_top_pos)})
 	}
 	return TY_VALUE
 }
@@ -2967,9 +2977,10 @@ ck_order_pos :: proc(pos: u32) -> int {
 
 // Where a function is made a value: the module-level statement whose code does it, and the function whose body does it (-1 at module level).
 Ck_Esc :: struct {
-	top: u32,
-	by:  int,
-	end_must: []u64, // the symbols definitely assigned at the end of the branch of an `if` that holds the escape (nil: none known)
+	top:       u32,
+	top_order: int, // precomputed ck_order_pos(top)
+	by:        int,
+	end_must:  []u64, // the symbols definitely assigned at the end of the branch of an `if` that holds the escape (nil: none known)
 }
 
 ck_esc_here :: proc() -> Ck_Esc {
@@ -2977,7 +2988,7 @@ ck_esc_here :: proc() -> Ck_Esc {
 	if ck_cur_func != 0 {
 		by = ck_cur_fi
 	}
-	return Ck_Esc{top = ck_top_pos, by = by}
+	return Ck_Esc{top = ck_top_pos, top_order = ck_order_pos(ck_top_pos), by = by}
 }
 
 ck_esc_log: [dynamic][2]int // (template, index in its esc) of every escape recorded this round, in order
@@ -3010,15 +3021,15 @@ ck_site_cond: [][]u64 // the symbols assigned whenever each function runs, for t
 // Whether the function (index in ck_funcs) can be a target of a call through a function value made at the module-level statement `site_top`:
 // it is defined by then, and code that has run by then (module-level code up to the statement, a function that an earlier call or the call
 // being checked runs) made it a value. Also the symbols that are assigned whenever it can run (nil: none known).
-ck_escaped_by :: proc(ei: int, site_top: u32, ran: []bool, visited: []bool) -> (bool, []u64) {
+ck_escaped_by :: proc(ei: int, site_top_order: int, ran: []bool, visited: []bool) -> (bool, []u64) {
 	t := ck_tmpls[ck_insts[ck_funcs[ei].inst].tmpl]
-	if ck_order_pos(t.top_pos) > ck_order_pos(site_top) {
+	if t.top_order > site_top_order {
 		return false, nil
 	}
 	found := false
 	cond: []u64
 	for e in t.esc {
-		if ck_order_pos(e.top) <= ck_order_pos(site_top) && (e.by < 0 || ran[e.by] || visited[e.by]) {
+		if e.top_order <= site_top_order && (e.by < 0 || ran[e.by] || visited[e.by]) {
 			ec := e.end_must
 			if e.by >= 0 {
 				// made a value by a function's code: it runs only when that function ran
@@ -3064,11 +3075,12 @@ ck_cond_same :: proc(a, b: []u64) -> bool {
 
 // Marks the function as run by the call being checked, with the symbols assigned whenever it runs. True when that is new (the function is
 // put on the stack again when a path with fewer assigned symbols reaches it).
-ck_visit :: proc(fi: int, c: []u64, visited: []bool, cond: [][]u64, stack: ^[dynamic]int) -> bool {
+ck_visit :: proc(fi: int, c: []u64, visited: []bool, cond: [][]u64, stack: ^[dynamic]int, touched: ^[dynamic]int) -> bool {
 	if !visited[fi] {
 		visited[fi] = true
 		cond[fi] = c
 		append(stack, fi)
+		append(touched, fi)
 		return true
 	}
 	m := ck_cond_meet(cond[fi], c)
@@ -3089,33 +3101,40 @@ ck_check_calls :: proc() {
 		}
 	}
 	// the sites in execution order: a function that an earlier site ran has run when a later site is reached
-	order := make([dynamic]int, 0, len(ck_sites), context.temp_allocator)
-	for site, si in ck_sites {
-		at := len(order)
-		for at > 0 && ck_order_pos(ck_sites[order[at - 1]].top_pos) > ck_order_pos(site.top_pos) {
-			at -= 1
-		}
-		inject_at(&order, at, si)
+	order := make([]int, len(ck_sites), context.temp_allocator)
+	for si in 0 ..< len(ck_sites) {
+		order[si] = si
 	}
+	slice.sort_by(order, proc(a, b: int) -> bool {
+		oa := ck_sites[a].top_order
+		ob := ck_sites[b].top_order
+		if oa != ob {
+			return oa < ob
+		}
+		return a < b
+	})
 	ran := make([]bool, len(ck_funcs), context.temp_allocator)
+	visited := make([]bool, len(ck_funcs), context.temp_allocator)
+	cond := make([][]u64, len(ck_funcs), context.temp_allocator)
+	ck_site_cond = cond
+	stack := make([dynamic]int, 0, 64, context.temp_allocator)
+	touched := make([dynamic]int, 0, 64, context.temp_allocator)
 	for si in order {
 		site := ck_sites[si]
-		visited := make([]bool, len(ck_funcs), context.temp_allocator)
-		cond := make([][]u64, len(ck_funcs), context.temp_allocator)
-		ck_site_cond = cond
-		stack := make([dynamic]int, 0, 16, context.temp_allocator)
+		clear(&stack)
+		clear(&touched)
 		root := -1
 		root_name := "a call through a function value"
 		dyn_seen := false
 		if site.callee != 0 {
 			root = ck_func_of[site.callee]
-			ck_visit(root, nil, visited, cond, &stack)
+			ck_visit(root, nil, visited, cond, &stack, &touched)
 			root_name = intern_get(symbols[site.callee].name)
 		} else {
 			dyn_seen = true
 			for ei in escapees {
-				if esc, c := ck_escaped_by(ei, site.top_pos, ran, visited); esc {
-					ck_visit(ei, c, visited, cond, &stack)
+				if esc, c := ck_escaped_by(ei, site.top_order, ran, visited); esc {
+					ck_visit(ei, c, visited, cond, &stack, &touched)
 				}
 			}
 		}
@@ -3124,7 +3143,7 @@ ck_check_calls :: proc() {
 				fi := pop(&stack)
 				fn := ck_funcs[fi]
 				fn_name := intern_get(symbols[fn.sym].name)
-				if ck_order_pos(ck_fn_pos(fn)) > ck_order_pos(site.top_pos) {
+				if fn.top_order > site.top_order {
 					if ck_has_prefix(fn_name, "__canopy_getmod_") || ck_has_prefix(fn_name, "__canopy_init_") {
 						continue
 					}
@@ -3158,14 +3177,14 @@ ck_check_calls :: proc() {
 					}
 				}
 				for callee in fn.calls {
-					ck_visit(ck_func_of[callee], cond[fi], visited, cond, &stack)
+					ck_visit(ck_func_of[callee], cond[fi], visited, cond, &stack, &touched)
 				}
 				for callee in fn.named {
 					// a method of a class whose statement has not run at this site cannot be reached by name
-					if ck_order_pos(ck_fn_pos(ck_funcs[ck_func_of[callee]])) > ck_order_pos(site.top_pos) {
+					if ck_funcs[ck_func_of[callee]].top_order > site.top_order {
 						continue
 					}
-					ck_visit(ck_func_of[callee], cond[fi], visited, cond, &stack)
+					ck_visit(ck_func_of[callee], cond[fi], visited, cond, &stack, &touched)
 				}
 				if fn.dyn_calls {
 					dyn_seen = true
@@ -3175,8 +3194,8 @@ ck_check_calls :: proc() {
 			progressed := false
 			if dyn_seen {
 				for ei in escapees {
-					if esc, c := ck_escaped_by(ei, site.top_pos, ran, visited); esc {
-						if ck_visit(ei, c, visited, cond, &stack) {
+					if esc, c := ck_escaped_by(ei, site.top_order, ran, visited); esc {
+						if ck_visit(ei, c, visited, cond, &stack, &touched) {
 							progressed = true
 						}
 					}
@@ -3186,10 +3205,10 @@ ck_check_calls :: proc() {
 				break
 			}
 		}
-		for v, i in visited {
-			if v {
-				ran[i] = true
-			}
+		for fi in touched {
+			ran[fi] = true
+			visited[fi] = false
+			cond[fi] = nil
 		}
 	}
 	if !ck_eval_globals {
@@ -5500,7 +5519,7 @@ ck_user_call :: proc(n: u32, sym: u32) -> Type_Id {
 	} else if !ck_flow.dead {
 		bits := make([]u64, len(ck_flow.must), context.allocator)
 		copy(bits, ck_flow.must[:])
-		append(&ck_sites, Ck_Site{pos = nd.pos, callee = inst.sym, assigned = bits, top_pos = ck_top_pos})
+		append(&ck_sites, Ck_Site{pos = nd.pos, callee = inst.sym, assigned = bits, top_pos = ck_top_pos, top_order = ck_order_pos(ck_top_pos)})
 	}
 	return Type_Id(types[symbols[inst.sym].type].a)
 }
@@ -5944,7 +5963,7 @@ ck_collect_method :: proc(cid: int, stmt: u32) {
 		cls.init = mi
 	}
 	ck_func_of[sym] = len(ck_funcs)
-	append(&ck_funcs, Ck_Func{node = stmt, sym = sym, pallowed = pallowed, ret_allowed = ret_allowed, inst = -1, inferred = inferred, method = mi})
+	append(&ck_funcs, Ck_Func{node = stmt, sym = sym, pallowed = pallowed, ret_allowed = ret_allowed, inst = -1, inferred = inferred, method = mi, top_order = ck_order_pos(nodes[classes[cid].node].pos)})
 }
 
 // A method whose return type is inferred and that never returns normally returns None.
@@ -6484,7 +6503,7 @@ ck_note_callee :: proc(callee: u32, pos: u32) {
 	} else if !ck_flow.dead {
 		bits := make([]u64, len(ck_flow.must), context.allocator)
 		copy(bits, ck_flow.must[:])
-		append(&ck_sites, Ck_Site{pos = pos, callee = callee, assigned = bits, top_pos = ck_top_pos})
+		append(&ck_sites, Ck_Site{pos = pos, callee = callee, assigned = bits, top_pos = ck_top_pos, top_order = ck_order_pos(ck_top_pos)})
 	}
 }
 
@@ -6556,7 +6575,7 @@ ck_note_dynamic :: proc(name: u32, pos: u32) {
 	} else if !ck_flow.dead {
 		bits := make([]u64, len(ck_flow.must), context.allocator)
 		copy(bits, ck_flow.must[:])
-		append(&ck_sites, Ck_Site{pos = pos, assigned = bits, dyn = true, top_pos = ck_top_pos})
+		append(&ck_sites, Ck_Site{pos = pos, assigned = bits, dyn = true, top_pos = ck_top_pos, top_order = ck_order_pos(ck_top_pos)})
 	}
 }
 
