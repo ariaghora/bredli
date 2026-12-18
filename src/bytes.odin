@@ -9,7 +9,7 @@ import "core:strings"
 // of the runtime (rt_val_add, rt_val_getitem, rt_val_call_method, ...).
 
 // Method names that only bytes, bytearray, memoryview or int have: a Value receiver may call them (the runtime dispatches by name).
-TM_BYTES_NAMES := [?]string{"decode", "hex", "fromhex", "maketrans", "translate", "to_bytes", "from_bytes", "tobytes", "tolist", "release"}
+TM_BYTES_NAMES := [?]string{"decode", "hex", "fromhex", "maketrans", "translate", "to_bytes", "from_bytes", "tobytes", "tolist", "release", "take_bytes"}
 
 TM_INT := [?]Tm_Entry{{"to_bytes", TY_VALUE}, {"bit_length", TY_INT}, {"bit_count", TY_INT}, {"conjugate", TY_INT}, {"is_integer", TY_BOOL}, {"as_integer_ratio", TY_TUPLE}, {"__index__", TY_INT}}   // from_bytes / to_bytes of a big int: F4 (rt_int_to_bytes)
 

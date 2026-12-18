@@ -66,7 +66,7 @@ TM_BOUND_NAMES := [?]string {
 	"lower", "lstrip", "partition", "pop", "popitem", "remove", "removeprefix", "removesuffix", "replace", "reverse", "rfind", "rindex",
 	"rjust", "rpartition", "rsplit", "rstrip", "setdefault", "sort", "split", "splitlines", "startswith", "strip", "update", "upper",
 	"values", "zfill", "capitalize", "casefold", "hex", "isalnum", "isalpha", "isdecimal", "isdigit", "isidentifier", "islower", "isnumeric",
-	"isprintable", "istitle", "isupper", "swapcase", "title", "translate",
+	"isprintable", "istitle", "isupper", "swapcase", "take_bytes", "title", "translate",
 	"difference", "difference_update", "encode", "intersection", "intersection_update",
 	"isdisjoint", "issubset", "issuperset", "maketrans", "symmetric_difference",
 	"symmetric_difference_update", "union",

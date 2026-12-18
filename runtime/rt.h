@@ -175,7 +175,7 @@ struct rt_val {
 };
 struct rt_complex { double re, im; };
 typedef rt_val rt_num;           /* every rt_num_* function and the RT_NUM_* macros keep working unchanged */
-struct rt_bytes { int64_t len, cap; unsigned char *p; int ro; int64_t stride; };   /* one struct for bytes, bytearray and memoryview (runtime/rt_bytes.inc); p[len] is always 0; stride: a memoryview only (element i is p[i * stride]; may be negative), not set for bytes and bytearray */
+struct rt_bytes { int64_t len, cap; unsigned char *p; int ro; int64_t stride; int exports; struct rt_bytes *owner; };   /* one struct for bytes, bytearray and memoryview (runtime/rt_bytes.inc); p[len] is always 0; stride: a memoryview only (element i is p[i * stride]; may be negative), not set for bytes and bytearray; exports/owner track exported memoryviews on a bytearray */
 
 #define RT_LIST_EMPTY 0   /* empty list, no element array allocated yet */
 #define RT_LIST_INT   1   /* unboxed int64_t array in u.i: every element is a plain RT_T_INT (never bool, never big int) */

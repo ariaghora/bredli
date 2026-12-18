@@ -62,6 +62,9 @@ rt_bytes *by_alloc(int64_t len, int64_t cap)
     b->len = len;
     b->cap = cap;
     b->ro = 0;
+    b->stride = 0;
+    b->exports = 0;
+    b->owner = NULL;
     b->p = rt_alloc_atomic((size_t)cap + 1);
     b->p[len] = 0;
     return b;
@@ -416,6 +419,9 @@ rt_val rt_bytes_slice(rt_val x, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_b
         v->ro = s->ro;
         v->p = s->p + (cnt ? start * s->stride : 0);
         v->stride = s->stride * step;
+        v->exports = 0;
+        v->owner = s->owner;
+        if (v->owner) v->owner->exports++;
         return by_val(RT_T_MEMVIEW, v);
     }
     rt_bytes *r = by_alloc(cnt, cnt);
@@ -1562,6 +1568,37 @@ static rt_val ba_method(rt_val recv, const char *name, rt_val *args, int64_t nar
         for (int64_t i = 0, j = b->len - 1; i < j; i++, j--) { unsigned char t = b->p[i]; b->p[i] = b->p[j]; b->p[j] = t; }
         return rt_val_none();
     }
+    if (BYM("take_bytes")) {
+        by_argc(name, nargs, 0, 1);
+        int64_t k = b->len;
+        if (nargs == 1 && args[0].tag != RT_T_NONE) {
+            rt_val nv = args[0];
+            if (nv.tag == RT_T_OBJ) {
+                rt_val idx;
+                if (obj_dunder(nv, "__index__", NULL, 0, &idx) && (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL || idx.tag == RT_T_BIG)) nv = idx;
+                else if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&nv, RT_T_INT)) { /* int subclass */ }
+            }
+            if (nv.tag == RT_T_BIG) {
+                rt_str ns = rt_val_to_str(nv);
+                rt_fail_fmt("IndexError", "can't take %.*s bytes outside size %lld", (int)ns.len, ns.p, (long long)b->len);
+            }
+            if (!BY_ISINT(nv)) rt_fail("TypeError", "n must be an integer or None");
+            int64_t req = nv.tag == RT_T_BOOL ? (nv.v.b ? 1 : 0) : nv.v.i;
+            k = req < 0 ? b->len + req : req;
+        }
+        if (k < 0 || k > b->len) {
+            rt_fail_fmt("IndexError", "can't take %lld bytes outside size %lld", (long long)k, (long long)b->len);
+        }
+        if (b->exports > 0) rt_fail("BufferError", "Existing exports of data: object cannot be re-sized");
+        rt_val res = by_new(RT_T_BYTES, b->p, k);
+        if (k > 0) {
+            int64_t rem = b->len - k;
+            if (rem > 0) memmove(b->p, b->p + k, (size_t)rem);
+            b->len = rem;
+            b->p[rem] = 0;
+        }
+        return res;
+    }
     *found = false;
     return rt_val_none();
 }
@@ -1577,7 +1614,14 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
         by_flat(recv, &fp, &fn);
         if (BYM("tobytes")) { by_argc(name, nargs, 0, 0); return by_new(RT_T_BYTES, fp, fn); }
         if (BYM("hex")) return by_hex_m(fp, fn, args, nargs);
-        if (BYM("release")) { by_argc(name, nargs, 0, 0); return rt_val_none(); }
+        if (BYM("release")) {
+            by_argc(name, nargs, 0, 0);
+            if (recv.v.by->owner) {
+                recv.v.by->owner->exports--;
+                recv.v.by->owner = NULL;
+            }
+            return rt_val_none();
+        }
         if (BYM("tolist")) {
             by_argc(name, nargs, 0, 0);
             rt_list *l = rt_list_new_cap(fn);
@@ -1745,6 +1789,8 @@ rt_val rt_memoryview_new(rt_val *a, int64_t n)
                 v->p = cp;
                 v->ro = cro;
                 v->stride = 1;
+                v->exports = 0;
+                v->owner = NULL;
                 return by_val(RT_T_MEMVIEW, v);
             }
         }
@@ -1754,6 +1800,9 @@ rt_val rt_memoryview_new(rt_val *a, int64_t n)
     *v = *a[0].v.by;
     v->ro = a[0].tag == RT_T_BYTES || a[0].v.by->ro;
     if (a[0].tag != RT_T_MEMVIEW) v->stride = 1;
+    v->exports = 0;
+    v->owner = (a[0].tag == RT_T_BYTEARRAY) ? a[0].v.by : (a[0].tag == RT_T_MEMVIEW ? a[0].v.by->owner : NULL);
+    if (v->owner) v->owner->exports++;
     return by_val(RT_T_MEMVIEW, v);
 }
 

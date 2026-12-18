@@ -56,7 +56,7 @@ static const char *const bytearray_impl[] = {
     "decode", "endswith", "expandtabs", "extend", "find", "hex", "index", "insert", "isalnum", "isalpha", "isascii", "isdigit", "islower",
     "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip", "partition", "pop", "remove", "removeprefix", "removesuffix",
     "replace", "reverse", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip",
-    "swapcase", "title", "translate", "upper", "zfill", NULL };
+    "swapcase", "take_bytes", "title", "translate", "upper", "zfill", NULL };
 
 static const char *const view_impl[] = { "__contains__", "__iter__", "__len__", NULL };
 
@@ -133,7 +133,7 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
     X(rpartition) X(rsplit) X(rstrip) X(setdefault) X(sort) X(split) X(splitlines) X(startswith) X(strip) X(update) X(upper) X(values) X(zfill) \
     X(capitalize) X(casefold) X(difference) X(difference_update) X(encode) X(hex) X(intersection) X(intersection_update) X(isalnum) X(isalpha) \
     X(isdecimal) X(isdigit) X(isdisjoint) X(isidentifier) X(islower) X(isnumeric) X(isprintable) X(issubset) X(issuperset) X(istitle) X(isupper) \
-    X(maketrans) X(swapcase) X(symmetric_difference) X(symmetric_difference_update) X(title) X(translate) X(union)
+    X(maketrans) X(swapcase) X(symmetric_difference) X(symmetric_difference_update) X(take_bytes) X(title) X(translate) X(union)
 
 #define BM_DEFINE(id) \
     static rt_val bm_##id##_thunk(rt_val *a, int64_t n) { if (n < 1) rt_fail("TypeError", "descriptor '" #id "' needs an argument"); return rt_val_call_method(a[0], #id, a + 1, n - 1); } \
