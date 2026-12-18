@@ -30,7 +30,11 @@ class Desc:
         return fn
 
 
-class CustomDescDunder:
+class Meta(type):
+    pass
+
+
+class CustomDescDunder(metaclass=Meta):
     __abs__ = Desc("abs")
 
 
