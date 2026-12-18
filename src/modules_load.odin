@@ -1678,19 +1678,36 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 	collect_top(nodes[root].a, &top_def)
 	needed := make([dynamic]u32, 0, 8, context.temp_allocator)
 	seen := make(map[u32]bool, 8, context.temp_allocator)
+	scan_target :: proc(t: u32, top_def: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32) {
+		if t == 0 {
+			return
+		}
+		nd := nodes[t]
+		#partial switch nd.kind {
+		case .Name:
+			if .Global_Target in nd.flags && !top_def[nd.a] && !seen[nd.a] {
+				seen[nd.a] = true
+				append(needed, nd.a)
+			}
+		case .Starred:
+			scan_target(nd.a, top_def, seen, needed)
+		case .Tuple_Display, .List_Display:
+			for item in list_get(nd.a) {
+				scan_target(item, top_def, seen, needed)
+			}
+		}
+	}
 	scan_block :: proc(block: u32, top_def: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32) {
 		for s in list_get(block) {
 			nd := nodes[s]
 			#partial switch nd.kind {
-			case .Pass:
-				if nd.a == 1 {
-					for nm in list_get(nd.b) {
-						if !top_def[nm] && !seen[nm] {
-							seen[nm] = true
-							append(needed, nm)
-						}
-					}
+			case .Assign:
+				scan_target(nd.a, top_def, seen, needed)
+				for t in list_get(nd.c) {
+					scan_target(t, top_def, seen, needed)
 				}
+			case .Ann_Assign, .Aug_Assign:
+				scan_target(nd.a, top_def, seen, needed)
 			case .Func_Def:
 				scan_block(nd.c, top_def, seen, needed)
 			case .Class_Def:
@@ -1701,6 +1718,7 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 			case .While:
 				scan_block(nd.b, top_def, seen, needed)
 			case .For:
+				scan_target(nd.a, top_def, seen, needed)
 				scan_block(nd.c, top_def, seen, needed)
 				scan_block(nd.d, top_def, seen, needed)
 			case .Try:
