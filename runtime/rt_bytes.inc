@@ -575,6 +575,7 @@ int by_codec(rt_val enc, const char *who, const char **canon)
     case CK_LATIN1: *canon = "latin-1"; return CK_LATIN1;
     case CK_UTF16: case CK_UTF32: *canon = cname; by_wide_order = carg; return ckind;
     case CK_CHARMAP: *canon = "charmap"; by_cm_arg = carg; return CK_CHARMAP;
+    case CK_UNICODE_ESCAPE: *canon = "unicode-escape"; return CK_UNICODE_ESCAPE;
     case CK_UNDEFINED: rt_fail("UnicodeError", "undefined encoding");
     case CK_NOTTEXT: rt_fail_fmt("LookupError", "'%.*s' is not a text encoding; use codecs.%s() to handle arbitrary codecs", (int)s.len, s.p, who);
     default: rt_fail_fmt("NotImplementedError", "the codec '%.*s' is not supported by canopy (it has utf-8, ascii, latin-1, utf-16, utf-32, utf-8-sig and the single-byte charmap codecs such as cp1252, iso8859-2 and koi8-r)", (int)s.len, s.p);
@@ -703,6 +704,26 @@ rt_val rt_str_encode(rt_str s, rt_val *args, int64_t nargs)
     rt_val errs = nargs > 1 ? args[1] : rt_val_none();
     int eh = by_handler(errs, "encode");
     if (ck == CK_UTF16 || ck == CK_UTF32) return by_encode_wide(s, ck, canon, eh, errs);
+    if (ck == CK_UNICODE_ESCAPE) {
+        size_t mark = g_sb.len;
+        const unsigned char *p = (const unsigned char *)s.p;
+        for (int64_t i = 0; i < s.len;) {
+            int n;
+            uint32_t cp = u8_decode(p + i, &n);
+            i += n;
+            if (cp == '\\') { sb_puts("\\\\"); }
+            else if (cp == '\t') { sb_puts("\\t"); }
+            else if (cp == '\n') { sb_puts("\\n"); }
+            else if (cp == '\r') { sb_puts("\\r"); }
+            else if (cp >= 0x20 && cp < 0x7F) { sb_putc((char)cp); }
+            else {
+                char esc[16];
+                by_cp_escape(esc, cp);
+                sb_puts(esc);
+            }
+        }
+        return by_take(RT_T_BYTES, mark);
+    }
     bool sig = ck == CK_UTF8SIG;                                    /* utf-8-sig: a byte order mark, then utf-8 */
     if (sig) ck = CK_UTF8;
     if (ck == CK_CHARMAP) by_cm_cur = by_cm_reverse(by_cm_arg);
@@ -877,6 +898,70 @@ rt_val by_decode(const unsigned char *p, int64_t n, rt_val *args, int64_t nargs,
     rt_val errs = nargs > 1 ? args[1] : rt_val_none();
     int eh = by_handler(errs, who);
     if (ck == CK_UTF16 || ck == CK_UTF32) return by_decode_wide(p, n, ck, canon, eh, errs);
+    if (ck == CK_UNICODE_ESCAPE) {
+        size_t mark = g_sb.len;
+        int64_t i = 0;
+        while (i < n) {
+            unsigned char c = p[i++];
+            if (c != '\\') { sb_cp(c); continue; }
+            if (i >= n) {
+                i = by_dec_recover(eh, errs, canon, p, n, i - 1, n, "\\ at end of string");
+                continue;
+            }
+            unsigned char e = p[i++];
+            switch (e) {
+            case '\n': break;
+            case '\\': sb_putc('\\'); break;
+            case '\'': sb_putc('\''); break;
+            case '"':  sb_putc('"'); break;
+            case 'a':  sb_putc('\a'); break;
+            case 'b':  sb_putc('\b'); break;
+            case 'f':  sb_putc('\f'); break;
+            case 'n':  sb_putc('\n'); break;
+            case 'r':  sb_putc('\r'); break;
+            case 't':  sb_putc('\t'); break;
+            case 'v':  sb_putc('\v'); break;
+            case '0': case '1': case '2': case '3':
+            case '4': case '5': case '6': case '7': {
+                uint32_t v = (uint32_t)(e - '0');
+                for (int k = 0; k < 2 && i < n && p[i] >= '0' && p[i] <= '7'; k++) {
+                    v = (v << 3) | (uint32_t)(p[i++] - '0');
+                }
+                sb_cp(v & 0xFFu);
+                break;
+            }
+            case 'x': case 'u': case 'U': {
+                int nd = (e == 'x') ? 2 : (e == 'u') ? 4 : 8;
+                uint32_t v = 0;
+                int ok = 1;
+                int64_t start = i - 2;
+                for (int k = 0; k < nd; k++) {
+                    if (i >= n) { ok = 0; break; }
+                    unsigned char h = p[i];
+                    uint32_t d;
+                    if (h >= '0' && h <= '9') d = (uint32_t)(h - '0');
+                    else if (h >= 'a' && h <= 'f') d = (uint32_t)(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') d = (uint32_t)(h - 'A' + 10);
+                    else { ok = 0; break; }
+                    v = (v << 4) | d;
+                    i++;
+                }
+                if (!ok || v > 0x10FFFFu) {
+                    const char *why = !ok ? "truncated escape" : "illegal Unicode character";
+                    i = by_dec_recover(eh, errs, canon, p, n, start, i, why);
+                } else {
+                    sb_cp(v);
+                }
+                break;
+            }
+            default:
+                sb_putc('\\');
+                sb_cp(e);
+                break;
+            }
+        }
+        return rt_val_str(sb_take(mark));
+    }
     if (ck == CK_UTF8SIG) {                                         /* utf-8-sig: a leading byte order mark is dropped; error positions count from after it */
         if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { p += 3; n -= 3; }
         ck = CK_UTF8;

@@ -8101,7 +8101,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		return TY_VALUE
 	case .Exc_Class:
 		if nd.c != 0 {
-			if name != "ImportError" && name != "ModuleNotFoundError" {
+			if name != "ImportError" && name != "ModuleNotFoundError" && name != "NameError" && name != "AttributeError" {
 				fatal(nd.pos, "%s() does not take keyword arguments", name)
 			}
 			kws := list_get(nd.c)
@@ -8110,8 +8110,18 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 					fatal(nd.pos, "%s() does not support **kwargs unpacking", name)
 				}
 				kn := intern_get(kws[k])
-				if kn != "name" && kn != "path" && kn != "name_from" {
-					fatal(nd.pos, "'%s' is an invalid keyword argument for %s()", kn, name)
+				if name == "NameError" {
+					if kn != "name" {
+						fatal(nd.pos, "'%s' is an invalid keyword argument for %s()", kn, name)
+					}
+				} else if name == "AttributeError" {
+					if kn != "name" && kn != "obj" {
+						fatal(nd.pos, "'%s' is an invalid keyword argument for %s()", kn, name)
+					}
+				} else {
+					if kn != "name" && kn != "path" && kn != "name_from" {
+						fatal(nd.pos, "'%s' is an invalid keyword argument for %s()", kn, name)
+					}
 				}
 				ck_expr(kws[k + 1], false)
 			}

@@ -1,2 +1,2 @@
-# expect-error: the codec 'unicode_escape' is not supported by canopy
-print(bytes('ab', encoding='unicode_escape'))
+# expect-error: the codec 'punycode' is not supported by canopy
+print(bytes('ab', encoding='punycode'))

@@ -33,7 +33,7 @@ static void ga_repr_item(ga_buf *b, rt_val v)
     if (v.tag == RT_T_CLASS) {                                  /* _Py_typing_type_repr: module.qualname, or the bare qualname for builtins */
         rt_val qual = rt_val_getattr_default(v, ga_nm("__qualname__"), rt_val_getattr(v, ga_nm("__name__")));
         rt_val mod = rt_val_getattr_default(v, ga_nm("__module__"), rt_val_none());
-        if (!rt_class_is_builtin(v.v.c) && mod.tag == RT_T_STR && !(mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
+        if (mod.tag == RT_T_STR && !(mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
             ga_put_str(b, *mod.v.s);
             ga_put_c(b, ".");
         }
