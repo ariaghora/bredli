@@ -89,6 +89,7 @@ static rt_val codecs_err_strict(rt_val *a, int64_t n)
 
 static rt_val codecs_err_stub(rt_val *a, int64_t n)
 {
+    (void)a;
     if (n != 1) rt_fail_fmt("TypeError", "error handler takes exactly one argument (%lld given)", (long long)n);
     rt_tuple *t = rt_tuple_new(2);
     t->items[0] = cstr_val("");
