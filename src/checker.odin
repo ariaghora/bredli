@@ -5003,10 +5003,13 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 		}
 		if kw_params == nil {
 			if ck_is_user_name(callee.b) {
-				if rt != TY_INVALID && types[rt].kind == .Value {
+				if rt == TY_INVALID || types[rt].kind == .Value || (types[rt].kind == .None && ld_pos_is_lib_or_tp(nd.pos)) {
 					return ck_user_name_call(n)
 				}
 				fatal(nd.pos, "keyword arguments are not supported when calling '%s' on a receiver whose class is not known statically: the method is looked up by name at run time. Call it with positional arguments, or make the receiver's type known (an instance created in the same scope, or an annotation)", text)
+			}
+			if ld_pos_is_lib_or_tp(nd.pos) && (rt == TY_INVALID || types[rt].kind == .Value || types[rt].kind == .None) {
+				return ck_user_name_call(n)
 			}
 			fatal(nd.pos, "%s() does not take keyword arguments", text)
 		}
@@ -6398,11 +6401,11 @@ ck_instance_call :: proc(n: u32, rt: Type_Id) -> Type_Id {
 		return Type_Id(types[symbols[cmethods[mi].sym].type].a)
 	}
 	nodes[n].flags -= {.Bad_Arity}
+	if nd.c != 0 {
+		return ck_user_name_call(n)
+	}
 	nodes[n].d = u32(Method.Value_Method)
 	nodes[n].e = 0
-	if nd.c != 0 {
-		fatal(nd.pos, "keyword arguments are not supported when calling '%s' through a name that is resolved at run time (a method that is replaced, or an attribute that holds a function): call it with positional arguments", intern_get(name))
-	}
 	for arg in args {
 		ck_expr(arg, false)
 	}
