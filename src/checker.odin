@@ -1766,6 +1766,10 @@ ck_builtin_value_lambda :: proc(n: u32) -> bool {
 		return ck_value_lambda(n, 1)
 	case "zip":
 		return ck_value_lambda(n, 2)
+	case "getattr", "hasattr", "isinstance", "issubclass", "divmod", "pow":
+		return ck_value_lambda(n, 2)
+	case "setattr":
+		return ck_value_lambda(n, 3)
 	}
 	return false
 }
