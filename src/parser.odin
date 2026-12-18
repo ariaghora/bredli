@@ -1608,6 +1608,10 @@ p_parse_atom :: proc() -> u32 {
 			p_unexpected()
 		}
 		p_advance()
+		if p_cur_class != 0 && (p_in_func || p_in_lambda > 0) && intern_get(id) == "__class__" {
+			p_used_super = true
+			return p_mk(.Name, pos, p_cur_class)
+		}
 		return p_mk(.Name, pos, p_mangle_name(id))
 	case .Number:
 		return p_parse_number()
