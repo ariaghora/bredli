@@ -3218,11 +3218,22 @@ em_call :: proc(n: Node) -> string {
 		return em_temp(TY_DICT, "rt_globals_dict()")
 	case .Exc_Class:
 		cls := intern_get(nodes[n.a].a)
+		res: string
 		if len(args) == 0 {
-			return em_temp(TY_VALUE, fmt.tprintf("rt_exc_make(&rt_exc_%s, 0, NULL)", cls))
+			res = em_temp(TY_VALUE, fmt.tprintf("rt_exc_make(&rt_exc_%s, 0, NULL)", cls))
+		} else {
+			arr := em_array(em_elements(args))
+			res = em_temp(TY_VALUE, fmt.tprintf("rt_exc_make(&rt_exc_%s, %d, %s)", cls, len(args), arr))
 		}
-		arr := em_array(em_elements(args))
-		return em_temp(TY_VALUE, fmt.tprintf("rt_exc_make(&rt_exc_%s, %d, %s)", cls, len(args), arr))
+		if n.c != 0 {
+			kws := list_get(n.c)
+			for k := 0; k + 1 < len(kws); k += 2 {
+				kn := intern_get(kws[k])
+				kv := em_box(em_lower(kws[k + 1]), nodes[kws[k + 1]].type)
+				em_ln(fmt.tprintf("rt_raw_setattr(%s, rt_name_c(%s), %s);", res, emf_c_lit(kn), kv))
+			}
+		}
+		return res
 	case .Cur_Exc:
 		return em_temp(TY_VALUE, "rt_handled")
 	case .Unpack:

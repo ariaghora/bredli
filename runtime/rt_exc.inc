@@ -181,6 +181,11 @@ rt_val exc_new_instance(rt_class *c, rt_val *args, int64_t nargs)      /* the al
     if (rt_class_is_subclass(c, &rt_exc_OSError)) return oserror_new(c, args, nargs);
     rt_val e = exc_blank(c);
     if (nargs > 0) ((struct rt_exc *)e.v.o)->args = rt_val_tuple(rt_tuple_from(nargs, args));
+    if (rt_class_is_subclass(c, &rt_exc_ImportError)) {
+        rt_raw_setattr(e, rt_name_c("name"), rt_val_none());
+        rt_raw_setattr(e, rt_name_c("path"), rt_val_none());
+        rt_raw_setattr(e, rt_name_c("msg"), nargs == 1 ? args[0] : rt_val_none());
+    }
     return e;
 }
 
