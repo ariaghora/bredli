@@ -120,6 +120,7 @@ p_in_class: bool // inside the body of a class (classes exist at module level on
 p_cur_class: u32 // interned name of the class whose body is being parsed (0 outside a class)
 
 p_mangle_prefix: string // "_ClassName" (leading '_' stripped) for private name mangling inside a class, "" otherwise
+p_future_annotations: bool // true after `from __future__ import annotations` in the current file (PEP 563)
 
 p_used_super: bool // a zero-argument super() was parsed in the class body being parsed (Class_Def.f = 1: the class is a hierarchy class)
 
@@ -2276,7 +2277,21 @@ p_parse_simple_stmt :: proc() -> u32 {
 			p_fail(nodes[e].pos, "illegal target for annotation")
 		}
 		p_advance()
+		ann_tok_start := p_tok
 		ann := p_parse_annotation()
+		ann_tok_end := p_tok
+		ann_str_id: u32
+		if p_future_annotations && ann_tok_end > ann_tok_start && ann_tok_start < len(tokens) {
+			s0 := tokens.start[ann_tok_start]
+			last := ann_tok_end - 1
+			if last >= len(tokens) {
+				last = len(tokens) - 1
+			}
+			s1 := tokens.start[last] + tokens.len[last]
+			if s1 >= s0 && int(s1) <= len(source) {
+				ann_str_id = intern(strings.trim_space(string(source[s0:s1])))
+			}
+		}
 		value: u32
 		if p_is_op("=") {
 			p_advance()
@@ -2285,7 +2300,7 @@ p_parse_simple_stmt :: proc() -> u32 {
 				p_fail(start, "chained assignment is not supported with an annotation")
 			}
 		}
-		return p_mk(.Ann_Assign, start, e, ann, value)
+		return node_add(Node{kind = .Ann_Assign, pos = start, a = e, b = ann, c = value, d = ann_str_id})
 	}
 	if op, ok := p_aug_op(); ok {
 		p_check_target(e, true)
@@ -2401,6 +2416,9 @@ p_parse_import_from :: proc() -> u32 {
 	words := make([dynamic]u32, 0, 4, context.temp_allocator)
 	for {
 		name := p_expect_ident()
+		if level == 0 && module != 0 && intern_get(module) == "__future__" && intern_get(name) == "annotations" {
+			p_future_annotations = true
+		}
 		alias: u32
 		if p_is_kw(.As) {
 			p_advance()
@@ -3014,6 +3032,7 @@ parse :: proc() {
 	p_nest = 0
 	p_in_class = false
 	p_mangle_prefix = ""
+	p_future_annotations = false
 	// the module's statement list lives in the whole-run arena: the scratch data is freed between statements
 	top := make([dynamic]u32, 0, 64)
 	for p_kind() != .Endmarker {

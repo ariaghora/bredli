@@ -201,8 +201,13 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 	case .Ann_Assign:
 		if top && nodes[nd.a].kind == .Name && !rn_hidden(nodes[nd.a].a) && !rn_skip[nodes[nd.a].a] {
 			ann_name := nodes[nd.a].a
-			rn_expr(nd.b)
-			append(&rn_anns, [2]u32{ann_name, nd.b})
+			ann_val := nd.b
+			if p_future_annotations && nd.d != 0 {
+				ann_val = node_add(Node{kind = .Str_Lit, pos = nodes[nd.b].pos, a = nd.d})
+			} else {
+				rn_expr(nd.b)
+			}
+			append(&rn_anns, [2]u32{ann_name, ann_val})
 			if nd.c != 0 {
 				rn_expr(nd.c)
 				rn_target(nd.a, top)
