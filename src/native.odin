@@ -217,6 +217,15 @@ NATIVE_MODULES := [?]Native_Module {
 		exports = []string{"formatter_parser", "formatter_field_name_split"},
 	},
 	{
+		name = "_opcode",
+		exports = []string{
+			"ENABLE_SPECIALIZATION", "stack_effect", "is_valid",
+			"has_arg", "has_const", "has_name", "has_jump", "has_free", "has_local", "has_exc",
+			"get_specialization_stats", "get_executor", "get_nb_ops",
+			"get_intrinsic1_descs", "get_intrinsic2_descs", "get_special_method_names",
+		},
+	},
+	{
 		name = "_signal",
 		exports = []string{
 			"SIG_DFL", "SIG_IGN", "NSIG",
