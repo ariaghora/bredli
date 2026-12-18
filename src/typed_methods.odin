@@ -52,6 +52,7 @@ TM_KW_SORT := [?]string{"key", "reverse"}
 // The methods of builtin values that the runtime reads as bound-method values (BM_NAMES in runtime/rt_meth.inc): the callee of a call with
 // `*xs` or `**d` may name one on a receiver of unknown or builtin static type; the run time finds it, or raises CPython's AttributeError.
 TM_BOUND_NAMES := [?]string {
+	"__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__",
 	"add", "discard", "append", "as_integer_ratio", "bit_count", "bit_length", "center", "clear", "conjugate", "copy", "count", "endswith", "expandtabs",
 	"extend", "fromkeys", "find", "format", "get", "index", "insert", "is_integer", "isascii", "isspace", "items", "join", "keys", "ljust",
 	"lower", "lstrip", "partition", "pop", "popitem", "remove", "removeprefix", "removesuffix", "replace", "reverse", "rfind", "rindex",

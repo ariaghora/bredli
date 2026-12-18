@@ -2103,7 +2103,9 @@ em_loop_open :: proc(it: u32) -> Em_Loop {
 	}
 	#partial switch types[t].kind {
 	case .Str:
-		pos := em_temp_c("int64_t", "0")
+		em_tmp += 1
+		pos := fmt.tprintf("t%d", em_tmp)
+		em_ln("int64_t ", pos, " = 0;")
 		em_tmp += 1
 		ch := fmt.tprintf("t%d", em_tmp)
 		em_ln("rt_str ", ch, " = { 0, 0 };")

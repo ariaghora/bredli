@@ -506,7 +506,8 @@ rt_val rt_cell_new(void)
 
 rt_val rt_cell_get(rt_val cell, const char *name, int64_t free_var)
 {
-    rt_val v = rt_val_as_list(cell)->u.v[0];
+    rt_list *l = rt_val_as_list(cell);
+    rt_val v = l->kind == RT_LIST_VAL ? l->u.v[0] : rt_list_item(l, 0);
     if (v.tag == RT_T_DUMMY) {
         if (free_var) rt_fail_fmt("NameError", "cannot access free variable '%s' where it is not associated with a value in enclosing scope", name);
         rt_fail_fmt("UnboundLocalError", "cannot access local variable '%s' where it is not associated with a value", name);
@@ -517,6 +518,7 @@ rt_val rt_cell_get(rt_val cell, const char *name, int64_t free_var)
 rt_val rt_cell_del(rt_val cell, const char *name, int64_t free_var)
 {
     rt_list *l = rt_val_as_list(cell);
+    if (l->kind != RT_LIST_VAL) rt_list_box(l);
     (void)rt_cell_get(cell, name, free_var);                /* raises when the variable is not associated with a value */
     l->u.v[0].tag = RT_T_DUMMY;
     l->u.v[0].v.i = 0;
@@ -525,7 +527,9 @@ rt_val rt_cell_del(rt_val cell, const char *name, int64_t free_var)
 
 rt_val rt_cell_set(rt_val cell, rt_val v)
 {
-    rt_val_as_list(cell)->u.v[0] = v;
+    rt_list *l = rt_val_as_list(cell);
+    if (l->kind != RT_LIST_VAL) rt_list_box(l);
+    l->u.v[0] = v;
     return v;
 }
 

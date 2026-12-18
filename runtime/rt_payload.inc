@@ -78,7 +78,7 @@ static rt_val pl_default(int kind)
 /* the kind of the payload of v when v is an instance that has one */
 int pl_obj_kind(rt_val v)
 {
-    if (v.tag != RT_T_OBJ || !v.v.o->cls) return PLK_NONE;
+    if (v.tag != RT_T_OBJ || !v.v.o || !v.v.o->cls) return PLK_NONE;
     return pl_base_kind(v.v.o->cls);
 }
 
