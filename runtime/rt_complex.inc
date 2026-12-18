@@ -104,14 +104,16 @@ static rt_complex cx_quot_impl(rt_complex a, rt_complex b)
 static rt_complex cx_powu_impl(rt_complex base, int64_t n)
 {
     rt_complex r = { 1.0, 0.0 };
-    bool have = false;
     while (n > 0) {
         if (n & 1) {
-            r = have ? cx_prod_impl(r, base) : base;
-            have = true;
+            r = cx_prod_impl(r, base);
+            if (isinf(r.re) || isinf(r.im)) rt_fail("OverflowError", "complex exponentiation");
         }
         n >>= 1;
-        if (n > 0) base = cx_prod_impl(base, base);
+        if (n > 0) {
+            base = cx_prod_impl(base, base);
+            if (isinf(base.re) || isinf(base.im)) rt_fail("OverflowError", "complex exponentiation");
+        }
     }
     return r;
 }

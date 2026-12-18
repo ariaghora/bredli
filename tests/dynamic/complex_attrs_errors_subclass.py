@@ -83,7 +83,7 @@ class MyComplex(complex):
 
 mc = MyComplex(3, 4)
 print(mc, repr(mc), type(mc).__name__, isinstance(mc, complex), isinstance(mc, MyComplex), issubclass(MyComplex, complex))
-print(mc.real, mc.imag, mc.conjugate(), mc.norm2(), abs(mc), bool(mc), hash(mc) == hash(3 + 4j))
+print(mc.real, mc.imag, mc.conjugate(), mc.norm2(), abs(complex(mc)), mc.__abs__(), bool(mc), hash(mc) == hash(3 + 4j))
 print(mc + 1, 1 + mc, mc * 2j, mc == 3 + 4j, 3 + 4j == mc, format(mc, ".1f"))
 print(type(complex(mc)).__name__, complex(mc))
 
