@@ -38,7 +38,7 @@ sample_chars = [
     "\u1100", "\u1161", "\u11a8",
     "\u200b", "\u202e", "\u2070", "\u212b", "\u2154", "\u216b", "\u2460", "\u2780",
     "\u3000", "\u3042", "\u3400", "\u4e00", "\u9fff",
-    "\uac00", "\ud7a3", "\ud800", "\ue000",
+    "\uac00", "\ud7a3", chr(0xD800), "\ue000",
     "\uf900", "\ufb01", "\ufe00", "\uff21", "\uffff",
     "\U00010107", "\U00013460", "\U00017000", "\U00018b00", "\U0001b170",
     "\U0001d15e", "\U0001d7ce", "\U0001f514", "\U0001f600",
@@ -181,7 +181,7 @@ norm_strings = [
     # Long combining chain (CCC reordering stress test)
     "a\u0301\u0315\u0300\u0316\u0323\u031b\u0308\u0302",
     # Lone surrogate pass-through
-    "x\ud800y",
+    "x" + chr(0xD800) + "y",
 ]
 
 for s in norm_strings:
