@@ -6696,7 +6696,7 @@ ck_attr_builtin :: proc(n: u32, b: Builtin, fname: string) -> Type_Id {
 			fatal(nodes[args[1]].pos, "dunder attributes are not supported: '%s'", intern_get(cname))
 		}
 		nodes[n].d = ATTR_DYNAMIC
-		if (b == .Hasattr || b == .Getattr) && instance_class < 0 && !numeric_data && (ck_py_only_name(cname) || ck_unimpl_name(cname)) {
+		if (b == .Hasattr || b == .Getattr) && instance_class < 0 && !numeric_data && (ck_py_only_name(cname) || ck_unimpl_name(cname)) && !(tm_bound_name(intern_get(cname)) && !ck_unimpl_name(cname)) {
 			fatal(nodes[args[1]].pos, "%s() of the builtin attribute '%s' is not supported: it is not implemented for ints, strs, lists or dicts", fname, intern_get(cname))
 		}
 		if instance_class >= 0 {

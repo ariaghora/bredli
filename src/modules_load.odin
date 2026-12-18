@@ -956,6 +956,20 @@ ld_version_guard :: proc(cond: u32) -> int {
 	op := Op(words[0])
 	rhs := nodes[words[1]]
 	lhs := nodes[nd.a]
+	// `sys.platform == <str>` / `sys.platform != <str>`
+	if lhs.kind == .Attribute && nodes[lhs.a].kind == .Name &&
+	   intern_get(nodes[lhs.a].a) == "sys" && intern_get(lhs.b) == "platform" &&
+	   rhs.kind == .Str_Lit && (op == .Eq || op == .Ne) {
+		plat := "linux"
+		when ODIN_OS == .Darwin {
+			plat = "darwin"
+		} else when ODIN_OS == .Windows {
+			plat = "win32"
+		}
+		eq := intern_get(rhs.a) == plat
+		res := eq if op == .Eq else !eq
+		return 2 if res else 1
+	}
 	// `sys.version_info[0] <op> <int>`
 	if lhs.kind == .Subscript && nodes[lhs.a].kind == .Attribute && nodes[nodes[lhs.a].a].kind == .Name &&
 	   intern_get(nodes[nodes[lhs.a].a].a) == "sys" && intern_get(nodes[lhs.a].b) == "version_info" &&
