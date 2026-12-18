@@ -1395,6 +1395,7 @@ ck_init :: proc() {
 	type_num(NUM_INT | NUM_FLOAT | NUM_BOOL)
 	ck_class_prepare()
 	ck_prescan_attrs(nodes[module_root].a)
+	native_bindings_build()
 	ck_types_mark = len(types)
 }
 

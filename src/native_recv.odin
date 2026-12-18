@@ -11,63 +11,63 @@ package main
 // in a tuple target is not native for this rule (the call keeps the old, stricter treatment). The method must be one of the methods the module lists
 // in NATIVE_MODULES.
 
-native_target_hits :: proc(target: u32, name: u32) -> bool {
+NATIVE_BINDING_MULTI :: max(u32)
+
+native_bindings:       map[u32]u32 // interned name -> single plain-assign value node, or NATIVE_BINDING_MULTI when bound >= 2 times / non-plain
+native_bindings_ready: bool
+
+native_mark_target_multi :: proc(target: u32) {
 	if target == 0 {
-		return false
+		return
 	}
 	nd := nodes[target]
 	#partial switch nd.kind {
 	case .Name:
-		return nd.a == name
+		native_bindings[nd.a] = NATIVE_BINDING_MULTI
 	case .Tuple_Display, .List_Display:
 		for e in list_get(nd.a) {
-			if native_target_hits(e, name) {
-				return true
-			}
+			native_mark_target_multi(e)
 		}
 	case .Starred:
-		return native_target_hits(nd.a, name)
+		native_mark_target_multi(nd.a)
 	}
-	return false
 }
 
-// The value of the one plain assignment `name = value` of the program, ok = false when the name is bound by anything else or more than once.
-native_single_binding :: proc(name: u32) -> (value: u32, ok: bool) {
-	count := 0
+// Single-pass precomputation of native_single_binding over the parsed AST (called once in ck_init before ck_copy_func clones bodies).
+native_bindings_build :: proc() {
+	if native_bindings == nil {
+		native_bindings = make(map[u32]u32)
+	} else {
+		clear(&native_bindings)
+	}
+	native_bindings_ready = true
 	for i in 1 ..< len(nodes) {
 		nd := nodes[i]
 		#partial switch nd.kind {
 		case .Assign:
-			hit := native_target_hits(nd.a, name)
 			extra := list_get(nd.c)
-			for t in extra {
-				if native_target_hits(t, name) {
-					hit = true
-				}
-			}
-			if hit {
-				if nodes[nd.a].kind == .Name && len(extra) == 0 {
-					count += 1
-					value = nd.b
+			if nd.a != 0 && nodes[nd.a].kind == .Name && len(extra) == 0 {
+				nm := nodes[nd.a].a
+				if _, exists := native_bindings[nm]; exists {
+					native_bindings[nm] = NATIVE_BINDING_MULTI
 				} else {
-					count += 2
+					native_bindings[nm] = nd.b
+				}
+			} else {
+				native_mark_target_multi(nd.a)
+				for t in extra {
+					native_mark_target_multi(t)
 				}
 			}
 		case .Ann_Assign, .Aug_Assign, .For:
-			if native_target_hits(nd.a, name) {
-				count += 2
-			}
+			native_mark_target_multi(nd.a)
 		case .Func_Def, .Class_Def:
-			if nd.a == name {
-				count += 2
-			}
+			native_bindings[nd.a] = NATIVE_BINDING_MULTI
 		case .Import:
 			words := list_get(nd.a)
 			for k := 0; k + 1 < len(words); k += 2 {
 				bound := words[k + 1] if words[k + 1] != 0 else words[k]
-				if bound == name {
-					count += 2
-				}
+				native_bindings[bound] = NATIVE_BINDING_MULTI
 			}
 		case .Import_From:
 			// a `from m import a` of a native core was rewritten into assignments (native_desugar_block): the node is no longer in the program
@@ -77,13 +77,22 @@ native_single_binding :: proc(name: u32) -> (value: u32, ok: bool) {
 			names := list_get(nd.c)
 			for k := 0; k + 1 < len(names); k += 2 {
 				bound := names[k + 1] if names[k + 1] != 0 else names[k]
-				if bound == name {
-					count += 2
-				}
+				native_bindings[bound] = NATIVE_BINDING_MULTI
 			}
 		}
 	}
-	return value, count == 1
+}
+
+// The value of the one plain assignment `name = value` of the program, ok = false when the name is bound by anything else or more than once.
+native_single_binding :: proc(name: u32) -> (value: u32, ok: bool) {
+	if !native_bindings_ready {
+		native_bindings_build()
+	}
+	v, found := native_bindings[name]
+	if !found || v == NATIVE_BINDING_MULTI {
+		return 0, false
+	}
+	return v, true
 }
 
 // The index in NATIVE_MODULES of the module whose attribute `n` is (`_random.Random`, or a module variable bound once to one), -1 otherwise.
