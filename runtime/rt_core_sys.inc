@@ -126,10 +126,59 @@ static rt_val sys_exit(rt_val *a, int64_t n)
     ntab_put((ntab **)&e.v.o->extra, rt_name_c("code"), code);
     rt_raise_val(e);
 }
+static rt_val sys_trace_fn = { RT_T_NONE, { 0 } };
+static rt_val sys_profile_fn = { RT_T_NONE, { 0 } };
+static int sys_hooks_rooted;
+
+static void sys_root_hooks(void)
+{
+    if (!sys_hooks_rooted) {
+        sys_hooks_rooted = 1;
+        rt_gc_add_root(&sys_trace_fn, sizeof sys_trace_fn);
+        rt_gc_add_root(&sys_profile_fn, sizeof sys_profile_fn);
+    }
+}
+
+static rt_val sys_settrace(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "settrace() takes exactly 1 argument (%lld given)", (long long)n);
+    sys_root_hooks();
+    sys_trace_fn = a[0];
+    return rt_val_none();
+}
+
+static rt_val sys_gettrace(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "gettrace() takes no arguments (%lld given)", (long long)n);
+    return sys_trace_fn;
+}
+
+static rt_val sys_setprofile(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "setprofile() takes exactly 1 argument (%lld given)", (long long)n);
+    sys_root_hooks();
+    sys_profile_fn = a[0];
+    return rt_val_none();
+}
+
+static rt_val sys_getprofile(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "getprofile() takes no arguments (%lld given)", (long long)n);
+    return sys_profile_fn;
+}
+
 SYS_FUNC(sysf_excepthook, sys_excepthook, "excepthook");
 SYS_FUNC(sysf_exc_info, sys_exc_info, "exc_info");
 SYS_FUNC(sysf_exception, sys_exception, "exception");
 SYS_FUNC(sysf_exit, sys_exit, "exit");
+SYS_FUNC(sysf_settrace, sys_settrace, "settrace");
+SYS_FUNC(sysf_gettrace, sys_gettrace, "gettrace");
+SYS_FUNC(sysf_setprofile, sys_setprofile, "setprofile");
+SYS_FUNC(sysf_getprofile, sys_getprofile, "getprofile");
+SYS_FUNC(sysf_settraceall, sys_settrace, "_settraceallthreads");
+SYS_FUNC(sysf_setprofileall, sys_setprofile, "_setprofileallthreads");
 
 static void nm_build_sys(rt_obj *m)
 {
@@ -165,6 +214,12 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "excepthook", sys_func_val(&sysf_excepthook));
     nm_set(m, "exc_info", sys_func_val(&sysf_exc_info));
     nm_set(m, "exception", sys_func_val(&sysf_exception));
+    nm_set(m, "settrace", sys_func_val(&sysf_settrace));
+    nm_set(m, "gettrace", sys_func_val(&sysf_gettrace));
+    nm_set(m, "setprofile", sys_func_val(&sysf_setprofile));
+    nm_set(m, "getprofile", sys_func_val(&sysf_getprofile));
+    nm_set(m, "_settraceallthreads", sys_func_val(&sysf_settraceall));
+    nm_set(m, "_setprofileallthreads", sys_func_val(&sysf_setprofileall));
     rt_val vi[5] = { rt_val_int(3), rt_val_int(15), rt_val_int(3), sys_cstr("final"), rt_val_int(0) };
     nm_set(m, "version_info", rt_val_tuple(rt_tuple_from(5, vi)));
     nm_set(m, "warnoptions", rt_val_list(rt_list_new()));
