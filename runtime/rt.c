@@ -20,6 +20,7 @@
 #include "rt_iterfn.c"
 #include "rt_gen.c"
 #include "rt_math.c"
+#include "rt_tstr.c"
 #include "rt_core.c"
 #include "rt_core_random.c"
 #include "rt_core_itertools.c"

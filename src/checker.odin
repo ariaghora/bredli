@@ -1270,6 +1270,7 @@ CK_NEW_BUILTINS := [?]struct {
 	{"__canopy_with_aenter", .With_Fn}, {"__canopy_with_aexit", .With_Fn}, {"__canopy_with_aexit_none", .With_Fn},
 	{"__canopy_aiter", .With_Fn}, {"__canopy_anext", .With_Fn}, {"__canopy_await", .Await},
 	{"__canopy_match_args", .With_Fn},
+	{"__canopy_interp", .With_Fn}, {"__canopy_template", .With_Fn},
 	{"frozendict", .Frozendict},
 	{"complex", .Complex_Cls},
 	{"super", .Super_Cls},
@@ -7986,7 +7987,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		}
 		return TY_VALUE
 	case .With_Fn:
-		args := ck_args(nd, name, 1, 2)
+		args := ck_args(nd, name, 1, 4)
 		for arg in args {
 			ck_expr(arg, false)
 		}

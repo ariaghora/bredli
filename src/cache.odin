@@ -74,6 +74,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_iterfn", "rt_iterfn.c", {"rt_iterfn.c", "rt_iterfn.inc", "rt_unpack.inc", "rt_f3.inc"}},
 	{"rt_gen", "rt_gen.c", {"rt_gen.c", "rt_gen.inc"}},
 	{"rt_math", "rt_math.c", {"rt_math.c", "rt_math.inc"}},
+	{"rt_tstr", "rt_tstr.c", {"rt_tstr.c", "rt_tstr.inc"}},
 	{"rt_core", "rt_core.c", {"rt_core.c", "rt_core.inc"}},
 	{"rt_core_random", "rt_core_random.c", {"rt_core_random.c", "rt_core_random.inc"}},
 	{"rt_core_itertools", "rt_core_itertools.c", {"rt_core_itertools.c", "rt_core_itertools.inc"}},

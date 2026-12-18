@@ -3306,6 +3306,12 @@ em_call :: proc(n: Node) -> string {
 		w0 := em_box(em_lower(wargs[0]), nodes[wargs[0]].type)
 		wname := intern_get(nodes[n.a].a)
 		wfn := fmt.tprintf("rt_%s", wname[len("__canopy_"):])
+		if len(wargs) == 4 {
+			w1 := em_box(em_lower(wargs[1]), nodes[wargs[1]].type)
+			w2 := em_box(em_lower(wargs[2]), nodes[wargs[2]].type)
+			w3 := em_box(em_lower(wargs[3]), nodes[wargs[3]].type)
+			return em_temp(TY_VALUE, fmt.tprintf("%s(%s, %s, %s, %s)", wfn, w0, w1, w2, w3))
+		}
 		if len(wargs) == 2 {
 			w1 := em_box(em_lower(wargs[1]), nodes[wargs[1]].type)
 			return em_temp(TY_BOOL if wname == "__canopy_with_exit" else TY_VALUE, fmt.tprintf("%s(%s, %s)", wfn, w0, w1))

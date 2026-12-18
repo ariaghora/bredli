@@ -535,18 +535,18 @@ fstring_field :: proc(l: ^Lexer, i0: int, q: u8, triple: bool, raw: bool, depth:
 	}
 }
 
-// A string prefix (`r`, `u`, `b`, `f`, `rb`, `br`, `fr`, `rf`, any case) -> its flags.
+// A string prefix (`r`, `u`, `b`, `f`, `t`, `rb`, `br`, `fr`, `rf`, `tr`, `rt`, any case) -> its flags.
 string_prefix :: proc(p: []byte) -> (raw: bool, fstr: bool, ok: bool) {
-	saw_b, saw_r, saw_u, saw_f: bool
+	saw_b, saw_r, saw_u, saw_f, saw_t: bool
 	for ch in p {
 		switch ch | 0x20 {
 		case 'b':
-			if saw_b || saw_u || saw_f {
+			if saw_b || saw_u || saw_f || saw_t {
 				return
 			}
 			saw_b = true
 		case 'u':
-			if saw_b || saw_u || saw_r || saw_f {
+			if saw_b || saw_u || saw_r || saw_f || saw_t {
 				return
 			}
 			saw_u = true
@@ -556,15 +556,20 @@ string_prefix :: proc(p: []byte) -> (raw: bool, fstr: bool, ok: bool) {
 			}
 			saw_r = true
 		case 'f':
-			if saw_f || saw_b || saw_u {
+			if saw_f || saw_t || saw_b || saw_u {
 				return
 			}
 			saw_f = true
+		case 't':
+			if saw_t || saw_f || saw_b || saw_u {
+				return
+			}
+			saw_t = true
 		case:
 			return
 		}
 	}
-	return saw_r, saw_f, true
+	return saw_r, saw_f || saw_t, true
 }
 
 brackets_match :: proc(open: u8, close: u8) -> bool {
@@ -833,19 +838,21 @@ lex :: proc(src: []byte, begin := 0, in_field := false) -> #soa[dynamic]Token {
 			pos = continuation(&l, pos)
 			continue
 		case is_ident_start(c):
-			// Name, or a string with a prefix (r, u, b, f, rb, br, fr, rf in any case)
+			// Name, or a string with a prefix (r, u, b, f, t, rb, br, fr, rf, tr, rt in any case)
 			j := pos
-			saw_b, saw_r, saw_u, saw_f, is_string: bool
+			saw_b, saw_r, saw_u, saw_f, saw_t, is_string: bool
 			for j < n {
 				lc := src[j] | 0x20
-				if lc == 'b' && !(saw_b || saw_u || saw_f) {
+				if lc == 'b' && !(saw_b || saw_u || saw_f || saw_t) {
 					saw_b = true
-				} else if lc == 'u' && !(saw_b || saw_u || saw_r || saw_f) {
+				} else if lc == 'u' && !(saw_b || saw_u || saw_r || saw_f || saw_t) {
 					saw_u = true
 				} else if lc == 'r' && !(saw_r || saw_u) {
 					saw_r = true
-				} else if lc == 'f' && !(saw_f || saw_b || saw_u) {
+				} else if lc == 'f' && !(saw_f || saw_t || saw_b || saw_u) {
 					saw_f = true
+				} else if lc == 't' && !(saw_t || saw_f || saw_b || saw_u) {
+					saw_t = true
 				} else {
 					break
 				}
@@ -857,8 +864,8 @@ lex :: proc(src: []byte, begin := 0, in_field := false) -> #soa[dynamic]Token {
 			}
 			if is_string {
 				l.str_start = start
-				l.in_fstring = saw_f
-				if saw_f {
+				l.in_fstring = saw_f || saw_t
+				if saw_f || saw_t {
 					pos = scan_fstring(&l, j, saw_r, 0)
 				} else {
 					pos = scan_plain_string(&l, j)

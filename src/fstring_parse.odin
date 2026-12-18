@@ -19,20 +19,25 @@ import "core:strings"
 // cannot be written in a program), the pieces are joined with `+`, adjacent plain and f-string literals are merged.
 
 Fs_Parts :: struct {
-	nodes: [dynamic]u32, // finished pieces: Str_Lit and field calls
-	lit:   strings.Builder, // the literal text since the last piece
+	nodes:     [dynamic]u32, // finished pieces: Str_Lit and field calls
+	lit:       strings.Builder, // the literal text since the last piece
+	t_strings: [dynamic]u32, // PEP 750 t-string literal segments
+	t_interps: [dynamic]u32, // PEP 750 t-string Interpolation calls
 }
 
 Fs_Ctx :: struct {
-	end: int, // offset in `source` of the end of the string body
-	raw: bool,
-	lx:  Lexer, // scan_plain_string / scan_fstring need one
+	end:     int, // offset in `source` of the end of the string body
+	raw:     bool,
+	is_tstr: bool,
+	lx:      Lexer, // scan_plain_string / scan_fstring need one
 }
 
 fs_new_parts :: proc() -> Fs_Parts {
 	return Fs_Parts {
 		nodes = make([dynamic]u32, 0, 8, context.temp_allocator),
 		lit = strings.builder_make(context.temp_allocator),
+		t_strings = make([dynamic]u32, 0, 8, context.temp_allocator),
+		t_interps = make([dynamic]u32, 0, 8, context.temp_allocator),
 	}
 }
 
@@ -51,6 +56,30 @@ fs_is_fstring :: proc(tok: int) -> bool {
 	return false
 }
 
+// Does the String token carry a `t` in its prefix (PEP 750 template string)?
+fs_is_tstring :: proc(tok: int) -> bool {
+	text := token_text(tok)
+	for j in 0 ..< len(text) {
+		c := text[j]
+		if c == '\'' || c == '"' {
+			return false
+		}
+		if c == 't' || c == 'T' {
+			return true
+		}
+	}
+	return false
+}
+
+// Build a PEP 750 Template node from accumulated t-string segments and interpolations.
+ts_join :: proc(ps: ^Fs_Parts, pos: u32) -> u32 {
+	append(&ps.t_strings, p_mk(.Str_Lit, pos, intern(strings.to_string(ps.lit))))
+	strings.builder_reset(&ps.lit)
+	strs_tup := p_mk(.Tuple_Display, pos, list_add(ps.t_strings[:]))
+	ips_tup := p_mk(.Tuple_Display, pos, list_add(ps.t_interps[:]))
+	callee := p_mk(.Name, pos, intern("__canopy_template"))
+	return p_mk(.Call, pos, callee, list_add([]u32{strs_tup, ips_tup}))
+}
 fs_flush :: proc(ps: ^Fs_Parts, pos: u32) {
 	if strings.builder_len(ps.lit) > 0 {
 		append(&ps.nodes, p_mk(.Str_Lit, pos, intern(strings.to_string(ps.lit))))
@@ -77,6 +106,15 @@ fs_is_space :: proc(c: u8) -> bool {
 
 // Adds the f-string token `tok` to ps.
 fs_token :: proc(tok: int, ps: ^Fs_Parts) {
+	fs_token_ex(tok, ps, false)
+}
+
+// Adds the t-string token `tok` to ps.
+ts_token :: proc(tok: int, ps: ^Fs_Parts) {
+	fs_token_ex(tok, ps, true)
+}
+
+fs_token_ex :: proc(tok: int, ps: ^Fs_Parts, is_tstr: bool) {
 	text := token_text(tok)
 	pos := int(p_tok_pos(tok))
 	raw := false
@@ -100,6 +138,7 @@ fs_token :: proc(tok: int, ps: ^Fs_Parts) {
 	c := Fs_Ctx {
 		end = pos + body_end,
 		raw = raw,
+		is_tstr = is_tstr,
 		lx = Lexer{src = source, str_start = pos},
 	}
 	fs_literal(&c, ps, pos + body_start, false)
@@ -276,6 +315,7 @@ fs_field :: proc(c: ^Fs_Ctx, ps: ^Fs_Parts, i0: int, depth: int) -> int {
 	if blank {
 		fatal(u32(i0), "f-string: valid expression required before '%c'", rune(source[e]))
 	}
+	expr_end := e
 	expr := fs_parse_expr(i0, e)
 	debug_text := ""
 	if source[e] == '=' {
@@ -312,7 +352,9 @@ fs_field :: proc(c: ^Fs_Ctx, ps: ^Fs_Parts, i0: int, depth: int) -> int {
 	spec_node := u32(0)
 	if e < c.end && source[e] == ':' {
 		sp := fs_new_parts()
-		e = fs_literal(c, &sp, e + 1, true, depth + 1)
+		spec_ctx := c^
+		spec_ctx.is_tstr = false
+		e = fs_literal(&spec_ctx, &sp, e + 1, true, depth + 1)
 		spec_node = fs_join(&sp, u32(i0))
 	}
 	if e >= c.end || source[e] != '}' {
@@ -326,6 +368,23 @@ fs_field :: proc(c: ^Fs_Ctx, ps: ^Fs_Parts, i0: int, depth: int) -> int {
 	}
 	if spec_node == 0 {
 		spec_node = p_mk(.Str_Lit, u32(i0), intern(""))
+	}
+	if c.is_tstr {
+		// Flush literal text (even if empty) so len(strings) == len(interpolations) + 1.
+		append(&ps.t_strings, p_mk(.Str_Lit, u32(i0), intern(strings.to_string(ps.lit))))
+		strings.builder_reset(&ps.lit)
+		expr_raw := p_mk(.Str_Lit, u32(i0), intern(string(source[i0:expr_end])))
+		conv_node: u32
+		switch conv {
+		case 1: conv_node = p_mk(.Str_Lit, u32(i0), intern("r"))
+		case 2: conv_node = p_mk(.Str_Lit, u32(i0), intern("s"))
+		case 3: conv_node = p_mk(.Str_Lit, u32(i0), intern("a"))
+		case:   conv_node = p_mk(.None_Lit, u32(i0))
+		}
+		callee := p_mk(.Name, u32(i0), intern("__canopy_interp"))
+		iargs := [4]u32{expr, expr_raw, conv_node, spec_node}
+		append(&ps.t_interps, p_mk(.Call, u32(i0), callee, list_add(iargs[:])))
+		return e + 1
 	}
 	fs_flush(ps, u32(i0))
 	callee := p_mk(.Name, u32(i0), intern("<format>"))

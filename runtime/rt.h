@@ -1121,6 +1121,8 @@ rt_val rt_iter_wrap(rt_iter it, int kind);                             /* enumer
 rt_val rt_zip_val(void);                                               /* zip(*iterables, strict=False) as a callable value */
 rt_val rt_with_enter(rt_val mgr);                                      /* with: mgr.__enter__() (TypeError when the protocol is missing) */
 rt_val rt_match_args(rt_val cls, rt_val npos);                         /* match class pattern: validate & return cls.__match_args__ (None for self-match builtins) */
+rt_val rt_interp(rt_val value, rt_val expr, rt_val conv, rt_val spec); /* PEP 750 t-string Interpolation (runtime/rt_tstr.inc) */
+rt_val rt_template(rt_val strings_tup, rt_val interps_tup);            /* PEP 750 t-string Template (runtime/rt_tstr.inc) */
 extern rt_class rt_coro_class, rt_agen_class;                          /* the classes `coroutine` and `async_generator` (runtime/rt_gen.inc) */
 rt_iter rt_await_iter(rt_val x);                                       /* await x: the iterator the awaiting frame delegates to */
 rt_val rt_agen_wrap(rt_val v);                                         /* `yield v` of an async generator: the value the driver unwraps */

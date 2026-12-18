@@ -707,10 +707,14 @@ p_parse_strings :: proc() -> u32 {
 	pos := p_pos()
 	ps := fs_new_parts()
 	has_f := false
+	has_t := false
 	n_bytes := 0
 	n_text := 0
 	for p_kind() == .String {
-		if fs_is_fstring(p_tok) {
+		if fs_is_tstring(p_tok) {
+			has_t = true
+			ts_token(p_tok, &ps)
+		} else if fs_is_fstring(p_tok) {
 			has_f = true
 			n_text += 1
 			fs_token(p_tok, &ps)
@@ -723,8 +727,14 @@ p_parse_strings :: proc() -> u32 {
 		}
 		p_advance()
 	}
+	if has_t && (n_bytes > 0 || n_text > 0) {
+		p_fail(pos, "cannot mix t-string literals with string or bytes literals")
+	}
 	if n_bytes > 0 && n_text > 0 {
 		p_fail(pos, "cannot mix bytes and nonbytes literals")
+	}
+	if has_t {
+		return ts_join(&ps, pos)
 	}
 	if !has_f {
 		if n_bytes > 0 {
