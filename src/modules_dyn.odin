@@ -20,6 +20,13 @@ rw_dyn_body: bool // the statements being rewritten are the body of a module tha
 
 rw_deferred:     int // > 0 while the body of a lambda or generator expression is rewritten: it runs later, not while the module is imported
 ld_partial_count: int // the number of ld_unbound_read helper functions made so far
+Ld_Pending_Dyn :: struct {
+	mi:         int,
+	insert_pos: int,
+}
+ld_pending_dyn:    [dynamic]Ld_Pending_Dyn
+ld_defer_func_dyn: bool
+ld_cur_out_len:    int
 
 // F7, a name read from a module that is still running (a circular import). A read at module level, in a module that runs in place inside the body of the
 // module it reads, happens while that module's body has stopped at the import: a name the module binds after the import statement is not bound yet.
@@ -246,6 +253,9 @@ ld_reaches :: proc(from: int, target: int, seen: ^map[int]bool) -> bool {
 	seen[from] = true
 	for stmt in ld_modules[from].sites {
 		for t in ld_sites[stmt].chain {
+			if ld_is_ancestor(t, from) {
+				continue
+			}
 			if ld_reaches(t, target, seen) {
 				return true
 			}
@@ -321,10 +331,11 @@ ld_flag_stmt :: proc(s: u32, names: ^[dynamic]u32) {
 // Rewrite the body of module `mi` into its init function and put the function (with the definitions and placeholders it needs) into ld_pre, where
 // the enclosing top-level statement of the flat program emits them in front of itself.
 ld_expand_dynamic :: proc(mi: int) {
-	if ld_modules[mi].dyn {
+	if ld_modules[mi].dyn && !ld_modules[mi].dyn_pending {
 		return
 	}
 	ld_modules[mi].dyn = true
+	ld_modules[mi].dyn_pending = false
 	ld_modules[mi].expanded = true
 	ld_modules[mi].expanding = true
 	ld_modules[mi].dyn_name = intern(fmt.aprintf("__canopy_init_m%d", ld_tag(mi)))
@@ -512,7 +523,16 @@ ld_visit_module_func :: proc(t: int, out: ^[dynamic]u32, pos: u32) {
 		if rec.expanded {
 			return
 		}
-		ld_expand_dynamic(t)
+		if ld_defer_func_dyn {
+			rec.dyn = true
+			rec.expanded = true
+			rec.dyn_pending = true
+			rec.dyn_name = intern(fmt.aprintf("__canopy_init_m%d", ld_tag(t)))
+			rec.dyn_flag = intern(fmt.aprintf("__canopy_started_m%d", ld_tag(t)))
+			append(&ld_pending_dyn, Ld_Pending_Dyn{mi = t, insert_pos = ld_cur_out_len})
+		} else {
+			ld_expand_dynamic(t)
+		}
 	}
 	append(out, ld_call_node(pos, rec.dyn_name))
 }

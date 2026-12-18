@@ -115,6 +115,7 @@ Loaded_Module :: struct {
 	cond_first:   bool, // the body was expanded at an import inside an if, loop or except block
 	hoist:        bool,
 	dyn:          bool, // the body is the function dyn_name, called by every import of the module (modules_dyn.odin)
+	dyn_pending:  bool, // reserved by a function-level import; body expansion deferred until enclosing module finishes
 	dyn_name:     u32,
 	dyn_flag:     u32,
 	has_all:      bool,
@@ -4117,12 +4118,18 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	saved_func := rw_in_func
 	saved_shadow := rw_shadow
 	saved_f := rw_f
+	saved_pending := ld_pending_dyn
+	saved_defer := ld_defer_func_dyn
+	saved_out_len := ld_cur_out_len
+	ld_pending_dyn = make([dynamic]Ld_Pending_Dyn, 0, 4, context.temp_allocator)
+	ld_defer_func_dyn = (depth == 0)
 	rw_mi = mi
 	rw_in_func = 0
 	rw_shadow = make([dynamic]u32, 0, 16)
 	rw_f = Rw_Fscope{}
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
+		ld_cur_out_len = len(out^)
 		ld_rw_top(stmt, out, depth)
 	}
 	rw_mi = saved_mi
@@ -4130,6 +4137,25 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	rw_shadow = saved_shadow
 	rw_f = saved_f
 	ld_modules[mi].expanding = false
+	pending := ld_pending_dyn
+	ld_pending_dyn = saved_pending
+	ld_defer_func_dyn = false
+	ld_cur_out_len = saved_out_len
+	shift := 0
+	for entry in pending {
+		if !ld_modules[entry.mi].dyn_pending {
+			continue
+		}
+		mark := len(ld_pre)
+		ld_expand_dynamic(entry.mi)
+		added := len(ld_pre) - mark
+		if added > 0 {
+			inject_at_elems(out, entry.insert_pos + shift, ..ld_pre[mark:])
+			shift += added
+			resize(&ld_pre, mark)
+		}
+	}
+	ld_defer_func_dyn = saved_defer
 }
 
 ld_finalize_sources :: proc() {
