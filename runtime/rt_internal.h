@@ -384,4 +384,156 @@ _Noreturn void pfs_error(int e, rt_val filename, rt_val filename2);
 void pfs_get_path(rt_val v, const char *fname, const char *argname, int allow_fd, pfs_path *out);
 rt_val tm_sleep(rt_val *a, int64_t n);
 
+/* ---------- rt_core_ast.c ---------- */
+enum {
+    RT_AST_AST = 0,
+    /* Abstract bases (1..12) */
+    RT_AST_MOD,
+    RT_AST_STMT,
+    RT_AST_EXPR,
+    RT_AST_EXPR_CONTEXT,
+    RT_AST_BOOLOP,
+    RT_AST_OPERATOR,
+    RT_AST_UNARYOP,
+    RT_AST_CMPOP,
+    RT_AST_EXCEPTHANDLER,
+    RT_AST_TYPE_IGNORE,
+    RT_AST_PATTERN,
+    RT_AST_TYPE_PARAM,
+    /* mod subclasses */
+    RT_AST_MODULE,
+    RT_AST_INTERACTIVE,
+    RT_AST_EXPRESSION,
+    RT_AST_FUNCTION_TYPE,
+    /* stmt subclasses */
+    RT_AST_FUNCTION_DEF,
+    RT_AST_ASYNC_FUNCTION_DEF,
+    RT_AST_CLASS_DEF,
+    RT_AST_RETURN,
+    RT_AST_DELETE,
+    RT_AST_ASSIGN,
+    RT_AST_TYPE_ALIAS,
+    RT_AST_AUG_ASSIGN,
+    RT_AST_ANN_ASSIGN,
+    RT_AST_FOR,
+    RT_AST_ASYNC_FOR,
+    RT_AST_WHILE,
+    RT_AST_IF,
+    RT_AST_WITH,
+    RT_AST_ASYNC_WITH,
+    RT_AST_MATCH,
+    RT_AST_RAISE,
+    RT_AST_TRY,
+    RT_AST_TRY_STAR,
+    RT_AST_ASSERT,
+    RT_AST_IMPORT,
+    RT_AST_IMPORT_FROM,
+    RT_AST_GLOBAL,
+    RT_AST_NONLOCAL,
+    RT_AST_EXPR_STMT,
+    RT_AST_PASS,
+    RT_AST_BREAK,
+    RT_AST_CONTINUE,
+    /* expr subclasses */
+    RT_AST_BOOL_OP,
+    RT_AST_NAMED_EXPR,
+    RT_AST_BIN_OP,
+    RT_AST_UNARY_OP,
+    RT_AST_LAMBDA,
+    RT_AST_IF_EXP,
+    RT_AST_DICT,
+    RT_AST_SET,
+    RT_AST_LIST_COMP,
+    RT_AST_SET_COMP,
+    RT_AST_DICT_COMP,
+    RT_AST_GENERATOR_EXP,
+    RT_AST_AWAIT,
+    RT_AST_YIELD,
+    RT_AST_YIELD_FROM,
+    RT_AST_COMPARE,
+    RT_AST_CALL,
+    RT_AST_FORMATTED_VALUE,
+    RT_AST_INTERPOLATION,
+    RT_AST_JOINED_STR,
+    RT_AST_TEMPLATE_STR,
+    RT_AST_CONSTANT,
+    RT_AST_ATTRIBUTE,
+    RT_AST_SUBSCRIPT,
+    RT_AST_STARRED,
+    RT_AST_NAME,
+    RT_AST_LIST,
+    RT_AST_TUPLE,
+    RT_AST_SLICE,
+    /* expr_context */
+    RT_AST_LOAD,
+    RT_AST_STORE,
+    RT_AST_DEL,
+    /* boolop */
+    RT_AST_AND,
+    RT_AST_OR,
+    /* operator */
+    RT_AST_ADD,
+    RT_AST_SUB,
+    RT_AST_MULT,
+    RT_AST_MAT_MULT,
+    RT_AST_DIV,
+    RT_AST_MOD_OP,
+    RT_AST_POW,
+    RT_AST_LSHIFT,
+    RT_AST_RSHIFT,
+    RT_AST_BIT_OR,
+    RT_AST_BIT_XOR,
+    RT_AST_BIT_AND,
+    RT_AST_FLOOR_DIV,
+    /* unaryop */
+    RT_AST_INVERT,
+    RT_AST_NOT,
+    RT_AST_UADD,
+    RT_AST_USUB,
+    /* cmpop */
+    RT_AST_EQ,
+    RT_AST_NOT_EQ,
+    RT_AST_LT,
+    RT_AST_LT_E,
+    RT_AST_GT,
+    RT_AST_GT_E,
+    RT_AST_IS,
+    RT_AST_IS_NOT,
+    RT_AST_IN,
+    RT_AST_NOT_IN,
+    /* excepthandler */
+    RT_AST_EXCEPT_HANDLER,
+    /* type_ignore */
+    RT_AST_TYPE_IGNORE_NODE,
+    /* pattern */
+    RT_AST_MATCH_VALUE,
+    RT_AST_MATCH_SINGLETON,
+    RT_AST_MATCH_SEQUENCE,
+    RT_AST_MATCH_MAPPING,
+    RT_AST_MATCH_CLASS,
+    RT_AST_MATCH_STAR,
+    RT_AST_MATCH_AS,
+    RT_AST_MATCH_OR,
+    /* type_param */
+    RT_AST_TYPE_VAR,
+    RT_AST_PARAM_SPEC,
+    RT_AST_TYPE_VAR_TUPLE,
+    /* direct AST concrete subclasses */
+    RT_AST_COMPREHENSION,
+    RT_AST_ARGUMENTS,
+    RT_AST_ARG,
+    RT_AST_KEYWORD,
+    RT_AST_ALIAS,
+    RT_AST_WITHITEM,
+    RT_AST_MATCH_CASE,
+    RT_AST_COUNT
+};
+
+void rt_ast_init_types(void);
+rt_class *rt_ast_class(int id);
+rt_val rt_ast_node_new(int id);
+void rt_ast_set_field(rt_val node, const char *name, rt_val val);
+void rt_ast_set_loc(rt_val node, int lineno, int col_offset, int end_lineno, int end_col_offset);
+bool rt_ast_is_node(rt_val v);
+
 #endif

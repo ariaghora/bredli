@@ -1097,6 +1097,7 @@ void rt_reg_mod__typing(void);
 void rt_reg_mod__struct(void);
 void rt_reg_mod__tokenize(void);
 void rt_reg_mod_unicodedata(void);
+void rt_reg_mod__ast(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with
@@ -1141,5 +1142,6 @@ rt_val rt_compile_fn_val(void);
 extern rt_class rt_nc__io__IOBase, rt_nc__io__RawIOBase, rt_nc__io__BufferedIOBase, rt_nc__io__TextIOBase;
 extern rt_class rt_nc_thread_local;
 extern rt_class rt_nc__collections_deque, rt_nc__collections_defaultdict;
+extern rt_class rt_nc__ast_AST;
 
 #endif
