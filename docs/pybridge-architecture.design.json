@@ -1,0 +1,1088 @@
+{
+  "format": 1,
+  "id": "ZzafFi1yGp",
+  "name": "Canopy + Opt-In libpython Bridge Architecture",
+  "modes": {},
+  "tokens": {
+    "color.bandBg": {"type": "color", "value": "#f8fafc"},
+    "color.bg": {"type": "color", "value": "#ffffff"},
+    "color.border": {"type": "color", "value": "#e2e8f0"},
+    "color.borderStrong": {"type": "color", "value": "#cbd5e1"},
+    "color.bridgeAccent": {"type": "color", "value": "#d97706"},
+    "color.bridgeBg": {"type": "color", "value": "#fffbeb"},
+    "color.bridgeBorder": {"type": "color", "value": "#fcd34d"},
+    "color.bridgeInk": {"type": "color", "value": "#92400e"},
+    "color.cardBg": {"type": "color", "value": "#ffffff"},
+    "color.connector": {"type": "color", "value": "#475569"},
+    "color.coreAccent": {"type": "color", "value": "#0284c7"},
+    "color.coreBg": {"type": "color", "value": "#f0f9ff"},
+    "color.coreBorder": {"type": "color", "value": "#7dd3fc"},
+    "color.coreInk": {"type": "color", "value": "#075985"},
+    "color.cpythonAccent": {"type": "color", "value": "#4f46e5"},
+    "color.cpythonBg": {"type": "color", "value": "#eef2ff"},
+    "color.cpythonBorder": {"type": "color", "value": "#a5b4fc"},
+    "color.cpythonInk": {"type": "color", "value": "#3730a3"},
+    "color.ink": {"type": "color", "value": "#0f172a"},
+    "color.inkMuted": {"type": "color", "value": "#475569"},
+    "color.inkSecondary": {"type": "color", "value": "#334155"},
+    "color.nativeAccent": {"type": "color", "value": "#059669"},
+    "color.nativeBg": {"type": "color", "value": "#ecfdf5"},
+    "color.nativeBorder": {"type": "color", "value": "#6ee7b7"},
+    "color.nativeInk": {"type": "color", "value": "#065f46"},
+    "font.mono": {"type": "fontFamily", "value": "JetBrains Mono"},
+    "font.sans": {"type": "fontFamily", "value": "Inter"}
+  },
+  "referenceEngine": "webkit",
+  "gridUnit": 4,
+  "fallbackFonts": ["Noto Sans JP", "Noto Color Emoji"],
+  "nodes": [
+    {
+      "type": "frame",
+      "id": "mPwqujIJib",
+      "name": "Architecture Diagram",
+      "fills": [{"type": "solid", "color": "#e2e8f0"}],
+      "canvas": true,
+      "children": [
+        {
+          "type": "frame",
+          "id": "RatVxItn52",
+          "name": "Canopy libpython Bridge Architecture",
+          "x": 40,
+          "y": 40,
+          "width": 1600,
+          "height": "hug",
+          "fills": [{"type": "solid", "color": "$color.bg"}],
+          "strokes": [{"paint": {"type": "solid", "color": "$color.borderStrong"}, "width": 1, "align": "inside"}],
+          "effects": [{"type": "shadow", "color": "#0f172a14", "x": 0, "y": 8, "blur": 24, "spread": 0}],
+          "layout": "flex",
+          "flexDirection": "column",
+          "gap": 20,
+          "padding": 32,
+          "alignItems": "stretch",
+          "cornerRadius": 16,
+          "children": [
+            {
+              "type": "frame",
+              "id": "WFhhd8MCQy",
+              "name": "Header",
+              "width": "fill",
+              "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": [0, 0, 1, 0], "align": "inside"}],
+              "layout": "flex",
+              "flexDirection": "row",
+              "padding": [0, 0, 12, 0],
+              "justifyContent": "space-between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "M3rYCMw2ML",
+                  "name": "Title Block",
+                  "layout": "flex",
+                  "flexDirection": "column",
+                  "gap": 4,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "hvDOEymaR1",
+                      "name": "Diagram Title",
+                      "runs": [{"text": "Canopy + Opt-In libpython Bridge Architecture"}],
+                      "style": {"fontFamily": "$font.sans", "fontSize": 28, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "-0.02em", "fills": [{"type": "solid", "color": "$color.ink"}]}
+                    },
+                    {
+                      "type": "text",
+                      "id": "DWDYVJbAs5",
+                      "name": "Diagram Subtitle",
+                      "runs": [{"text": "Pure Python compiles to standalone ISO C11; third-party CPython C-API wheels (.so/.pyd) cross a thin opt-in boundary"}],
+                      "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 400, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkMuted"}]}
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "b0nXMgFFNP",
+                  "name": "Legend",
+                  "fills": [{"type": "solid", "color": "$color.bandBg"}],
+                  "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+                  "layout": "flex",
+                  "flexDirection": "row",
+                  "gap": 16,
+                  "padding": [8, 16],
+                  "alignItems": "center",
+                  "cornerRadius": 8,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "8pCJr6MeGN",
+                      "name": "Legend Native",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "M4IfGrNYdl",
+                          "name": "Dot Native",
+                          "width": 12,
+                          "height": 12,
+                          "fills": [{"type": "solid", "color": "$color.nativeAccent"}],
+                          "cornerRadius": 4
+                        },
+                        {
+                          "type": "text",
+                          "id": "UBGgerKDup",
+                          "name": "Label Native",
+                          "runs": [{"text": "Canopy Native C11"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ITCOzvBvMF",
+                      "name": "Legend Cores",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "ybXthbHz8X",
+                          "name": "Dot Cores",
+                          "width": 12,
+                          "height": 12,
+                          "fills": [{"type": "solid", "color": "$color.coreAccent"}],
+                          "cornerRadius": 4
+                        },
+                        {
+                          "type": "text",
+                          "id": "s6HK3zcwTr",
+                          "name": "Label Cores",
+                          "runs": [{"text": "Stdlib C Cores"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "IZ20grf6g2",
+                      "name": "Legend Bridge",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "5OlqV4gqES",
+                          "name": "Dot Bridge",
+                          "width": 12,
+                          "height": 12,
+                          "fills": [{"type": "solid", "color": "$color.bridgeAccent"}],
+                          "cornerRadius": 4
+                        },
+                        {
+                          "type": "text",
+                          "id": "OrUJAdSlTJ",
+                          "name": "Label Bridge",
+                          "runs": [{"text": "Opt-In Bridge (--pybridge)"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "0KRl1ayU0S",
+                      "name": "Legend CPython",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "m357Zxsgh9",
+                          "name": "Dot CPython",
+                          "width": 12,
+                          "height": 12,
+                          "fills": [{"type": "solid", "color": "$color.cpythonAccent"}],
+                          "cornerRadius": 4
+                        },
+                        {
+                          "type": "text",
+                          "id": "caGOfon0r2",
+                          "name": "Label CPython",
+                          "runs": [{"text": "Embedded libpython"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ZsQmDv4yMh",
+              "name": "Band 1 — Compile-Time Pipeline \u0026 Import Classification",
+              "width": "fill",
+              "fills": [{"type": "solid", "color": "$color.bandBg"}],
+              "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+              "layout": "flex",
+              "flexDirection": "column",
+              "gap": 16,
+              "padding": 20,
+              "alignItems": "stretch",
+              "cornerRadius": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "WlbK7YPf6d",
+                  "name": "BAND 1 Header",
+                  "width": "fill",
+                  "layout": "flex",
+                  "flexDirection": "row",
+                  "justifyContent": "space-between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "5DxSKGfWZn",
+                      "name": "BAND 1 Title Group",
+                      "layout": "flex",
+                      "flexDirection": "row",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "lcNVaiI8hd",
+                          "name": "BAND 1 Badge",
+                          "fills": [{"type": "solid", "color": "$color.ink"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "r33mF3YaCk",
+                              "name": "BAND 1 Badge Text",
+                              "runs": [{"text": "BAND 1"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "joa9Qeu9eW",
+                          "name": "BAND 1 Title",
+                          "runs": [{"text": "Compile-Time Pipeline \u0026 Import Classification"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 16, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "ipvYD0gX3X",
+                      "name": "BAND 1 Hint",
+                      "runs": [{"text": "Static module classification keeps default builds 100% standalone"}],
+                      "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 500, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkMuted"}]}
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "nhdAPM0TZS",
+                  "name": "Band 1 Diagram Canvas",
+                  "width": 1496,
+                  "height": 344,
+                  "layout": "free",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "YnrHdxLdk7",
+                      "name": "Python Source (.py)",
+                      "x": 0,
+                      "y": 100,
+                      "width": 184,
+                      "height": 144,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.borderStrong"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "lVNdYRCEko",
+                          "name": "Source Header",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "hpy1vsZUnI",
+                              "name": "Source Icon",
+                              "width": 16,
+                              "height": 16,
+                              "strokes": [{"paint": {"type": "solid", "color": "#059669"}, "width": 2, "align": "center"}],
+                              "d": "M4 12.15L4 4C4 2.895 4.895 2 6 2L14 2C14.64 1.998 15.254 2.253 15.706 2.706L19.294 6.294C19.747 6.746 20.002 7.36 20 8L20 20C20 21.105 19.105 22 18 22L14.65 22M14 2L14 7C14 7.552 14.448 8 15 8L20 8M5 16L2 19L5 22M9 22L12 19L9 16",
+                              "viewBox": [0, 0, 24, 24],
+                              "source": "lucide/file-code-2"
+                            },
+                            {
+                              "type": "text",
+                              "id": "FxH5RXTkGA",
+                              "name": "Source Title",
+                              "runs": [{"text": "Python Source"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "RygdcnQ3x2",
+                          "name": "Source Ext Pill",
+                          "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 6,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "It41DwDyOn",
+                              "name": "Source Ext Pill Text",
+                              "runs": [{"text": "*.py"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "R5zLjyJryE",
+                          "name": "Source Detail",
+                          "width": "fill",
+                          "runs": [{"text": "Application code, route handlers \u0026 import graph"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkMuted"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "hLBrS5ZP6Q",
+                      "name": "Canopy Compiler (Odin)",
+                      "x": 224,
+                      "y": 56,
+                      "width": 220,
+                      "height": 232,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "MYbwb5Ttdt",
+                          "name": "Compiler Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "OLKnoRUNTG",
+                              "name": "Compiler Title",
+                              "runs": [{"text": "Canopy Compiler"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Tinity8esd",
+                              "name": "Odin Badge",
+                              "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "kylvgFMAM0",
+                                  "name": "Odin Badge Text",
+                                  "runs": [{"text": "Odin"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "VOMBUY5jeW",
+                          "name": "Stage 1. Lexer",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.bandBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [8, 12],
+                          "alignItems": "center",
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "7y9lk9UtOl",
+                              "name": "1. Lexer Label",
+                              "runs": [{"text": "1. Lexer"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "zjEVZj3bhy",
+                          "name": "Stage 2. Parser",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.bandBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [8, 12],
+                          "alignItems": "center",
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "tjlqw2gntI",
+                              "name": "2. Parser Label",
+                              "runs": [{"text": "2. Parser"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "J8AyhnQy4Y",
+                          "name": "Stage 3. Type Checker",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.bandBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [8, 12],
+                          "alignItems": "center",
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "EPBjkDNCjm",
+                              "name": "3. Type Checker Label",
+                              "runs": [{"text": "3. Type Checker"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "QjSLRktQHp",
+                          "name": "Stage 4. ISO C11 Emitter",
+                          "width": "fill",
+                          "fills": [{"type": "solid", "color": "$color.bandBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.border"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [8, 12],
+                          "alignItems": "center",
+                          "cornerRadius": 8,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "pnW7UTkvo1",
+                              "name": "4. ISO C11 Emitter Label",
+                              "runs": [{"text": "4. ISO C11 Emitter"}],
+                              "style": {"fontFamily": "$font.mono", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "cPa3ioi6uC",
+                      "name": "Module Loader (3-Way Classification)",
+                      "x": 484,
+                      "y": 92,
+                      "width": 196,
+                      "height": 160,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.ink"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "b8nHaFcwBD",
+                          "name": "Loader Header",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "gap": 8,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "path",
+                              "id": "SL8MEoqWJ0",
+                              "name": "Fork Icon",
+                              "width": 16,
+                              "height": 16,
+                              "strokes": [{"paint": {"type": "solid", "color": "#0f172a"}, "width": 2, "align": "center"}],
+                              "d": "M9 18C9 19.657 10.343 21 12 21C13.657 21 15 19.657 15 18C15 16.343 13.657 15 12 15C10.343 15 9 16.343 9 18ZM3 6C3 7.657 4.343 9 6 9C7.657 9 9 7.657 9 6C9 4.343 7.657 3 6 3C4.343 3 3 4.343 3 6ZM15 6C15 7.657 16.343 9 18 9C19.657 9 21 7.657 21 6C21 4.343 19.657 3 18 3C16.343 3 15 4.343 15 6ZM18 9L18 11C18 11.6 17.6 12 17 12L7 12C6.4 12 6 11.6 6 11L6 9M12 12L12 15",
+                              "viewBox": [0, 0, 24, 24],
+                              "source": "lucide/git-fork"
+                            },
+                            {
+                              "type": "text",
+                              "id": "ik4dYNy5o6",
+                              "name": "Loader Title",
+                              "runs": [{"text": "Module Loader"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "AOkoMxktfY",
+                          "name": "3-Way Badge",
+                          "fills": [{"type": "solid", "color": "$color.bandBg"}],
+                          "strokes": [{"paint": {"type": "solid", "color": "$color.borderStrong"}, "width": 1, "align": "inside"}],
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "padding": [4, 8],
+                          "alignItems": "center",
+                          "cornerRadius": 6,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "JZd2vxeGto",
+                              "name": "3-Way Badge Text",
+                              "runs": [{"text": "3-WAY CLASSIFICATION"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "S1nA8dIGJa",
+                          "name": "Loader Detail",
+                          "width": "fill",
+                          "runs": [{"text": "Resolves every import to native C11, stdlib core, or opt-in wheel bridge"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkMuted"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "8Eha7jBAop",
+                      "name": "Class 1 — Pure Python \u0026 CPython Lib/",
+                      "x": 736,
+                      "y": 0,
+                      "width": 368,
+                      "height": 100,
+                      "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "sJJ6uY6cuQ",
+                          "name": "Pure Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "iEX58n9cx1",
+                              "name": "Pure Title",
+                              "runs": [{"text": "Pure Python \u0026 CPython Lib/"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "57PyGGUOOt",
+                              "name": "Pure Output Pill",
+                              "fills": [{"type": "solid", "color": "#ffffff"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "OOlDrwStu6",
+                                  "name": "Pure Output Pill Text",
+                                  "runs": [{"text": "cached *.o"}],
+                                  "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "18QBgIzfOD",
+                          "name": "Pure Desc",
+                          "width": "fill",
+                          "runs": [{"text": "Compiled directly to cached ISO C11 object files (.o) with unboxed numeric paths \u0026 zero Python runtime."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "zoKK7v9SuL",
+                      "name": "Class 2 — Stdlib C Cores",
+                      "x": 736,
+                      "y": 112,
+                      "width": 368,
+                      "height": 100,
+                      "fills": [{"type": "solid", "color": "$color.coreBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.coreBorder"}, "width": 1.5, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "iuWtbcrHAU",
+                          "name": "Core Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "HuHdVK0Lo4",
+                              "name": "Core Title",
+                              "runs": [{"text": "Stdlib C Cores"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.coreInk"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Xh8w0PQph7",
+                              "name": "Core Output Pill",
+                              "fills": [{"type": "solid", "color": "#ffffff"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.coreBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "rxyZzw52GE",
+                                  "name": "Core Output Pill Text",
+                                  "runs": [{"text": "rt_core_*.o"}],
+                                  "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.coreInk"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "wdx6NvPttj",
+                          "name": "Core Desc",
+                          "width": "fill",
+                          "runs": [{"text": "_io, _sre, cmath, _socket, ... implemented as modular C11 runtime units linked on demand."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "uI2qVEfdv5",
+                      "name": "Class 3 — Third-Party C-API Wheels",
+                      "x": 736,
+                      "y": 224,
+                      "width": 368,
+                      "height": 120,
+                      "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 1.5, "align": "inside", "dash": [6, 4]}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 12,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "E7m8c9JIeE",
+                          "name": "Wheel Header",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "KfhqSV1vOI",
+                              "name": "Wheel Title",
+                              "runs": [{"text": "Third-Party C-API Wheels (.so / .pyd)"}],
+                              "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                            },
+                            {
+                              "type": "frame",
+                              "id": "IA5aFIeCMK",
+                              "name": "Wheel Output Pill",
+                              "fills": [{"type": "solid", "color": "#ffffff"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "Fx3Y0y6eio",
+                                  "name": "Wheel Output Pill Text",
+                                  "runs": [{"text": "rt_pybridge.o"}],
+                                  "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "1cWgMDF2hb",
+                          "name": "Wheel Desc",
+                          "width": "fill",
+                          "runs": [{"text": "pydantic_core, numpy, asyncpg → bridged ONLY when --pybridge is enabled."}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 600, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        },
+                        {
+                          "type": "text",
+                          "id": "vv4xsxCol2",
+                          "name": "Wheel Fallback",
+                          "width": "fill",
+                          "runs": [{"text": "Without --pybridge: compile error or try/except ImportError fallback"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.4, "textWrap": "pretty", "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "xBVXRaaAiv",
+                      "name": "Default Build (no --pybridge)",
+                      "x": 1172,
+                      "y": 8,
+                      "width": 324,
+                      "height": 152,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "VTmVDhk6wP",
+                          "name": "Default Build Top",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "pGGHvH7eNw",
+                              "name": "Default Tag",
+                              "fills": [{"type": "solid", "color": "$color.nativeAccent"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "M4kCoENOtX",
+                                  "name": "Default Tag Text",
+                                  "runs": [{"text": "DEFAULT BUILD"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "juUzlOi0tQ",
+                              "name": "No Flag Pill",
+                              "fills": [{"type": "solid", "color": "$color.nativeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.nativeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "npApj0ZgAd",
+                                  "name": "No Flag Pill Text",
+                                  "runs": [{"text": "no --pybridge"}],
+                                  "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.nativeInk"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "wVOWr8T6fr",
+                          "name": "Default Title",
+                          "runs": [{"text": "51 KB Standalone Binary"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                        },
+                        {
+                          "type": "text",
+                          "id": "St67OHxNvm",
+                          "name": "Default Body",
+                          "width": "fill",
+                          "runs": [{"text": "• Linker dead-strips rt_pybridge.o\n• Zero libpython dependency\n• Single self-contained native executable"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.5, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "sjS6XxZ8fh",
+                      "name": "Opt-In --pybridge Build",
+                      "x": 1172,
+                      "y": 184,
+                      "width": 324,
+                      "height": 156,
+                      "fills": [{"type": "solid", "color": "$color.cardBg"}],
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2, "align": "inside"}],
+                      "layout": "flex",
+                      "flexDirection": "column",
+                      "gap": 8,
+                      "padding": 16,
+                      "cornerRadius": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "15akQqiXv8",
+                          "name": "Opt-In Build Top",
+                          "width": "fill",
+                          "layout": "flex",
+                          "flexDirection": "row",
+                          "justifyContent": "space-between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "nWU4fA2rWH",
+                              "name": "Opt-In Tag",
+                              "fills": [{"type": "solid", "color": "$color.bridgeAccent"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "vjsQZnxOOD",
+                                  "name": "Opt-In Tag Text",
+                                  "runs": [{"text": "OPT-IN BUILD"}],
+                                  "style": {"fontFamily": "$font.sans", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "letterSpacing": "0.04em", "fills": [{"type": "solid", "color": "#ffffff"}]}
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "NxmFQD3cD9",
+                              "name": "Flag Pill",
+                              "fills": [{"type": "solid", "color": "$color.bridgeBg"}],
+                              "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeBorder"}, "width": 1, "align": "inside"}],
+                              "layout": "flex",
+                              "flexDirection": "row",
+                              "padding": [4, 8],
+                              "alignItems": "center",
+                              "cornerRadius": 6,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "0x1uTyZENp",
+                                  "name": "Flag Pill Text",
+                                  "runs": [{"text": "--pybridge"}],
+                                  "style": {"fontFamily": "$font.mono", "fontSize": 10, "fontWeight": 700, "lineHeight": 1.2, "fills": [{"type": "solid", "color": "$color.bridgeInk"}]}
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "xFPNmR2vnT",
+                          "name": "Opt-In Title",
+                          "runs": [{"text": "Native Binary + dlopen(\"libpython\")"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 14, "fontWeight": 700, "lineHeight": 1.4, "fills": [{"type": "solid", "color": "$color.ink"}]}
+                        },
+                        {
+                          "type": "text",
+                          "id": "0vZozBga28",
+                          "name": "Opt-In Body",
+                          "width": "fill",
+                          "runs": [{"text": "• Links cached *.o + rt_core_*.o + rt_pybridge.o\n• Lazily dlopen(\"libpython\") at runtime\n• Loads precompiled C-API wheels seamlessly"}],
+                          "style": {"fontFamily": "$font.sans", "fontSize": 12, "fontWeight": 400, "lineHeight": 1.5, "fills": [{"type": "solid", "color": "$color.inkSecondary"}]}
+                        }
+                      ]
+                    },
+                    {
+                      "type": "path",
+                      "id": "du20svHjG2",
+                      "name": "Arrow Source to Compiler",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": {"at": "right", "to": "YnrHdxLdk7"},
+                      "to": {"at": "left", "to": "hLBrS5ZP6Q"},
+                      "route": "straight",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "bDe7ebaC61",
+                      "name": "Arrow Compiler to Loader",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.connector"}, "width": 2, "align": "center"}],
+                      "from": {"at": "right", "to": "hLBrS5ZP6Q"},
+                      "to": {"at": "left", "to": "cPa3ioi6uC"},
+                      "route": "straight",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "pbtqfmt24i",
+                      "name": "Arrow Loader to Pure",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2, "align": "center"}],
+                      "from": {"at": [1, 0.25], "to": "cPa3ioi6uC"},
+                      "to": {"at": "left", "to": "8Eha7jBAop"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "4hf2fcIJDm",
+                      "name": "Arrow Loader to Cores",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.coreAccent"}, "width": 2, "align": "center"}],
+                      "from": {"at": [1, 0.5], "to": "cPa3ioi6uC"},
+                      "to": {"at": "left", "to": "zoKK7v9SuL"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "DWHDkSGicl",
+                      "name": "Arrow Loader to Wheels",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2, "align": "center", "dash": [5, 4]}],
+                      "from": {"at": [1, 0.75], "to": "cPa3ioi6uC"},
+                      "to": {"at": "left", "to": "uI2qVEfdv5"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "ahGEPS8HKR",
+                      "name": "Arrow Pure to Default",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.nativeAccent"}, "width": 2, "align": "center"}],
+                      "from": {"at": "right", "to": "8Eha7jBAop"},
+                      "to": {"at": [0, 0.3], "to": "xBVXRaaAiv"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "D8xs2Q9jIa",
+                      "name": "Arrow Core to Default",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.coreAccent"}, "width": 2, "align": "center"}],
+                      "from": {"at": [1, 0.35], "to": "zoKK7v9SuL"},
+                      "to": {"at": [0, 0.75], "to": "xBVXRaaAiv"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "qq5cpPgLek",
+                      "name": "Arrow Core to Opt-In",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.coreAccent"}, "width": 2, "align": "center"}],
+                      "from": {"at": [1, 0.7], "to": "zoKK7v9SuL"},
+                      "to": {"at": [0, 0.25], "to": "sjS6XxZ8fh"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    },
+                    {
+                      "type": "path",
+                      "id": "aubb6pFOFt",
+                      "name": "Arrow Wheel to Opt-In",
+                      "strokes": [{"paint": {"type": "solid", "color": "$color.bridgeAccent"}, "width": 2.5, "align": "center", "dash": [6, 4]}],
+                      "from": {"at": "right", "to": "uI2qVEfdv5"},
+                      "to": {"at": [0, 0.65], "to": "sjS6XxZ8fh"},
+                      "route": "orthogonal",
+                      "markerStart": "none",
+                      "markerEnd": "triangle"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
