@@ -1113,6 +1113,7 @@ check :: proc() {
 		free_all(context.temp_allocator)
 		ck_check_module()
 		free_all(context.temp_allocator)
+		ck_collect_lib_global_targets()
 		for i := 0; i < len(ck_funcs); i += 1 {
 			ck_check_func(i)
 			free_all(context.temp_allocator)
@@ -2673,6 +2674,21 @@ ck_check_module :: proc() {
 	for stmt in list_get(nodes[module_root].a) {
 		ck_top_pos = nodes[stmt].pos
 		ck_stmt(stmt)
+	}
+}
+
+// In CPython Lib / third-party modules, a function may declare `global x` and assign it
+// (e.g. Lib/_colorize.py's `set_theme` -> `global _theme; _theme = t`) without a top-level
+// assignment. Register those globals before Pass 3 so sibling functions can read them.
+ck_collect_lib_global_targets :: proc() {
+	for i := 1; i < len(nodes); i += 1 {
+		nd := nodes[i]
+		if nd.kind == .Name && .Global_Target in nd.flags && ld_pos_is_lib_or_tp(nd.pos) {
+			if _, found := ck_globals[nd.a]; !found {
+				sym := sym_add(Symbol{name = nd.a, kind = .Global, node = u32(i), type = TY_VALUE, needs_set_flag = true})
+				ck_globals[nd.a] = sym
+			}
+		}
 	}
 }
 
