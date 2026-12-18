@@ -1780,6 +1780,8 @@ ck_closure_walk :: proc(n: u32, bound: ^map[u32]bool) {
 }
 ck_builtin_value_lambda :: proc(n: u32) -> bool {
 	switch intern_get(nodes[n].a) {
+	case "globals":
+		return ck_value_lambda(n, 0)
 	case "repr", "len", "abs", "ord", "chr", "id", "hash", "callable", "iter", "bin", "oct", "hex", "ascii", "dir":
 		return ck_value_lambda(n, 1)
 	case "zip":
@@ -7599,6 +7601,11 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 	case .Hasattr, .Getattr, .Setattr, .Delattr:
 		return ck_attr_builtin(n, b, name)
 	case .Globals:
+		if ld_pos_is_lib_or_tp(nd.pos) {
+			ck_args(nd, name, 0, 0)
+			ck_mark_eval_globals()
+			return TY_DICT
+		}
 		fatal(nd.pos, "globals() is only supported as globals()[name]")
 	case .Range:
 		// range(...) anywhere else is a range value (type Value): the call arguments are checked as for a loop

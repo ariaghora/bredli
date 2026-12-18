@@ -2325,6 +2325,26 @@ void rt_globals_delitem(rt_val key)
     rt_globals_del(*key.v.s);
 }
 
+rt_dict *rt_globals_dict(void)
+{
+    rt_dict *d = rt_dict_new();
+    rt_dict_set(d, cstr_val("__name__"), cstr_val("__main__"));
+    rt_dict_set(d, cstr_val("__package__"), rt_val_none());
+    rt_dict_set(d, cstr_val("__spec__"), rt_val_none());
+    for (int64_t i = 0; i < g_cap; i++) {
+        if (!g_tab[i].name || !g_is_bound(&g_tab[i])) continue;
+        rt_dict_set(d, rt_val_str(g_tab[i].name->s), *g_tab[i].slot);
+    }
+    if (g_extra) {
+        for (int64_t i = 0; i < g_extra->nent; i++) {
+            const rt_dict_entry *e = &g_extra->ent[i];
+            if (e->key.tag == RT_T_DUMMY) continue;
+            rt_dict_set(d, e->key, e->value);
+        }
+    }
+    return d;
+}
+
 rt_val rt_match_args(rt_val cls, rt_val npos_v)
 {
     int64_t npos = rt_val_as_int(npos_v);

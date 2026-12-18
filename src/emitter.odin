@@ -3207,6 +3207,8 @@ em_call :: proc(n: Node) -> string {
 		return em_temp(TY_STR, fmt.tprintf("rt_chr(%s)", arg))
 	case .Hasattr, .Getattr, .Setattr, .Delattr:
 		return emc_attr_builtin(n)
+	case .Globals:
+		return em_temp(TY_DICT, "rt_globals_dict()")
 	case .Exc_Class:
 		cls := intern_get(nodes[n.a].a)
 		if len(args) == 0 {

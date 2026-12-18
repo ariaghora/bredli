@@ -932,6 +932,7 @@ rt_val rt_globals_getitem(rt_val key);                                   /* glob
 void rt_globals_setitem(rt_val key, rt_val v);                           /* globals()[key] = v: key must be a str (else NotImplementedError) */
 rt_bool rt_globals_contains(rt_val key);                                 /* key in globals() */
 void rt_globals_delitem(rt_val key);                                     /* del globals()[key]: KeyError */
+rt_dict *rt_globals_dict(void);                                          /* snapshot dict of globals() for Lib/third-party */
 
 /* ---------- math (milestone 4, runtime/rt_math.inc: native core, port of CPython's C mathmodule.c) ---------- */
 
