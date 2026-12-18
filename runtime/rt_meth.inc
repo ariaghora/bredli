@@ -16,7 +16,7 @@ static const char *const list_impl[] = { "__contains__", "__delitem__", "__getit
 static const char *const tuple_impl[] = { "__contains__", "__getitem__", "__len__", "count", "index", NULL };
 static const char *const dict_impl[] = { "__contains__", "__delitem__", "__getitem__", "__len__", "__setitem__", "clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values", NULL };
 static const char *const str_impl[] = {
-    "__contains__", "__getitem__", "__len__", "capitalize", "casefold", "center", "count", "endswith", "expandtabs", "find", "format", "index", "isalnum", "isalpha", "isascii", "isdecimal",
+    "__contains__", "__eq__", "__getitem__", "__len__", "capitalize", "casefold", "center", "count", "endswith", "expandtabs", "find", "format", "index", "isalnum", "isalpha", "isascii", "isdecimal",
     "isdigit", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip",
     "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
     "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
@@ -119,7 +119,7 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
 /* ---------- bound builtin methods as values: x.count, [].append, 'a'.join ---------- */
 
 #define BM_NAMES(X) \
-    X(__contains__) X(__delitem__) X(__getitem__) X(__len__) X(__setitem__) \
+    X(__contains__) X(__delitem__) X(__eq__) X(__getitem__) X(__len__) X(__setitem__) \
     X(add) X(discard) X(append) X(as_integer_ratio) X(bit_count) X(bit_length) X(center) X(clear) X(conjugate) X(copy) X(count) X(decode) X(endswith) X(expandtabs) \
     X(extend) X(fromkeys) X(find) X(format) X(get) X(index) X(insert) X(is_integer) X(isascii) X(isspace) X(items) X(join) X(keys) X(ljust) X(lower) \
     X(lstrip) X(partition) X(pop) X(popitem) X(remove) X(removeprefix) X(removesuffix) X(replace) X(reverse) X(rfind) X(rindex) X(rjust) \
@@ -1470,6 +1470,11 @@ bool builtin_method_call(rt_val recv, const char *name, rt_val *args, int64_t na
     if (IS("__contains__") && (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY)) {
         need_args(tag_name(recv), name, nargs, 1, 1);
         *out = rt_val_bool(rt_val_contains(recv, args[0]));
+        return true;
+    }
+    if (IS("__eq__") && recv.tag == RT_T_STR) {
+        need_args("str", name, nargs, 1, 1);
+        *out = args[0].tag == RT_T_STR ? rt_val_bool(rt_val_eq(recv, args[0])) : rt_not_implemented();
         return true;
     }
     if (IS("__len__") && (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY)) {
