@@ -130,6 +130,7 @@ Loaded_Module :: struct {
 	rename:       map[u32]u32,
 	exports:      map[u32]Ld_Export,
 	export_order: [dynamic]u32,
+	dyn_attrs:    map[u32]bool, // attributes dynamically assigned onto this module from outside (`mod.x = val`)
 	user_aliases: map[u32]int,
 	defined:      map[u32]bool,
 	native_absent: map[u32]bool, // names bound by `from <native module> import name` where the module has no such attribute (the import raises ImportError)
@@ -3271,6 +3272,12 @@ rw_module_attr :: proc(n: u32, target: int) {
 		nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = nd.b}
 		return
 	}
+	if ld_modules[target].dyn_attrs[nd.b] {
+		mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mod")})
+		rw_module_value(mod_call, target)
+		nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = nd.b}
+		return
+	}
 	if exp, found := ld_modules[target].exports[nd.b]; found {
 		nodes[n] = Node{kind = .Name, pos = nd.pos, a = exp.mangled}
 		return
@@ -3389,7 +3396,7 @@ rw_expr :: proc(n: u32) {
 		if nd.c != 0 { rw_expr(nd.c) }
 	case .Attribute:
 		if target, is_module := rw_module_ref(nd.a); is_module {
-			is_meta := nd.b == u32(Name_Id.Dunder_Name) || nd.b == intern("__package__")
+			is_meta := nd.b == u32(Name_Id.Dunder_Name) || nd.b == intern("__package__") || nd.b == intern("__file__") || nd.b == intern("__dict__")
 			if !is_meta && rw_attr_unbound(target, nd.b) {
 				read := ld_unbound_read(nd.pos, ld_attr_text(ld_modules[target], nd.b, true))
 				nodes[n] = nodes[read]
@@ -3941,6 +3948,22 @@ rw_globals_pop :: proc(s: u32) -> u32 {
 	return node_add(Node{kind = .Name, pos = key.pos, a = key.a})
 }
 
+rw_assign_target :: proc(t: u32) {
+	nd := nodes[t]
+	if nd.kind == .Attribute {
+		if target, is_module := rw_module_ref(nd.a); is_module {
+			if _, found := ld_modules[target].exports[nd.b]; !found {
+				ld_modules[target].dyn_attrs[nd.b] = true
+				mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mod")})
+				rw_module_value(mod_call, target)
+				nodes[t] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = nd.b}
+				return
+			}
+		}
+	}
+	rw_expr(t)
+}
+
 rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: bool) {
 	if n == 0 {
 		return
@@ -3959,9 +3982,9 @@ rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: b
 			append(out, node_add(Node{kind = .Pass, pos = nd.pos}))
 			return
 		}
-		rw_expr(nd.a)
+		rw_assign_target(nd.a)
 		for t in list_get(nd.c) {
-			rw_expr(t)
+			rw_assign_target(t)
 		}
 		rw_expr(nd.b)
 		append(out, n)
