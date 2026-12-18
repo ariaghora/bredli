@@ -3918,7 +3918,8 @@ rw_expr :: proc(n: u32) {
 			rw_module_value(n, rw_mi)
 			return
 		}
-		if !(nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0) {
+		is_globals_call := nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0
+		if !is_globals_call || (rw_mi > 0 && ld_allows_c_fallback(rw_mi)) {
 			rw_expr(nd.a)
 		}
 		rw_expr(nd.b)
