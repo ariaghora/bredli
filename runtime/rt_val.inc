@@ -1202,7 +1202,16 @@ static void repr_val(rt_val v)
         }
         {
             extern int rt_class_is_builtin(rt_class *c);
-            sb_puts(rt_class_is_builtin(v.v.c) ? "<class '" : "<class '__main__.");
+            const ntab_ent *me = ntab_find((const ntab *)v.v.c->extra, rt_name_c("__module__"));
+            if (me && me->v.tag == RT_T_STR) {
+                sb_puts("<class '");
+                if (!(me->v.v.s->len == 8 && memcmp(me->v.v.s->p, "builtins", 8) == 0)) {
+                    sb_put(me->v.v.s->p, (size_t)me->v.v.s->len);
+                    sb_putc('.');
+                }
+            } else {
+                sb_puts(rt_class_is_builtin(v.v.c) ? "<class '" : "<class '__main__.");
+            }
         }
         sb_puts(v.v.c->qual ? v.v.c->qual : v.v.c->name);
         sb_puts("'>");

@@ -34,6 +34,7 @@ rn_bound:  [dynamic]u32 // the names the body has bound so far, in the order of 
 rn_keys:   [dynamic]u32 // the names of the class namespace (rn_bound without the names the body deleted)
 rn_uncond: [dynamic]u32 // the names unconditionally bound at top-level of the body and not deleted
 rn_ns_var: u32 // the parameter name `__canopy_nsN` holding the prepared namespace mapping
+rn_anns:   [dynamic][2]u32 // (name, annotation_expr) pairs from top-level Ann_Assign in a runtime class body
 
 rn_skip: map[u32]bool // the names the body declares `global` or `nonlocal`: they stay what they are, the body function declares them too
 
@@ -198,6 +199,18 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 		}
 		append(out, s)
 	case .Ann_Assign:
+		if top && nodes[nd.a].kind == .Name && !rn_hidden(nodes[nd.a].a) && !rn_skip[nodes[nd.a].a] {
+			ann_name := nodes[nd.a].a
+			rn_expr(nd.b)
+			append(&rn_anns, [2]u32{ann_name, nd.b})
+			if nd.c != 0 {
+				rn_expr(nd.c)
+				rn_target(nd.a, top)
+				nodes[s] = Node{kind = .Assign, pos = nd.pos, a = nd.a, b = nd.c}
+				append(out, s)
+			}
+			return
+		}
 		if nd.c != 0 {
 			rn_expr(nd.c)
 			if nodes[nd.a].kind == .Name && !rn_hidden(nodes[nd.a].a) && !rn_skip[nodes[nd.a].a] {
@@ -557,6 +570,7 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 	rn_bound = make([dynamic]u32, 0, 8, context.temp_allocator)
 	rn_keys = make([dynamic]u32, 0, 8, context.temp_allocator)
 	rn_uncond = make([dynamic]u32, 0, 8, context.temp_allocator)
+	rn_anns = make([dynamic][2]u32, 0, 4, context.temp_allocator)
 	rn_skip = make(map[u32]bool, context.temp_allocator)
 
 	body_out := make([dynamic]u32, 0, len(stmts) + 8, context.temp_allocator)
@@ -569,6 +583,14 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 	}
 	for s in stmts {
 		rn_stmt(s, true, &body_out)
+	}
+	if len(rn_anns) > 0 && !cb_is_bound(rn_keys[:], intern("__annotations__")) {
+		ann_pairs := make([dynamic]u32, 0, len(rn_anns) * 2, context.temp_allocator)
+		for pair in rn_anns {
+			append(&ann_pairs, rtc_str(pos, intern_get(pair[0])), pair[1])
+		}
+		ann_dict := p_mk(.Dict_Display, pos, list_add(ann_pairs[:]))
+		append(&body_out, node_add(Node{kind = .Assign, pos = pos, a = rn_ns_sub_node(pos, intern("__annotations__")), b = ann_dict}))
 	}
 	// `__static_attributes__`: the sorted names of the attributes the methods store through their first parameter
 	names := make([dynamic]string, 0, 4, context.temp_allocator)
