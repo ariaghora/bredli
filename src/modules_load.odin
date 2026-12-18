@@ -1696,20 +1696,98 @@ ld_is_global_enum_call :: proc(e: u32) -> bool {
 ld_expand_global_enum :: proc(root: u32, mod_name: string) {
 	stmts := list_get(nodes[root].a)
 	has_any := false
+	has_convert := false
+	is_convert_stmt :: proc(s: u32) -> (u32, u32, bool) {
+		nd := nodes[s]
+		if nd.kind != .Expr_Stmt {
+			return 0, 0, false
+		}
+		call := nodes[nd.a]
+		if call.kind != .Call {
+			return 0, 0, false
+		}
+		callee := nodes[call.a]
+		if callee.kind != .Attribute || intern_get(callee.b) != "_convert_" {
+			return 0, 0, false
+		}
+		args := list_get(call.b)
+		if len(args) < 2 || nodes[args[0]].kind != .Str_Lit {
+			return 0, 0, false
+		}
+		return nodes[args[0]].a, nd.a, true
+	}
 	for s in stmts {
 		nd := nodes[s]
 		if nd.kind == .Assign && nd.c == 0 && nodes[nd.a].kind == .Name && ld_is_global_enum_call(nd.b) {
 			has_any = true
 			break
 		}
+		if _, _, ok := is_convert_stmt(s); ok {
+			has_convert = true
+		} else if nd.kind == .If {
+			for bs in list_get(nd.b) {
+				if _, _, ok := is_convert_stmt(bs); ok {
+					has_convert = true
+				}
+			}
+		}
 	}
-	if !has_any {
+	if !has_any && !has_convert {
 		return
 	}
+	convert_seeded := false
 	cbody_members := make(map[string][dynamic]u32, 4, context.temp_allocator)
 	out := make([dynamic]u32, 0, len(stmts) + 32)
+	emit_seed :: proc(out: ^[dynamic]u32, pos: u32, mod_name: string) {
+		mk := node_add(Node{
+			kind = .Call,
+			pos = pos,
+			a = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mkmod")}),
+			b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern(mod_name)})}),
+		})
+		mdict := node_add(Node{kind = .Attribute, pos = pos, a = mk, b = intern("__dict__")})
+		upd := node_add(Node{kind = .Attribute, pos = pos, a = mdict, b = intern("update")})
+		globs := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("globals")}), b = list_add([]u32{})})
+		call := node_add(Node{kind = .Call, pos = pos, a = upd, b = list_add([]u32{globs})})
+		append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = call}))
+	}
 	for s in stmts {
 		nd := nodes[s]
+		if has_convert {
+			if name_id, call_nd, ok := is_convert_stmt(s); ok {
+				if !convert_seeded {
+					emit_seed(&out, nd.pos, mod_name)
+					convert_seeded = true
+				}
+				append(&out, node_add(Node{kind = .Assign, pos = nd.pos, a = node_add(Node{kind = .Name, pos = nd.pos, a = name_id}), b = call_nd}))
+				continue
+			}
+			if nd.kind == .If {
+				body := list_get(nd.b)
+				if_has := false
+				for bs in body {
+					if _, _, ok := is_convert_stmt(bs); ok {
+						if_has = true
+						break
+					}
+				}
+				if if_has {
+					if !convert_seeded {
+						emit_seed(&out, nd.pos, mod_name)
+						convert_seeded = true
+					}
+					new_body := make([dynamic]u32, 0, len(body))
+					for bs in body {
+						if name_id, call_nd, ok := is_convert_stmt(bs); ok {
+							append(&new_body, node_add(Node{kind = .Assign, pos = nodes[bs].pos, a = node_add(Node{kind = .Name, pos = nodes[bs].pos, a = name_id}), b = call_nd}))
+						} else {
+							append(&new_body, bs)
+						}
+					}
+					nodes[s].b = list_add(new_body[:])
+				}
+			}
+		}
 		if nd.kind == .Func_Def {
 			fn_name := intern_get(nd.a)
 			if strings.has_prefix(fn_name, "__canopy_cbody") {
