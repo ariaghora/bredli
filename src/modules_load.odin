@@ -2421,6 +2421,19 @@ ld_catches_import_error :: proc(nd: Node) -> bool {
 	return false
 }
 
+// Does the first ImportError handler of `try` unconditionally end with a `raise` (e.g. PIL/Image.py or numpy/_core/__init__.py
+// re-raising when their required C extension is absent)?
+ld_import_handler_reraises :: proc(nd: Node) -> bool {
+	for h in list_get(nd.b) {
+		typ := nodes[h].a
+		if typ == 0 || ld_names_import_error(typ) {
+			stmts := list_get(nodes[h].c)
+			return len(stmts) > 0 && nodes[stmts[len(stmts) - 1]].kind == .Raise
+		}
+	}
+	return false
+}
+
 // Does the body of a `try` always raise at an import whose site already failed at compile time: a missing module, or a C
 // module without a native core that a CPython Lib module guards with `except ImportError`? Then CPython never runs the
 // `else:` clause of that `try`, so an import in it (operator.py's `else: from _operator import __doc__`) is dead code.
@@ -2737,6 +2750,10 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 			for h in list_get(nd.b) {
 				nodes[h].c = list_add([]u32{node_add(Node{kind = .Raise, pos = nodes[h].pos})})
 			}
+		}
+		if ld_guarded_depth > 0 && ctx.func == 0 && body_ctx.guarded && ld_body_raises_at_import(nd.a) && ld_import_handler_reraises(nd) {
+			ld_guarded_abort = true
+			return
 		}
 		for h in list_get(nd.b) {
 			ld_scan_expr(nodes[h].a)
