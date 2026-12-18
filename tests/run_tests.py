@@ -98,6 +98,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import difflib
+import importlib.machinery
 import os
 import re
 import shlex
@@ -917,6 +918,225 @@ def test_multi_third_party_cache(ctx: Ctx) -> Result:
     return Result("multi", name, "fail" if rep3 else "pass", rep3)
 
 
+def test_multi_third_party_c_fallback(ctx: Ctx) -> Result:
+    """Third-party packages (via --path and site-packages) take except ImportError for unsupported CPython C modules and match python3."""
+    name = "multi/third-party-c-fallback"
+    wd = workdir(ctx, "multi", "third-party-c-fallback")
+    ext = wd / "ext"
+    (ext / "tp_accel").mkdir(parents=True)
+    # Mirror real third-party accelerator patterns (like mpmath/sympy): try CPython C modules / C wrappers with pure-Python twins.
+    (ext / "tp_accel" / "__init__.py").write_text(
+        "try:\n"
+        "    import zlib\n"
+        "    def adler32_ascii(s: str) -> int:\n"
+        "        return zlib.adler32(s.encode('ascii'))\n"
+        "except ImportError:\n"
+        "    def adler32_ascii(s: str) -> int:\n"
+        "        a = 1\n"
+        "        b = 0\n"
+        "        for ch in s:\n"
+        "            a = (a + ord(ch)) % 65521\n"
+        "            b = (b + a) % 65521\n"
+        "        return (b << 16) | a\n"
+        "else:\n"
+        "    _HAS_ZLIB_DOC = zlib.__name__\n"
+        "\n"
+        "try:\n"
+        "    from _json import encode_basestring_ascii as _enc\n"
+        "except ModuleNotFoundError:\n"
+        "    def _enc(s: str) -> str:\n"
+        "        return '\"' + s + '\"'\n"
+        "\n"
+        "try:\n"
+        "    import bz2\n"
+        "    _BZ_OK = len(bz2.__name__) > 0\n"
+        "except (ImportError, OSError):\n"
+        "    _BZ_OK = True\n"
+        "\n"
+        "def func_level_c_fallback(n: int) -> int:\n"
+        "    try:\n"
+        "        import _decimal\n"
+        "        _ = _decimal.__name__\n"
+        "        return n * 2\n"
+        "    except ImportError:\n"
+        "        return n * 2\n"
+        "\n"
+        "def run_all() -> str:\n"
+        "    return f'{adler32_ascii(\"hello\")}|{_enc(\"ok\")}|{_BZ_OK}|{func_level_c_fallback(21)}'\n",
+        encoding="utf-8",
+    )
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text(
+        "import tp_accel\n"
+        "print(tp_accel.run_all())\n",
+        encoding="utf-8",
+    )
+    exp = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={ext}",
+              ctx.python, "-X", "utf8", "-B", str(script)], ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    # Mode 1: --path
+    got1, err1 = _canopy_build_and_run(ctx, script, wd / "by_cli", canopy_flags=["--path", str(ext)])
+    if got1 is None:
+        return Result("multi", name, "fail", f"--path mode: {err1}")
+    rep1 = compare_runs(exp, got1)
+    if rep1:
+        return Result("multi", name, "fail", f"--path mode differed:\n{rep1}")
+    # Mode 2: PYTHONPATH
+    got2, err2 = _canopy_build_and_run(ctx, script, wd / "by_env", env_args=[f"PYTHONPATH={ext}"])
+    if got2 is None:
+        return Result("multi", name, "fail", f"PYTHONPATH mode: {err2}")
+    rep2 = compare_runs(exp, got2)
+    return Result("multi", name, "fail" if rep2 else "pass", rep2)
+
+
+def test_multi_third_party_ext_fallback(ctx: Ctx) -> Result:
+    """Third-party packages cleanly take except ImportError for on-disk .so/.cpython-*.so/.pyd C extensions and C-extension packages."""
+    name = "multi/third-party-ext-fallback"
+    wd = workdir(ctx, "multi", "third-party-ext-fallback")
+    venv = wd / "venv"
+    mk = sh([ctx.python, "-I", "-m", "venv", "--without-pip", str(venv)], 60, cwd=wd)
+    if mk.rc != 0:
+        return Result("multi", name, "fail", f"venv creation failed ({describe_rc(mk)}):\n{text(mk.err)}")
+    vpy = venv / "bin" / "python3"
+    sp_probe = sh([str(vpy), "-E", "-c", "import site; print(site.getsitepackages()[0])"], 30, cwd=wd)
+    if sp_probe.rc != 0:
+        return Result("multi", name, "fail", f"site-packages probe failed:\n{text(sp_probe.err)}")
+    site_pkg = Path(text(sp_probe.out).strip())
+    ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    # 1. Top-level tagged C extension (like gmpy2.cpython-315-*.so), plain .so, and .pyd
+    (site_pkg / f"fake_gmpy2{ext_suffix}").write_bytes(b"not a real shared object\n")
+    (site_pkg / "fake_plain.so").write_bytes(b"not a real shared object\n")
+    (site_pkg / "fake_win.pyd").write_bytes(b"not a real pyd\n")
+    # 2. C-extension package on disk (like numpy) whose __init__.py has an unguarded C-extension submodule import
+    (site_pkg / "fake_numpy").mkdir(parents=True)
+    (site_pkg / "fake_numpy" / "__init__.py").write_text(
+        "from . import _multiarray_umath\n"
+        "def array(xs: list[int]) -> list[int]:\n"
+        "    return _multiarray_umath.array(xs)\n",
+        encoding="utf-8",
+    )
+    (site_pkg / "fake_numpy" / f"_multiarray_umath{ext_suffix}").write_bytes(b"not a real shared object\n")
+    # 3. Pure-Python third-party package with optional C extensions (direct, submodule, and C-extension package)
+    (site_pkg / "tp_math").mkdir(parents=True)
+    (site_pkg / "tp_math" / "_speedups.so").write_bytes(b"not a real shared object\n")
+    (site_pkg / "tp_math" / "__init__.py").write_text(
+        "try:\n"
+        "    import fake_gmpy2\n"
+        "    GMPY = fake_gmpy2.version()\n"
+        "except ImportError:\n"
+        "    GMPY = 'pure-gmpy'\n"
+        "else:\n"
+        "    GMPY = 'unexpected-else'\n"
+        "\n"
+        "try:\n"
+        "    import fake_plain\n"
+        "    PLAIN = fake_plain.tag()\n"
+        "except ImportError:\n"
+        "    PLAIN = 'pure-plain'\n"
+        "\n"
+        "try:\n"
+        "    import fake_win\n"
+        "    WIN = fake_win.tag()\n"
+        "except ModuleNotFoundError:\n"
+        "    WIN = 'pure-win'\n"
+        "\n"
+        "try:\n"
+        "    from . import _speedups\n"
+        "    SPEED = _speedups.fast()\n"
+        "except ImportError:\n"
+        "    SPEED = 'pure-speed'\n"
+        "\n"
+        "try:\n"
+        "    from tp_math._speedups import accel\n"
+        "    ACCEL = accel()\n"
+        "except ImportError:\n"
+        "    ACCEL = 'pure-accel'\n"
+        "\n"
+        "try:\n"
+        "    import fake_numpy\n"
+        "    NUMPY = fake_numpy.array([1, 2])\n"
+        "except ImportError:\n"
+        "    NUMPY = [0]\n"
+        "\n"
+        "def probe_in_func() -> str:\n"
+        "    try:\n"
+        "        import fake_numpy\n"
+        "        return str(fake_numpy.array([9]))\n"
+        "    except ImportError:\n"
+        "        return 'func-fallback'\n"
+        "\n"
+        "SUMMARY = f'{GMPY}|{PLAIN}|{WIN}|{SPEED}|{ACCEL}|{NUMPY}|{probe_in_func()}'\n",
+        encoding="utf-8",
+    )
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text(
+        "import tp_math\n"
+        "print(tp_math.SUMMARY)\n",
+        encoding="utf-8",
+    )
+    exp = sh(["env", "-u", "PYTHONPATH", "PYTHONHASHSEED=0", str(vpy), "-X", "utf8", "-B", str(script)],
+             ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"venv python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    # Mode 1: VIRTUAL_ENV site-packages
+    got1, err1 = _canopy_build_and_run(ctx, script, wd / "by_venv", env_args=[f"VIRTUAL_ENV={venv}"])
+    if got1 is None:
+        return Result("multi", name, "fail", f"VIRTUAL_ENV mode: {err1}")
+    rep1 = compare_runs(exp, got1)
+    if rep1:
+        return Result("multi", name, "fail", f"VIRTUAL_ENV mode differed:\n{rep1}")
+    # Mode 2: --path pointing directly at site-packages
+    got2, err2 = _canopy_build_and_run(ctx, script, wd / "by_path", canopy_flags=["--path", str(site_pkg)])
+    if got2 is None:
+        return Result("multi", name, "fail", f"--path mode: {err2}")
+    rep2 = compare_runs(exp, got2)
+    return Result("multi", name, "fail" if rep2 else "pass", rep2)
+
+
+def test_multi_third_party_ext_reject(ctx: Ctx) -> Result:
+    """Unguarded C-extension imports (and user-root guarded C-extension imports) emit clear compile errors naming the module."""
+    name = "multi/third-party-ext-reject"
+    wd = workdir(ctx, "multi", "third-party-ext-reject")
+    ext = wd / "ext"
+    ext.mkdir(parents=True)
+    ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    (ext / f"native_top{ext_suffix}").write_bytes(b"not a real shared object\n")
+    (ext / "pkg_unguarded_top").mkdir()
+    (ext / "pkg_unguarded_top" / "__init__.py").write_text("import native_top\n", encoding="utf-8")
+    (ext / "pkg_unguarded_sub").mkdir()
+    (ext / "pkg_unguarded_sub" / "_native_sub.so").write_bytes(b"not a real shared object\n")
+    (ext / "pkg_unguarded_sub" / "__init__.py").write_text("from . import _native_sub\n", encoding="utf-8")
+    (ext / "pkg_unguarded_cmod").mkdir()
+    (ext / "pkg_unguarded_cmod" / "__init__.py").write_text("import zlib\n", encoding="utf-8")
+    app = wd / "app"
+    app.mkdir()
+    cases = [
+        ("unguarded_top_ext", "import pkg_unguarded_top\n", ["native_top", "C extension module"]),
+        ("unguarded_sub_ext", "import pkg_unguarded_sub\n", ["pkg_unguarded_sub._native_sub", "C extension module"]),
+        ("unguarded_c_mod", "import pkg_unguarded_cmod\n", ["zlib", "it is a C module in CPython"]),
+        ("user_root_guarded_ext", "try:\n    import native_top\nexcept ImportError:\n    print('fb')\n", ["native_top", "C extension module"]),
+    ]
+    for tag, src, expected_subs in cases:
+        script = app / f"{tag}.py"
+        script.write_text(src, encoding="utf-8")
+        out_c = wd / f"{tag}.c"
+        cmd = ["env", "-u", "PYTHONPATH", "-u", "VIRTUAL_ENV",
+               str(ctx.canopy), str(script), "--path", str(ext), "--emit-c", str(out_c)]
+        p = sh(cmd, 60, cwd=wd)
+        err = text(p.err + p.out).strip()
+        if p.rc != 1 or out_c.exists():
+            return Result("multi", name, "fail", f"case {tag}: expected compile error (rc=1, no C output), got rc={p.rc}:\n{err}")
+        for sub in expected_subs:
+            if sub not in err:
+                return Result("multi", name, "fail", f"case {tag}: expected {sub!r} in error:\n{err}")
+    return Result("multi", name, "pass")
+
+
 def read_run_headers(path: Path) -> RunHeaders:
     """Leading comment block headers for warning tests:
         # warning: <line>: <substring>   (repeatable; exact set must match, in any order)
@@ -1476,6 +1696,9 @@ def main() -> int:
         jobs.append(("multi", "multi/search-path-namespace", (lambda: test_multi_namespace_split(ctx))))
         jobs.append(("multi", "multi/search-path-precedence", (lambda: test_multi_precedence(ctx))))
         jobs.append(("multi", "multi/search-path-cache", (lambda: test_multi_third_party_cache(ctx))))
+        jobs.append(("multi", "multi/third-party-c-fallback", (lambda: test_multi_third_party_c_fallback(ctx))))
+        jobs.append(("multi", "multi/third-party-ext-fallback", (lambda: test_multi_third_party_ext_fallback(ctx))))
+        jobs.append(("multi", "multi/third-party-ext-reject", (lambda: test_multi_third_party_ext_reject(ctx))))
     if "warnings" in wanted:
         jobs += [("warnings", f"warnings/{f.name}", (lambda f=f: test_warnings(ctx, f))) for f in warn_files]
         if warn_files:
