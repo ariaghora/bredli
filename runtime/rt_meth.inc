@@ -107,11 +107,14 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
     }
     case RT_T_MEMVIEW: {                                   /* the attributes of a one-dimensional memoryview of bytes */
         const rt_bytes *mv = recv.v.by;
-        if (IS("nbytes")) { *out = rt_val_int(mv->len); return true; }
+        int isz = mv->itemsize ? mv->itemsize : 1;
+        char fc = mv->fmt ? mv->fmt : 'B';
+        if (IS("nbytes")) { *out = rt_val_int(mv->len * isz); return true; }
         if (IS("readonly")) { *out = rt_val_bool(mv->ro ? 1 : 0); return true; }
-        if (IS("itemsize") || IS("ndim")) { *out = rt_val_int(IS("ndim") ? 1 : 1); return true; }
-        if (IS("format")) { *out = rt_val_str((rt_str){ "B", 1 }); return true; }
-        if (IS("contiguous") || IS("c_contiguous") || IS("f_contiguous")) { *out = rt_val_bool(mv->len == 1 || mv->stride == 1); return true; }
+        if (IS("itemsize")) { *out = rt_val_int(isz); return true; }
+        if (IS("ndim")) { *out = rt_val_int(1); return true; }
+        if (IS("format")) { *out = rt_val_str(make_str(&fc, 1)); return true; }
+        if (IS("contiguous") || IS("c_contiguous") || IS("f_contiguous")) { *out = rt_val_bool(mv->len <= 1 || mv->stride == isz); return true; }
         if (IS("shape") || IS("strides")) {
             rt_val dim = rt_val_int(IS("shape") ? mv->len : mv->stride);
             *out = rt_val_tuple(rt_tuple_from(1, &dim));

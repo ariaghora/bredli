@@ -85,7 +85,7 @@ static inline void list_hint_check(rt_val x)
 static inline rt_int vidx(rt_val v) { if (v.tag == RT_T_BIG) rt_big_index_fail(0); return v.v.i; }
 static inline rt_int vcount(rt_val v) { if (v.tag == RT_T_BIG) rt_big_index_fail(1); return v.v.i; }
 static inline rt_val by_val(int tag, rt_bytes *b) { rt_val v; v.tag = (uint8_t)tag; v.v.by = b; return v; }
-static inline bool by_strided(rt_val v) { return v.tag == RT_T_MEMVIEW && v.v.by->stride != 1 && v.v.by->len != 1; }
+static inline bool by_strided(rt_val v) { return v.tag == RT_T_MEMVIEW && v.v.by->stride != (v.v.by->itemsize ? v.v.by->itemsize : 1) && v.v.by->len > 1; }
 static inline int by_rtag(rt_val recv) { return recv.tag == RT_T_BYTEARRAY ? RT_T_BYTEARRAY : RT_T_BYTES; }
 static inline rt_val cstr_val(const char *s) { return rt_val_str((rt_str){ s, (int64_t)strlen(s) }); }
 static inline bool is_name(const rt_name *n, const char *s) { return strcmp(n->s.p, s) == 0; }

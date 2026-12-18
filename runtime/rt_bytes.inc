@@ -26,12 +26,14 @@ bool by_flat(rt_val v, const unsigned char **p, int64_t *n)
         return false;
     }
     const rt_bytes *b = v.v.by;
-    if (!by_strided(v)) { *p = b->p; *n = b->len; return true; }
-    unsigned char *c = rt_alloc_atomic((size_t)b->len + 1);
-    for (int64_t i = 0; i < b->len; i++) c[i] = b->p[i * b->stride];
-    c[b->len] = 0;
+    int isz = (v.tag == RT_T_MEMVIEW && b->itemsize) ? b->itemsize : 1;
+    int64_t nbytes = b->len * isz;
+    if (!by_strided(v)) { *p = b->p; *n = nbytes; return true; }
+    unsigned char *c = rt_alloc_atomic((size_t)nbytes + 1);
+    for (int64_t i = 0; i < b->len; i++) memcpy(c + i * isz, b->p + i * b->stride, (size_t)isz);
+    c[nbytes] = 0;
     *p = c;
-    *n = b->len;
+    *n = nbytes;
     return true;
 }
 
@@ -65,6 +67,8 @@ rt_bytes *by_alloc(int64_t len, int64_t cap)
     b->stride = 0;
     b->exports = 0;
     b->owner = NULL;
+    b->fmt = 0;
+    b->itemsize = 0;
     b->p = rt_alloc_atomic((size_t)cap + 1);
     b->p[len] = 0;
     return b;
@@ -299,6 +303,38 @@ static _Noreturn void by_index_fail(rt_val x, rt_val i)
     rt_fail_fmt("TypeError", "%s indices must be integers or slices, not %s", x.tag == RT_T_BYTES ? "byte" : "bytearray", tag_name(i));
 }
 
+static rt_val mv_read_elem(const rt_bytes *mv, int64_t idx)
+{
+    const unsigned char *p = mv->p + idx * mv->stride;
+    char fc = mv->fmt ? mv->fmt : 'B';
+    switch (fc) {
+    case 'B': return rt_val_int(p[0]);
+    case 'b': { signed char v; memcpy(&v, p, 1); return rt_val_int(v); }
+    case 'c': return by_new(RT_T_BYTES, p, 1);
+    case 'H': { unsigned short v; memcpy(&v, p, sizeof v); return rt_val_int((rt_int)v); }
+    case 'h': { short v; memcpy(&v, p, sizeof v); return rt_val_int((rt_int)v); }
+    case 'I': { unsigned int v; memcpy(&v, p, sizeof v); return rt_val_int((rt_int)v); }
+    case 'i': { int v; memcpy(&v, p, sizeof v); return rt_val_int((rt_int)v); }
+    case 'L': { unsigned long v; memcpy(&v, p, sizeof v); return (uint64_t)v <= (uint64_t)INT64_MAX ? rt_val_int((rt_int)v) : rt_big_from_u64((uint64_t)v, 0); }
+    case 'l': { long v; memcpy(&v, p, sizeof v); return rt_val_int((rt_int)v); }
+    case 'Q': { uint64_t v; memcpy(&v, p, sizeof v); return v <= (uint64_t)INT64_MAX ? rt_val_int((rt_int)v) : rt_big_from_u64(v, 0); }
+    case 'q': { int64_t v; memcpy(&v, p, sizeof v); return rt_val_int(v); }
+    default: return rt_val_int(p[0]);
+    }
+}
+
+static int mv_fmt_itemsize(char fc)
+{
+    switch (fc) {
+    case 'B': case 'b': case 'c': return 1;
+    case 'H': case 'h': return (int)sizeof(short);
+    case 'I': case 'i': return (int)sizeof(int);
+    case 'L': case 'l': return (int)sizeof(long);
+    case 'Q': case 'q': return 8;
+    default: return 0;
+    }
+}
+
 rt_val rt_bytes_getitem(rt_val x, rt_val i)
 {
     if (!BY_ISINT(i)) by_index_fail(x, i);
@@ -306,7 +342,8 @@ rt_val rt_bytes_getitem(rt_val x, rt_val i)
     if (!index_ok(&k, x.v.by->len)) {
         rt_fail("IndexError", x.tag == RT_T_BYTES ? "index out of range" : x.tag == RT_T_BYTEARRAY ? "bytearray index out of range" : "index out of bounds on dimension 1");
     }
-    return rt_val_int(x.v.by->p[x.tag == RT_T_MEMVIEW ? k * x.v.by->stride : k]);
+    if (x.tag == RT_T_MEMVIEW) return mv_read_elem(x.v.by, k);
+    return rt_val_int(x.v.by->p[k]);
 }
 
 void rt_bytes_setitem(rt_val x, rt_val i, rt_val v)
@@ -421,6 +458,8 @@ rt_val rt_bytes_slice(rt_val x, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_b
         v->stride = s->stride * step;
         v->exports = 0;
         v->owner = s->owner;
+        v->fmt = s->fmt;
+        v->itemsize = s->itemsize;
         if (v->owner) v->owner->exports++;
         return by_val(RT_T_MEMVIEW, v);
     }
@@ -1624,8 +1663,8 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
         }
         if (BYM("tolist")) {
             by_argc(name, nargs, 0, 0);
-            rt_list *l = rt_list_new_cap(fn);
-            for (int64_t i = 0; i < fn; i++) rt_list_append(l, rt_val_int(fp[i]));
+            rt_list *l = rt_list_new_cap(b->len);
+            for (int64_t i = 0; i < b->len; i++) rt_list_append(l, mv_read_elem(b, i));
             return rt_val_list(l);
         }
         if (BYM("cast")) {
@@ -1635,10 +1674,19 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
             const char *fmt = args[0].v.s->p;
             int64_t flen = args[0].v.s->len;
             if (flen == 2 && fmt[0] == '@') { fmt++; flen = 1; }
-            if (flen != 1 || (fmt[0] != 'B' && fmt[0] != 'b' && fmt[0] != 'c'))
+            int nsz = flen == 1 ? mv_fmt_itemsize(fmt[0]) : 0;
+            if (nsz == 0)
                 rt_fail_fmt("ValueError", "memoryview: destination format must be a native single character format prefixed with an optional '@'");
+            int osz = b->itemsize ? b->itemsize : 1;
+            int64_t total_bytes = b->len * osz;
+            if (total_bytes % nsz != 0) rt_fail("TypeError", "memoryview: length is not a multiple of itemsize");
             rt_bytes *v = rt_alloc(sizeof *v);
             *v = *recv.v.by;
+            v->len = total_bytes / nsz;
+            v->cap = total_bytes;
+            v->stride = nsz;
+            v->fmt = fmt[0];
+            v->itemsize = nsz;
             v->exports = 0;
             if (v->owner) v->owner->exports++;
             return by_val(RT_T_MEMVIEW, v);
@@ -1806,6 +1854,8 @@ rt_val rt_memoryview_new(rt_val *a, int64_t n)
                 v->stride = 1;
                 v->exports = 0;
                 v->owner = NULL;
+                v->fmt = 'B';
+                v->itemsize = 1;
                 return by_val(RT_T_MEMVIEW, v);
             }
         }
@@ -1814,7 +1864,11 @@ rt_val rt_memoryview_new(rt_val *a, int64_t n)
     rt_bytes *v = rt_alloc(sizeof *v);
     *v = *a[0].v.by;
     v->ro = a[0].tag == RT_T_BYTES || a[0].v.by->ro;
-    if (a[0].tag != RT_T_MEMVIEW) v->stride = 1;
+    if (a[0].tag != RT_T_MEMVIEW) {
+        v->stride = 1;
+        v->fmt = 'B';
+        v->itemsize = 1;
+    }
     v->exports = 0;
     v->owner = (a[0].tag == RT_T_BYTEARRAY) ? a[0].v.by : (a[0].tag == RT_T_MEMVIEW ? a[0].v.by->owner : NULL);
     if (v->owner) v->owner->exports++;
