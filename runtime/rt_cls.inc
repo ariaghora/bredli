@@ -541,6 +541,26 @@ static bool cls_check_hook(rt_class *c, const char *meth, rt_val arg, bool *res)
     return true;
 }
 
+static rt_val cls_type_get_mro(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_CLASS) {
+        rt_fail("TypeError", "descriptor '__mro__' for 'type' objects doesn't apply to this object");
+    }
+    rt_class *c = a[0].v.c;
+    class_ready(c);
+    rt_val out = rt_val_none();
+    if (class_find(c, cls_nm("__mro__"), &out)) return out;
+    rt_fail_fmt("AttributeError", "type object '%s' has no attribute '__mro__'", c->name);
+}
+
+static rt_val cls_type_get_dict(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_CLASS) {
+        rt_fail("TypeError", "descriptor '__dict__' for 'type' objects doesn't apply to this object");
+    }
+    return cls_dict_view(a[0].v.c);
+}
+
 /* `C.__dict__`: a dict of what C itself holds (CPython answers a read-only mappingproxy). The attributes of the class table come in the order
  * their names were first met by the program, which is the order of the class body for the names of one class. */
 rt_val cls_dict_snapshot(rt_class *c)
@@ -585,6 +605,18 @@ rt_val cls_dict_snapshot(rt_class *c)
         ntab_put((ntab **)&ad.v.o->extra, cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_annotations, "type.__annotations__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__annotations__"), ad);
+    }
+    if (c == &rt_type_type && !ntab_find(t, cls_nm("__mro__"))) {
+        rt_val md = cls_desc_new(&cls_getset_cls, "<attribute '__mro__' of 'type' objects>");
+        ntab_put((ntab **)&md.v.o->extra, cls_nm("__canopy_get__"),
+                 rt_val_func(rt_func_new(cls_type_get_mro, "type.__mro__", 1, 0, NULL)));
+        rt_dict_set(d, cstr_val("__mro__"), md);
+    }
+    if (c == &rt_type_type && !ntab_find(t, cls_nm("__dict__"))) {
+        rt_val dd = cls_desc_new(&cls_getset_cls, "<attribute '__dict__' of 'type' objects>");
+        ntab_put((ntab **)&dd.v.o->extra, cls_nm("__canopy_get__"),
+                 rt_val_func(rt_func_new(cls_type_get_dict, "type.__dict__", 1, 0, NULL)));
+        rt_dict_set(d, cstr_val("__dict__"), dd);
     }
     if (!ntab_find(t, n_doc)) rt_dict_set(d, rt_val_str(n_doc->s), rt_val_none());
     return dv;
