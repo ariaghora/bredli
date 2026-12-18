@@ -4461,8 +4461,8 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 		for i := 0; i + 1 < len(words); i += 2 {
 			kt := ck_expr(words[i], false)
 			ck_expr(words[i + 1], false)
-			if (kt == TY_LIST || kt == TY_DICT) && ck_strict {
-				fatal(nodes[words[i]].pos, "unhashable type: '%s'", type_name(kt))
+			if kt == TY_LIST || kt == TY_DICT {
+				ck_terr(nodes[words[i]].pos, "unhashable type: '%s'", type_name(kt))
 			}
 		}
 		ty = TY_DICT

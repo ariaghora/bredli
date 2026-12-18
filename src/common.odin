@@ -67,10 +67,25 @@ source_is_combined: bool
 all_source:         [dynamic]byte
 
 unit_of_pos :: proc(pos: u32) -> int {
-	for u, i in source_units {
-		if pos >= u.base && pos < u.base + u.length {
-			return i
+	n := len(source_units)
+	if n == 0 {
+		return 0
+	}
+	// source_units are appended in non-decreasing base order; binary search for the unit holding `pos`.
+	lo, hi := 0, n - 1
+	for lo <= hi {
+		mid := lo + (hi - lo) / 2
+		u := source_units[mid]
+		if pos < u.base {
+			hi = mid - 1
+		} else if pos >= u.base + u.length {
+			lo = mid + 1
+		} else {
+			return mid
 		}
+	}
+	if hi >= 0 && pos == source_units[hi].base + source_units[hi].length {
+		return hi
 	}
 	for u, i in source_units {
 		if pos == u.base + u.length {
