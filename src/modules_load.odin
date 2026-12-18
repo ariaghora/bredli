@@ -2182,6 +2182,11 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 				ld_guarded_abort = true
 				return -1
 			}
+			if ctx.func != 0 && ld_allows_c_fallback(ctx.mi) {
+				ld_lib_note(ld_modules[ctx.mi].path, prefix)
+				ld_site_fail(site, "ImportError", fmt.aprintf("'%s' is a C extension module and canopy compiles pure Python only", prefix))
+				return -1
+			}
 			fatal(nodes[stmt].pos, "import of '%s' is not supported: '%s' is a C extension module (%s) and canopy compiles pure Python only (in a third-party module, an import inside try/except ImportError runs the except branch instead)", prefix, prefix, found_file.path)
 		}
 		if found_file.kind == .None {
@@ -2190,7 +2195,7 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 					ld_guarded_abort = true
 					return -1
 				}
-				if ctx.func != 0 && ld_in_lib(ld_modules[ctx.mi].path) {
+				if ctx.func != 0 && ld_allows_c_fallback(ctx.mi) {
 					ld_lib_note(ld_modules[ctx.mi].path, part)
 					ld_site_fail(site, "ImportError", fmt.aprintf("canopy has no native core for C module '%s'", part))
 					return -1
@@ -2200,7 +2205,7 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 			ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
 			return -1
 		}
-		if k == 0 && (ctx.func != 0 || .Lazy in nodes[stmt].flags) && ld_in_lib(found_file.path) && ld_in_lib(ld_modules[ctx.mi].path) {
+		if k == 0 && (ctx.func != 0 || .Lazy in nodes[stmt].flags) && ld_in_lib(found_file.path) && ld_allows_c_fallback(ctx.mi) {
 			for lazy in LD_LAZY_UNCOMPILABLE {
 				if lazy == part {
 					progress_clear()
@@ -2228,10 +2233,15 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 				}
 			}
 		}
-		if ctx.guarded && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
+		if (ctx.guarded || ctx.func != 0) && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
 			loaded_idx := ld_load_guarded(id, found_file, cur, nodes[stmt].pos)
 			if loaded_idx < 0 {
-				ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
+				if ctx.guarded {
+					ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
+				} else {
+					ld_lib_note(ld_modules[ctx.mi].path, prefix)
+					ld_site_fail(site, "ImportError", fmt.aprintf("'%s' requires a C extension module and canopy compiles pure Python only", prefix))
+				}
 				return -1
 			}
 			cur = loaded_idx
@@ -2424,12 +2434,25 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 						ld_guarded_abort = true
 						return
 					}
+					if ctx.func != 0 && ld_allows_c_fallback(ctx.mi) {
+						ld_lib_note(ld_modules[ctx.mi].path, intern_get(sub_id))
+						ld_site_fail(site, "ImportError", fmt.aprintf("'%s' is a C extension module and canopy compiles pure Python only", intern_get(sub_id)))
+						for j := i; j + 1 < len(names); j += 2 {
+							append(&site.unbound, names[j + 1] if names[j + 1] != 0 else names[j])
+						}
+						return
+					}
 					fatal(nodes[stmt].pos, "import of '%s' is not supported: '%s' is a C extension module (%s) and canopy compiles pure Python only (in a third-party module, an import inside try/except ImportError runs the except branch instead)", intern_get(sub_id), intern_get(sub_id), sub_found.path)
 				} else if sub_found.kind != .None {
-					if ctx.guarded && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
+					if (ctx.guarded || ctx.func != 0) && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
 						sub_idx = ld_load_guarded(sub_id, sub_found, target, nodes[stmt].pos)
 						if sub_idx < 0 {
-							ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", intern_get(sub_id)))
+							if ctx.guarded {
+								ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", intern_get(sub_id)))
+							} else {
+								ld_lib_note(ld_modules[ctx.mi].path, intern_get(sub_id))
+								ld_site_fail(site, "ImportError", fmt.aprintf("'%s' requires a C extension module and canopy compiles pure Python only", intern_get(sub_id)))
+							}
 							for j := i; j + 1 < len(names); j += 2 {
 								append(&site.unbound, names[j + 1] if names[j + 1] != 0 else names[j])
 							}
