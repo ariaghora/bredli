@@ -22,7 +22,8 @@ import "core:strings"
 //     function (`ld_expand_dynamic`, `ld_visit_module`, `ld_visit_module_func`);
 //   * an import of a module that CPython cannot find raises ModuleNotFoundError at run time (the statement becomes a
 //     `raise`), and a C module without a native core raises it too when the import is inside a `try` that catches
-//     ImportError in a CPython Lib module (the pure Python fallback runs), and is a compile error otherwise.
+//     ImportError in a CPython Lib or third-party module (the pure Python fallback runs), and is a compile error otherwise.
+//     Compiled C extensions on disk (.so / .pyd) follow the same rule.
 
 Ld_Export_Kind :: enum u8 {
 	Func,
@@ -104,6 +105,8 @@ Loaded_Module :: struct {
 	is_package:   bool,
 	is_namespace: bool,
 	ns_dirs:      [dynamic]string, // PEP 420 namespace package portions across search paths
+	is_third_party: bool, // loaded from --path, PYTHONPATH, or site-packages (not script dir or CPython Lib/)
+	ns_third_party: [dynamic]bool, // parallel to ns_dirs
 	loading:      bool,
 	computed:     bool,
 	computing:    bool,
@@ -148,13 +151,16 @@ Ld_Found_Kind :: enum u8 {
 	File,
 	Package,
 	Namespace,
+	Extension,
 }
 
 Ld_Found :: struct {
-	kind: Ld_Found_Kind,
-	path: string,
-	dir:  string,
-	dirs: [dynamic]string, // for .Namespace: all matching directories in search-path order
+	kind:           Ld_Found_Kind,
+	path:           string,
+	dir:            string,
+	dirs:           [dynamic]string, // for .Namespace: all matching directories in search-path order
+	third_party:    bool, // found via --path, PYTHONPATH, or site-packages
+	ns_third_party: [dynamic]bool, // parallel to dirs
 }
 
 ld_modules:       [dynamic]Loaded_Module
@@ -187,6 +193,9 @@ ld_env_dirs:      [dynamic]string
 ld_env_probed:    bool
 ld_site_paths:    [dynamic]string
 ld_site_probed:   bool
+ld_ext_cache:     map[string][]string // dir -> sorted .so/.pyd filenames in that dir
+ld_guarded_depth: int // > 0 while speculatively loading a module for a guarded try/except ImportError fallback
+ld_guarded_abort: bool // set when a speculatively loaded module hits an unguarded C module or C extension
 
 ld_math_names := [42]string{
 	"sqrt", "floor", "ceil", "trunc", "fabs", "pow", "exp", "log", "log2", "log10",
@@ -514,8 +523,43 @@ ld_site_dirs :: proc() -> []string {
 	return ld_site_paths[:]
 }
 
-// The module `leaf` inside folder `dir`, in CPython's order: a package (leaf/__init__.py), a file (leaf.py), a
-// namespace package (a folder without __init__.py).
+// Check for a compiled C extension module (`leaf.so`, `leaf.*.so`, `leaf.pyd`, `leaf.*.pyd`) inside `dir`.
+ld_find_ext_in :: proc(dir, leaf: string) -> (string, bool) {
+	for suf in ([2]string{".so", ".pyd"}) {
+		cand := strings.concatenate({ld_join(dir, leaf), suf})
+		if os.is_file(cand) {
+			return cand, true
+		}
+	}
+	scan_dir := "." if dir == "" else dir
+	entries, cached := ld_ext_cache[scan_dir]
+	if !cached {
+		infos, err := os.read_directory_by_path(scan_dir, -1, context.allocator)
+		if err == nil {
+			names := make([dynamic]string)
+			for fi in infos {
+				if strings.has_suffix(fi.name, ".so") || strings.has_suffix(fi.name, ".pyd") {
+					if os.is_file(ld_join(dir, fi.name)) {
+						append(&names, fi.name)
+					}
+				}
+			}
+			slice.sort(names[:])
+			entries = names[:]
+		}
+		ld_ext_cache[scan_dir] = entries
+	}
+	prefix := strings.concatenate({leaf, "."})
+	for name in entries {
+		if strings.has_prefix(name, prefix) {
+			return ld_join(dir, name), true
+		}
+	}
+	return "", false
+}
+
+// The module `leaf` inside folder `dir`: a package (leaf/__init__.py), a pure-Python file (leaf.py), a compiled
+// C extension (leaf.so / leaf.*.so / leaf.pyd / leaf.*.pyd), or a namespace package (a folder without __init__.py).
 ld_find_in :: proc(dir, leaf: string) -> Ld_Found {
 	sub := ld_join(dir, leaf)
 	init := strings.concatenate({sub, "/__init__.py"})
@@ -526,21 +570,26 @@ ld_find_in :: proc(dir, leaf: string) -> Ld_Found {
 	if os.is_file(file) {
 		return Ld_Found{kind = .File, path = file, dir = dir}
 	}
+	if ext_path, is_ext := ld_find_ext_in(dir, leaf); is_ext {
+		return Ld_Found{kind = .Extension, path = ext_path, dir = dir}
+	}
 	if os.is_dir(sub) {
 		return Ld_Found{kind = .Namespace, path = sub, dir = sub}
 	}
 	return Ld_Found{}
 }
 
-// Search `dirs` in order for `leaf`. Returns immediately on the first regular package or file; collects namespace portions otherwise.
-ld_find_in_dirs :: proc(dirs: []string, leaf: string, ns_dirs: ^[dynamic]string, ns_seen: ^[dynamic]os.File_Info) -> Ld_Found {
+// Search `dirs` in order for `leaf`. Returns immediately on the first regular package, file, or C extension; collects namespace portions otherwise.
+ld_find_in_dirs :: proc(dirs: []string, leaf: string, third_party: bool, ns_dirs: ^[dynamic]string, ns_tp: ^[dynamic]bool, ns_seen: ^[dynamic]os.File_Info) -> Ld_Found {
 	for d in dirs {
 		f := ld_find_in(d, leaf)
-		if f.kind == .File || f.kind == .Package {
+		if f.kind == .File || f.kind == .Package || f.kind == .Extension {
+			f.third_party = third_party
 			return f
 		}
 		if f.kind == .Namespace && !ld_dir_seen(ns_seen, f.dir) {
 			append(ns_dirs, f.dir)
+			append(ns_tp, third_party)
 		}
 	}
 	return Ld_Found{}
@@ -549,14 +598,15 @@ ld_find_in_dirs :: proc(dirs: []string, leaf: string, ns_dirs: ^[dynamic]string,
 // High-priority regular module/package lookup (script dir, --path, PYTHONPATH) before Lib/ and native modules.
 ld_find_before_lib :: proc(name: string) -> Ld_Found {
 	ns_dirs := make([dynamic]string)
+	ns_tp := make([dynamic]bool)
 	ns_seen := make([dynamic]os.File_Info)
-	if f := ld_find_in_dirs({ld_root_dir}, name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs({ld_root_dir}, name, false, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
-	if f := ld_find_in_dirs(ld_cli_paths, name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs(ld_cli_paths, name, true, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
-	if f := ld_find_in_dirs(ld_env_paths(), name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs(ld_env_paths(), name, true, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
 	return Ld_Found{}
@@ -567,26 +617,27 @@ ld_find_before_lib :: proc(name: string) -> Ld_Found {
 // A regular package or file at any tier beats a PEP 420 namespace package; namespace portions accumulate across all tiers.
 ld_find_top :: proc(name: string) -> Ld_Found {
 	ns_dirs := make([dynamic]string)
+	ns_tp := make([dynamic]bool)
 	ns_seen := make([dynamic]os.File_Info)
-	if f := ld_find_in_dirs({ld_root_dir}, name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs({ld_root_dir}, name, false, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
-	if f := ld_find_in_dirs(ld_cli_paths, name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs(ld_cli_paths, name, true, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
-	if f := ld_find_in_dirs(ld_env_paths(), name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs(ld_env_paths(), name, true, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
 	if lib := ld_lib(); lib != "" {
-		if f := ld_find_in_dirs({lib}, name, &ns_dirs, &ns_seen); f.kind != .None {
+		if f := ld_find_in_dirs({lib}, name, false, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 			return f
 		}
 	}
-	if f := ld_find_in_dirs(ld_site_dirs(), name, &ns_dirs, &ns_seen); f.kind != .None {
+	if f := ld_find_in_dirs(ld_site_dirs(), name, true, &ns_dirs, &ns_tp, &ns_seen); f.kind != .None {
 		return f
 	}
 	if len(ns_dirs) > 0 {
-		return Ld_Found{kind = .Namespace, path = ns_dirs[0], dir = ns_dirs[0], dirs = ns_dirs}
+		return Ld_Found{kind = .Namespace, path = ns_dirs[0], dir = ns_dirs[0], dirs = ns_dirs, third_party = ns_tp[0], ns_third_party = ns_tp}
 	}
 	return Ld_Found{}
 }
@@ -595,15 +646,27 @@ ld_find_top :: proc(name: string) -> Ld_Found {
 ld_find_sub :: proc(parent_mi: int, leaf: string) -> Ld_Found {
 	parent := &ld_modules[parent_mi]
 	if !parent.is_namespace {
-		return ld_find_in(parent.dir, leaf)
-	}
-	ns_dirs := make([dynamic]string)
-	ns_seen := make([dynamic]os.File_Info)
-	if f := ld_find_in_dirs(parent.ns_dirs[:], leaf, &ns_dirs, &ns_seen); f.kind != .None {
+		f := ld_find_in(parent.dir, leaf)
+		f.third_party = parent.is_third_party
 		return f
 	}
+	ns_dirs := make([dynamic]string)
+	ns_tp := make([dynamic]bool)
+	ns_seen := make([dynamic]os.File_Info)
+	for d, i in parent.ns_dirs {
+		tp := parent.ns_third_party[i] if i < len(parent.ns_third_party) else parent.is_third_party
+		f := ld_find_in(d, leaf)
+		if f.kind == .File || f.kind == .Package || f.kind == .Extension {
+			f.third_party = tp
+			return f
+		}
+		if f.kind == .Namespace && !ld_dir_seen(&ns_seen, f.dir) {
+			append(&ns_dirs, f.dir)
+			append(&ns_tp, tp)
+		}
+	}
 	if len(ns_dirs) > 0 {
-		return Ld_Found{kind = .Namespace, path = ns_dirs[0], dir = ns_dirs[0], dirs = ns_dirs}
+		return Ld_Found{kind = .Namespace, path = ns_dirs[0], dir = ns_dirs[0], dirs = ns_dirs, third_party = ns_tp[0], ns_third_party = ns_tp}
 	}
 	return Ld_Found{}
 }
@@ -650,6 +713,12 @@ ld_in_lib :: proc(path: string) -> bool {
 	return false
 }
 
+// May module `mi` take the `except ImportError:` fallback for unsupported C modules and C extensions?
+// Enabled for CPython Lib/ modules and third-party packages (--path, PYTHONPATH, site-packages), not user-root files.
+ld_allows_c_fallback :: proc(mi: int) -> bool {
+	return ld_in_lib(ld_modules[mi].path) || ld_modules[mi].is_third_party
+}
+
 ld_mangle :: proc(mi: int, name: u32) -> u32 {
 	if mi == 0 {
 		return name
@@ -684,12 +753,16 @@ ld_new_module :: proc(name_id: u32, f: Ld_Found, parent: int) -> Loaded_Module {
 		pkg = text[:dot]
 	}
 	ns_dirs: [dynamic]string
+	ns_tp: [dynamic]bool
 	if is_ns {
 		if len(f.dirs) > 0 {
 			ns_dirs = f.dirs
+			ns_tp = f.ns_third_party
 		} else if f.dir != "" {
 			ns_dirs = make([dynamic]string, 0, 1)
 			append(&ns_dirs, f.dir)
+			ns_tp = make([dynamic]bool, 0, 1)
+			append(&ns_tp, f.third_party)
 		}
 	}
 	return Loaded_Module {
@@ -703,6 +776,8 @@ ld_new_module :: proc(name_id: u32, f: Ld_Found, parent: int) -> Loaded_Module {
 		is_package = is_pkg,
 		is_namespace = is_ns,
 		ns_dirs = ns_dirs,
+		is_third_party = f.third_party,
+		ns_third_party = ns_tp,
 		parent = parent,
 		from_mod = -1,
 		rename = make(map[u32]u32),
@@ -1525,12 +1600,72 @@ ld_load :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 	return idx
 }
 
+// Speculatively load a module imported inside a Lib or third-party `try/except ImportError`.
+// If its top-level import tree hits an unguarded C module or C extension (.so/.pyd), roll back the speculative
+// modules and return -1 so the caller raises ModuleNotFoundError and takes its `except` branch.
+ld_load_guarded :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
+	if idx, known := ld_by_name[name_id]; known {
+		return idx
+	}
+	saved_mods := len(ld_modules)
+	saved_funcs := len(ld_funcs)
+	saved_all_reachable := ld_all_reachable
+	ld_guarded_depth += 1
+	ld_guarded_abort = false
+	idx := ld_load(name_id, f, parent, pos)
+	ld_guarded_depth -= 1
+	if ld_guarded_abort {
+		ld_guarded_abort = false
+		for i in saved_mods ..< len(ld_modules) {
+			delete_key(&ld_by_name, ld_modules[i].name)
+		}
+		resize(&ld_modules, saved_mods)
+		for i in saved_funcs ..< len(ld_funcs) {
+			delete_key(&ld_func_index, ld_funcs[i].node)
+		}
+		resize(&ld_funcs, saved_funcs)
+		drop_sites := make([dynamic]u32, 0, 8, context.temp_allocator)
+		for k, v in ld_sites {
+			if v.mi >= saved_mods {
+				append(&drop_sites, k)
+			}
+		}
+		for k in drop_sites {
+			delete_key(&ld_sites, k)
+		}
+		drop_gmods := make([dynamic]int, 0, 4, context.temp_allocator)
+		for k in ld_globals_mods {
+			if k >= saved_mods {
+				append(&drop_gmods, k)
+			}
+		}
+		for k in drop_gmods {
+			delete_key(&ld_globals_mods, k)
+		}
+		drop_mrefs := make([dynamic]u64, 0, 16, context.temp_allocator)
+		for k in ld_mod_refs {
+			if int(k >> 32) >= saved_mods {
+				append(&drop_mrefs, k)
+			}
+		}
+		for k in drop_mrefs {
+			delete_key(&ld_mod_refs, k)
+		}
+		ld_all_reachable = saved_all_reachable
+		return -1
+	}
+	return idx
+}
+
 ld_scan_module :: proc(mi: int) {
 	saved_source, saved_path, saved_cur := ld_enter(mi)
 	ctx := Ld_Ctx{mi = mi}
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ctx.top = i
 		ld_scan_stmt(ctx, stmt)
+		if ld_guarded_abort {
+			break
+		}
 	}
 	ld_leave(saved_source, saved_path, saved_cur)
 }
@@ -1844,6 +1979,9 @@ ld_register_module_alias :: proc(ctx: Ld_Ctx, s: u32) -> bool {
 ld_scan_stmts :: proc(ctx: Ld_Ctx, ref: u32) {
 	for s in list_get(ref) {
 		ld_scan_stmt(ctx, s)
+		if ld_guarded_abort {
+			return
+		}
 	}
 }
 
@@ -1914,11 +2052,14 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 		if ld_catches_import_error(nd) {
 			body_ctx.guarded = true
 		}
-		if body_ctx.guarded && ld_in_lib(ld_modules[ctx.mi].path) {
+		if body_ctx.guarded && ld_allows_c_fallback(ctx.mi) {
 			try_stmts := list_get(nd.a)
 			cut := len(try_stmts)
 			for ts, ti in try_stmts {
 				ld_scan_stmt(body_ctx, ts)
+				if ld_guarded_abort {
+					return
+				}
 				if nodes[ts].kind == .Import || nodes[ts].kind == .Import_From {
 					if site, known := ld_sites[ts]; known && site.err_class != "" && !site.lazy_deferred {
 						cut = ti + 1
@@ -1931,6 +2072,9 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 			}
 		} else {
 			ld_scan_stmts(body_ctx, nd.a)
+			if ld_guarded_abort {
+				return
+			}
 		}
 		if ld_in_lib(ld_modules[ctx.mi].path) && ld_body_cannot_fail_at_import(nd.a) {
 			// CPython never runs these handlers: they become a bare `raise`, which ends them, so that the names the try body binds are
@@ -1942,6 +2086,9 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 		for h in list_get(nd.b) {
 			ld_scan_expr(nodes[h].a)
 			ld_scan_stmts(inner, nodes[h].c)
+			if ld_guarded_abort {
+				return
+			}
 		}
 		if ld_body_raises_at_import(nd.a) {
 			// the body always raises at an import that failed at compile time, so CPython never runs the `else:` clause (an import in it is dead code,
@@ -1949,6 +2096,9 @@ ld_scan_stmt :: proc(ctx: Ld_Ctx, s: u32) {
 			nodes[s].c = 0
 		} else {
 			ld_scan_stmts(inner, nd.c)
+			if ld_guarded_abort {
+				return
+			}
 		}
 		ld_scan_stmts(inner, nd.d)
 	case .Func_Def:
@@ -2023,14 +2173,29 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 			}
 			found_file = ld_find_sub(cur, part)
 		}
+		if found_file.kind == .Extension {
+			if ctx.guarded && ld_allows_c_fallback(ctx.mi) {
+				ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
+				return -1
+			}
+			if ld_guarded_depth > 0 {
+				ld_guarded_abort = true
+				return -1
+			}
+			fatal(nodes[stmt].pos, "import of '%s' is not supported: '%s' is a C extension module (%s) and canopy compiles pure Python only (in a third-party module, an import inside try/except ImportError runs the except branch instead)", prefix, prefix, found_file.path)
+		}
 		if found_file.kind == .None {
-			if k == 0 && ld_is_c_module(part) && !(ctx.guarded && ld_in_lib(ld_modules[ctx.mi].path)) {
+			if k == 0 && ld_is_c_module(part) && !(ctx.guarded && ld_allows_c_fallback(ctx.mi)) {
+				if ld_guarded_depth > 0 {
+					ld_guarded_abort = true
+					return -1
+				}
 				if ctx.func != 0 && ld_in_lib(ld_modules[ctx.mi].path) {
 					ld_lib_note(ld_modules[ctx.mi].path, part)
 					ld_site_fail(site, "ImportError", fmt.aprintf("canopy has no native core for C module '%s'", part))
 					return -1
 				}
-				fatal(nodes[stmt].pos, "import of '%s' is not supported: it is a C module in CPython and canopy has no native core for it (in a CPython Lib module, an import inside try/except ImportError runs the except branch instead)", part)
+				fatal(nodes[stmt].pos, "import of '%s' is not supported: it is a C module in CPython and canopy has no native core for it (in a CPython Lib or third-party module, an import inside try/except ImportError runs the except branch instead)", part)
 			}
 			ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
 			return -1
@@ -2048,7 +2213,7 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 				}
 			}
 		}
-		if k == 0 && ctx.guarded && ld_in_lib(found_file.path) && ld_in_lib(ld_modules[ctx.mi].path) {
+		if k == 0 && ctx.guarded && ld_in_lib(found_file.path) && ld_allows_c_fallback(ctx.mi) {
 			for wrap in LD_GUARDED_C_WRAPPERS {
 				if wrap == part {
 					ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
@@ -2063,7 +2228,19 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 				}
 			}
 		}
-		cur = ld_load(id, found_file, cur, nodes[stmt].pos)
+		if ctx.guarded && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
+			loaded_idx := ld_load_guarded(id, found_file, cur, nodes[stmt].pos)
+			if loaded_idx < 0 {
+				ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
+				return -1
+			}
+			cur = loaded_idx
+		} else {
+			cur = ld_load(id, found_file, cur, nodes[stmt].pos)
+			if ld_guarded_abort {
+				return -1
+			}
+		}
 		append(&site.chain, cur)
 	}
 	return cur
@@ -2096,12 +2273,15 @@ ld_resolve_site :: proc(ctx: Ld_Ctx, stmt: u32) {
 		words := list_get(nd.a)
 		for i := 0; i + 1 < len(words); i += 2 {
 			ld_resolve_import_item(ctx, stmt, site, words[i], words[i + 1])
-			if site.err_class != "" {
+			if site.err_class != "" || ld_guarded_abort {
 				break
 			}
 		}
 	} else {
 		ld_resolve_from(ctx, stmt, site)
+	}
+	if ld_guarded_abort {
+		return
 	}
 	ld_sites[stmt] = site
 	if ctx.func == 0 {
@@ -2127,6 +2307,9 @@ ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u
 	}
 	first_at := len(site.chain)
 	last := ld_resolve_path(ctx, stmt, site, text)
+	if ld_guarded_abort {
+		return
+	}
 	if last < 0 {
 		if alias != 0 {
 			append(&site.unbound, alias)
@@ -2196,6 +2379,9 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 		return
 	}
 	target := ld_resolve_path(ctx, stmt, site, text)
+	if ld_guarded_abort {
+		return
+	}
 	if target < 0 {
 		if nd.d != 1 {
 			for i := 0; i + 1 < len(names); i += 2 {
@@ -2226,9 +2412,37 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 			sub_idx, loaded := ld_by_name[sub_id]
 			if !loaded {
 				sub_found := ld_find_sub(target, intern_get(name))
-				if sub_found.kind != .None {
-					sub_idx = ld_load(sub_id, sub_found, target, nodes[stmt].pos)
-					loaded = true
+				if sub_found.kind == .Extension {
+					if ctx.guarded && ld_allows_c_fallback(ctx.mi) {
+						ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", intern_get(sub_id)))
+						for j := i; j + 1 < len(names); j += 2 {
+							append(&site.unbound, names[j + 1] if names[j + 1] != 0 else names[j])
+						}
+						return
+					}
+					if ld_guarded_depth > 0 {
+						ld_guarded_abort = true
+						return
+					}
+					fatal(nodes[stmt].pos, "import of '%s' is not supported: '%s' is a C extension module (%s) and canopy compiles pure Python only (in a third-party module, an import inside try/except ImportError runs the except branch instead)", intern_get(sub_id), intern_get(sub_id), sub_found.path)
+				} else if sub_found.kind != .None {
+					if ctx.guarded && ld_allows_c_fallback(ctx.mi) && ld_guarded_depth == 0 {
+						sub_idx = ld_load_guarded(sub_id, sub_found, target, nodes[stmt].pos)
+						if sub_idx < 0 {
+							ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", intern_get(sub_id)))
+							for j := i; j + 1 < len(names); j += 2 {
+								append(&site.unbound, names[j + 1] if names[j + 1] != 0 else names[j])
+							}
+							return
+						}
+						loaded = true
+					} else {
+						sub_idx = ld_load(sub_id, sub_found, target, nodes[stmt].pos)
+						if ld_guarded_abort {
+							return
+						}
+						loaded = true
+					}
 				}
 			}
 			if loaded {
@@ -3946,6 +4160,9 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	ld_env_probed = false
 	clear(&ld_site_paths)
 	ld_site_probed = false
+	clear(&ld_ext_cache)
+	ld_guarded_depth = 0
+	ld_guarded_abort = false
 	clear(&ld_modules)
 	clear(&ld_by_name)
 	clear(&ld_stmt_info)
