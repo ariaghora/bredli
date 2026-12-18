@@ -1085,6 +1085,8 @@ ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
 				v := 0
 				if (vn.kind == .Int_Lit && .Big_Lit not_in vn.flags) || vn.kind == .Bool_Lit {
 					v = 2 if vn.a != 0 else 1
+				} else if vg := ld_version_guard(sn.b); vg != 0 {
+					v = vg
 				}
 				if v == 0 || (val^ != 0 && val^ != v) {
 					return false
