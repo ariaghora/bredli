@@ -1120,6 +1120,7 @@ void rt_reg_mod__posixsubprocess(void);
 void rt_reg_mod__socket(void);
 void rt_reg_mod_termios(void);
 void rt_reg_mod_fcntl(void);
+void rt_reg_mod_binascii(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with

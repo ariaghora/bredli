@@ -62,3 +62,4 @@
 #include "rt_core_termios.c"
 #include "rt_core_fcntl.c"
 #include "rt_core_socket.c"
+#include "rt_core_binascii.c"

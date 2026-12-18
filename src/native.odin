@@ -501,6 +501,18 @@ NATIVE_MODULES := [?]Native_Module {
 			"dup", "makefile", "sendfile", "get_inheritable", "set_inheritable",
 		},
 	},
+	{
+		name = "binascii",
+		exports = []string{
+			"Error", "Incomplete",
+			"ASCII85_ALPHABET", "BASE32HEX_ALPHABET", "BASE32_ALPHABET", "BASE64_ALPHABET",
+			"BASE85_ALPHABET", "BINHEX_ALPHABET", "CRYPT_ALPHABET", "URLSAFE_BASE64_ALPHABET",
+			"UU_ALPHABET", "Z85_ALPHABET",
+			"a2b_ascii85", "a2b_base32", "a2b_base64", "a2b_base85", "a2b_hex", "a2b_qp", "a2b_uu",
+			"b2a_ascii85", "b2a_base32", "b2a_base64", "b2a_base85", "b2a_hex", "b2a_qp", "b2a_uu",
+			"crc32", "crc_hqx", "hexlify", "unhexlify",
+		},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.

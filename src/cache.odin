@@ -116,6 +116,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_termios", "rt_core_termios.c", {"rt_core_termios.c", "rt_core_termios.inc"}},
 	{"rt_core_fcntl", "rt_core_fcntl.c", {"rt_core_fcntl.c", "rt_core_fcntl.inc"}},
 	{"rt_core_socket", "rt_core_socket.c", {"rt_core_socket.c", "rt_core_socket.inc"}},
+	{"rt_core_binascii", "rt_core_binascii.c", {"rt_core_binascii.c", "rt_core_binascii.inc"}},
 }
 
 // $CANOPY_CACHE_DIR, else the user's cache folder of the platform plus `canopy`:
