@@ -2196,7 +2196,11 @@ ck_typing_check :: proc(name_node: Node) {
 ck_annotation_sub :: proc(n: u32) -> Type_Id {
 	nd := nodes[n]
 	obj := nodes[nd.a]
+	dyn_typing := ld_typing_loaded || ld_pos_is_lib_or_tp(nd.pos)
 	if obj.kind != .Name {
+		if dyn_typing {
+			return TY_VALUE
+		}
 		if obj.kind == .Attribute && nodes[obj.a].kind == .Name {
 			fatal(nd.pos, "unsupported type annotation '%s.%s[...]': module attributes are not supported (import of '%s' is not supported; write 'from typing import Union, Optional')", intern_get(nodes[obj.a].a), intern_get(obj.b), intern_get(nodes[obj.a].a))
 		}
@@ -2233,13 +2237,17 @@ ck_annotation_sub :: proc(n: u32) -> Type_Id {
 		}
 		result = TY_TUPLE
 	} else if obj.a == ck_nm.union_ {
-		ck_typing_check(obj)
+		if !dyn_typing {
+			ck_typing_check(obj)
+		}
 		if count < 1 {
 			fatal(nd.pos, "Union[...] needs at least one type argument")
 		}
 		result = TY_VALUE
 	} else if obj.a == ck_nm.optional {
-		ck_typing_check(obj)
+		if !dyn_typing {
+			ck_typing_check(obj)
+		}
 		if count != 1 {
 			fatal(nd.pos, "Optional[...] takes exactly one type argument")
 		}
@@ -2249,6 +2257,8 @@ ck_annotation_sub :: proc(n: u32) -> Type_Id {
 			fatal(nd.pos, "type[...] takes exactly one type argument")
 		}
 		result = TY_VALUE
+	} else if dyn_typing {
+		return TY_VALUE
 	} else {
 		fatal(nd.pos, "unsupported type annotation '%s[...]': only int, float, bool, str, None, list, dict, tuple, Union[...], Optional[...] and X | Y are supported types", intern_get(obj.a))
 	}
@@ -2289,6 +2299,7 @@ ck_pep604_type_expr :: proc(n: u32) -> bool {
 ck_annotation :: proc(n: u32) -> Type_Id {
 	nd := nodes[n]
 	result := TY_INVALID
+	dyn_typing := ld_typing_loaded || ld_pos_is_lib_or_tp(nd.pos)
 	#partial switch nd.kind {
 	case .None_Lit:
 		result = TY_NONE
@@ -2319,8 +2330,12 @@ ck_annotation :: proc(n: u32) -> Type_Id {
 			} else if ck_is_exc_name(intern_get(nd.a)) || intern_get(nd.a) == "object" || intern_get(nd.a) == "type" || intern_get(nd.a) == "bytes" || intern_get(nd.a) == "bytearray" || intern_get(nd.a) == "memoryview" {
 				result = TY_VALUE
 			} else if nd.a == ck_nm.union_ || nd.a == ck_nm.optional {
-				ck_typing_check(nd)
-				fatal(nd.pos, "'%s' must be subscripted in an annotation: write %s[...]", intern_get(nd.a), intern_get(nd.a))
+				if dyn_typing {
+					result = TY_VALUE
+				} else {
+					ck_typing_check(nd)
+					fatal(nd.pos, "'%s' must be subscripted in an annotation: write %s[...]", intern_get(nd.a), intern_get(nd.a))
+				}
 			}
 		}
 	case .Subscript:
@@ -2332,9 +2347,17 @@ ck_annotation :: proc(n: u32) -> Type_Id {
 			result = TY_VALUE
 		}
 	case .Str_Lit:
+		if dyn_typing {
+			result = TY_VALUE
+		} else {
 		fatal(nd.pos, "unsupported type annotation: string annotations are not supported")
+		}
 	}
 	if result == TY_INVALID {
+		if dyn_typing {
+			nodes[n].type = TY_VALUE
+			return TY_VALUE
+		}
 		if nd.kind == .Name {
 			fatal(nd.pos, "unsupported type annotation '%s': only int, float, bool, str, None, list, dict, tuple, Union[...], Optional[...] and X | Y are supported types", intern_get(nd.a))
 		}
@@ -4216,7 +4239,7 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 	case .Unary:
 		ty = ck_unary(nd)
 	case .Binary:
-		if nd.op == .Bit_Or && ck_pep604_type_expr(nd.a) && ck_pep604_type_expr(nd.b) && !ld_pos_is_lib_or_tp(nd.pos) {
+		if nd.op == .Bit_Or && ck_pep604_type_expr(nd.a) && ck_pep604_type_expr(nd.b) && !ld_pos_is_lib_or_tp(nd.pos) && !ld_typing_loaded {
 			fatal(nd.pos, "PEP 604 union types ('X | Y') are only supported in annotations; canopy has no types.UnionType at run time")
 		}
 		lt := ck_expr(nd.a, false)
@@ -7067,7 +7090,17 @@ ck_is_loadable_dunder :: proc(name: u32) -> bool {
 		text == "__get__" || text == "__set__" || text == "__delete__" || text == "__notes__" ||
 		text == "__doc__" ||
 		text == "__all__" ||
-		text == "__cause__" || text == "__context__" || text == "__suppress_context__" || text == "__dict__" || text == "__slots__"
+		text == "__cause__" || text == "__context__" || text == "__suppress_context__" || text == "__dict__" || text == "__slots__" ||
+		text == "__bound__" || text == "__constraints__" || text == "__covariant__" || text == "__contravariant__" ||
+		text == "__infer_variance__" || text == "__default__" || text == "__type_params__" || text == "__value__" ||
+		text == "__orig_bases__" || text == "__orig_class__" || text == "__annotations__" || text == "__annotate__" ||
+		text == "__metadata__" || text == "__total__" || text == "__required_keys__" || text == "__optional_keys__" ||
+		text == "__readonly_keys__" || text == "__mutable_keys__" || text == "__closed__" || text == "__extra_items__" ||
+		text == "__supertype__" || text == "__typing_subst__" || text == "__typing_prepare_subst__" ||
+		text == "__typing_unpacked_tuple_args__" || text == "__typing_is_unpacked_typevartuple__" ||
+		text == "__forward_arg__" || text == "__forward_code__" || text == "__forward_evaluated__" ||
+		text == "__forward_value__" || text == "__forward_is_argument__" || text == "__forward_is_class__" ||
+		text == "__forward_module__" || text == "__no_type_check__" || text == "__override__"
 }
 
 ck_is_exc_name :: proc(text: string) -> bool {

@@ -234,7 +234,7 @@ LD_BLOCKED :: [?]string{}
 
 // Lib modules canopy cannot compile yet (docs/GAPS.md): a function-level import of one of them, written in a CPython Lib
 // module, raises ImportError when it runs, and the rest of the program compiles. A program's own code gets the compile error.
-LD_LAZY_UNCOMPILABLE :: [?]string{"annotationlib", "inspect", "warnings", "subprocess", "io", "typing", "tarfile", "zipfile", "zlib", "urllib", "traceback", "tracemalloc", "linecache", "_colorize"}
+LD_LAZY_UNCOMPILABLE :: [?]string{"annotationlib", "inspect", "warnings", "subprocess", "io", "tarfile", "zipfile", "zlib", "urllib", "traceback", "tracemalloc", "linecache", "_colorize"}
 
 // Pure-Python Lib wrappers around C extensions canopy does not implement: inside a Lib try/except ImportError, run the except branch.
 LD_GUARDED_C_WRAPPERS :: [?]string{"bz2", "lzma", "compression"}
@@ -2317,10 +2317,207 @@ ld_site_error :: proc(stmt: u32, cls: string, text: string) {
 
 // Is `text` (without dots) one of the modules the checker knows natively? A regular file or package in script dir, --path, or PYTHONPATH wins over math.
 ld_native_text :: proc(text: string) -> bool {
-	if text == "sys" || text == "typing" {
+	if text == "sys" {
 		return true
 	}
 	return (text == "math" || native_module_known(text)) && ld_find_before_lib(text).kind == .None
+}
+
+ld_typing_loaded: bool
+
+ld_typing_used_expr :: proc(n: u32, u_id, o_id: u32) -> bool {
+	if n == 0 {
+		return false
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Name:
+		return nd.a == u_id || nd.a == o_id
+	case .Unary, .Starred, .Attribute:
+		return ld_typing_used_expr(nd.a, u_id, o_id)
+	case .Binary, .Bool_Op, .Subscript, .Super, .Walrus, .Param_Default:
+		return ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_expr(nd.b, u_id, o_id)
+	case .Compare:
+		if ld_typing_used_expr(nd.a, u_id, o_id) {
+			return true
+		}
+		words := list_get(nd.b)
+		for i := 1; i < len(words); i += 2 {
+			if ld_typing_used_expr(words[i], u_id, o_id) {
+				return true
+			}
+		}
+	case .If_Exp, .Slice:
+		return ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_expr(nd.b, u_id, o_id) || ld_typing_used_expr(nd.c, u_id, o_id)
+	case .Call:
+		if ld_typing_used_expr(nd.a, u_id, o_id) {
+			return true
+		}
+		for arg in list_get(nd.b) {
+			if ld_typing_used_expr(arg, u_id, o_id) {
+				return true
+			}
+		}
+		kw := list_get(nd.c)
+		for k := 0; k + 1 < len(kw); k += 2 {
+			if ld_typing_used_expr(kw[k + 1], u_id, o_id) {
+				return true
+			}
+		}
+	case .List_Display, .Tuple_Display, .Set_Display, .Dict_Display:
+		for item in list_get(nd.a) {
+			if ld_typing_used_expr(item, u_id, o_id) {
+				return true
+			}
+		}
+	case .List_Comp, .Gen_Exp:
+		if ld_typing_used_expr(nd.a, u_id, o_id) {
+			return true
+		}
+		for cl in list_get(nd.b) {
+			cf := nodes[cl]
+			if ld_typing_used_expr(cf.a, u_id, o_id) || ld_typing_used_expr(cf.b, u_id, o_id) {
+				return true
+			}
+			for cond in list_get(cf.c) {
+				if ld_typing_used_expr(cond, u_id, o_id) {
+					return true
+				}
+			}
+		}
+	case .Lambda:
+		params := list_get(nd.a)
+		for k := 0; k + 2 < len(params); k += 3 {
+			_, dflt := param_split(params[k + 1])
+			if ld_typing_used_expr(dflt, u_id, o_id) {
+				return true
+			}
+		}
+		return ld_typing_used_expr(nd.b, u_id, o_id)
+	}
+	return false
+}
+
+ld_typing_used_block :: proc(ref: u32, u_id, o_id, typing_id: u32) -> bool {
+	for s in list_get(ref) {
+		nd := nodes[s]
+		#partial switch nd.kind {
+		case .Import:
+			words := list_get(nd.a)
+			for i := 0; i + 1 < len(words); i += 2 {
+				if words[i] == typing_id {
+					return true
+				}
+			}
+		case .Import_From:
+			if nd.b == 0 && nd.a == typing_id {
+				if nd.d == 1 {
+					return true
+				}
+				names := list_get(nd.c)
+				for i := 0; i + 1 < len(names); i += 2 {
+					if (names[i] != u_id && names[i] != o_id) || names[i + 1] != 0 {
+						return true
+					}
+				}
+			}
+		case .Expr_Stmt, .Return:
+			if ld_typing_used_expr(nd.a, u_id, o_id) {
+				return true
+			}
+		case .Assign:
+			if ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_expr(nd.b, u_id, o_id) {
+				return true
+			}
+			for t in list_get(nd.c) {
+				if ld_typing_used_expr(t, u_id, o_id) {
+					return true
+				}
+			}
+		case .Ann_Assign:
+			// Skip nd.b (annotation); check target and value only.
+			if ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_expr(nd.c, u_id, o_id) {
+				return true
+			}
+		case .Aug_Assign, .Assert, .Raise:
+			if ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_expr(nd.b, u_id, o_id) {
+				return true
+			}
+		case .Del:
+			for t in list_get(nd.a) {
+				if ld_typing_used_expr(t, u_id, o_id) {
+					return true
+				}
+			}
+		case .If:
+			if ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_block(nd.b, u_id, o_id, typing_id) || ld_typing_used_block(nd.c, u_id, o_id, typing_id) {
+				return true
+			}
+		case .While:
+			if ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_block(nd.b, u_id, o_id, typing_id) {
+				return true
+			}
+		case .For:
+			if ld_typing_used_expr(nd.a, u_id, o_id) || ld_typing_used_expr(nd.b, u_id, o_id) || ld_typing_used_block(nd.c, u_id, o_id, typing_id) {
+				return true
+			}
+		case .Try:
+			if ld_typing_used_block(nd.a, u_id, o_id, typing_id) || ld_typing_used_block(nd.c, u_id, o_id, typing_id) || ld_typing_used_block(nd.d, u_id, o_id, typing_id) {
+				return true
+			}
+			for h in list_get(nd.b) {
+				if ld_typing_used_expr(nodes[h].a, u_id, o_id) || ld_typing_used_block(nodes[h].c, u_id, o_id, typing_id) {
+					return true
+				}
+			}
+		case .Func_Def:
+			// Skip parameter annotations and return annotation; check defaults and body.
+			params := list_get(nd.b)
+			for k := 0; k + 2 < len(params); k += 3 {
+				_, dflt := param_split(params[k + 1])
+				if ld_typing_used_expr(dflt, u_id, o_id) {
+					return true
+				}
+			}
+			if ld_typing_used_block(nd.c, u_id, o_id, typing_id) {
+				return true
+			}
+		case .Class_Def:
+			for b in list_get(nd.b) {
+				if ld_typing_used_expr(b, u_id, o_id) {
+					return true
+				}
+			}
+			if ld_typing_used_block(nd.c, u_id, o_id, typing_id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// True when `from typing import Union/Optional` is purely for compile-time annotations (zero runtime typing cost).
+ld_is_static_typing_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) -> bool {
+	if ctx.func != 0 || !site.direct || ld_in_lib(ld_modules[ctx.mi].path) || ld_typing_loaded {
+		return false
+	}
+	nd := nodes[stmt]
+	if nd.b != 0 || nd.d != 0 {
+		return false
+	}
+	u_id := intern("Union")
+	o_id := intern("Optional")
+	typing_id := intern("typing")
+	names := list_get(nd.c)
+	if len(names) == 0 {
+		return false
+	}
+	for i := 0; i + 1 < len(names); i += 2 {
+		if (names[i] != u_id && names[i] != o_id) || names[i + 1] != 0 {
+			return false
+		}
+	}
+	return !ld_typing_used_block(nodes[ld_modules[ctx.mi].root].a, u_id, o_id, typing_id)
 }
 
 // Load every module on the path a.b.c; each is appended to site.chain. Returns the last, or -1 with the site's error set.
@@ -2483,13 +2680,16 @@ ld_resolve_site :: proc(ctx: Ld_Ctx, stmt: u32) {
 
 ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u32, alias: u32) {
 	text := intern_get(dotted)
-	if ld_native_text(text) && !(text == "typing" && ctx.func != 0 && ld_in_lib(ld_modules[ctx.mi].path)) {
+	if ld_native_text(text) {
 		bound := alias if alias != 0 else dotted
 		append(&site.binds, Ld_Bind{kind = .Native, name = bound, native = dotted, alias = alias})
 		return
 	}
 	first_at := len(site.chain)
 	last := ld_resolve_path(ctx, stmt, site, text)
+	if last > 0 && text == "typing" {
+		ld_typing_loaded = true
+	}
 	if ld_guarded_abort {
 		return
 	}
@@ -2536,7 +2736,7 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 		}
 	}
 	names := list_get(nd.c)
-	if nd.b == 0 && ld_native_text(text) && !(text == "typing" && (ctx.func != 0 || .Lazy in nd.flags) && ld_in_lib(ld_modules[ctx.mi].path)) {
+	if nd.b == 0 && (ld_native_text(text) || (text == "typing" && ld_is_static_typing_from(ctx, stmt, site))) {
 		native := intern(text)
 		if nd.d == 1 {
 			if text == "math" {
@@ -2562,6 +2762,9 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 		return
 	}
 	target := ld_resolve_path(ctx, stmt, site, text)
+	if target > 0 && text == "typing" {
+		ld_typing_loaded = true
+	}
 	if ld_guarded_abort {
 		return
 	}
@@ -4393,7 +4596,31 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
 		ld_cur_out_len = len(out^)
+		sync_typing_nm: u32 = 0
+		if ld_modules[mi].name_text == "typing" {
+			sn := nodes[stmt]
+			cand: u32 = 0
+			if sn.kind == .Func_Def {
+				cand = sn.a
+			} else if sn.kind == .Assign && nodes[sn.a].kind == .Name {
+				cand = nodes[sn.a].a
+			}
+			if cand != 0 {
+				ct := intern_get(cand)
+				if ct == "_type_check" || ct == "_generic_class_getitem" || ct == "_generic_init_subclass" || ct == "Unpack" {
+					sync_typing_nm = cand
+				}
+			}
+		}
 		ld_rw_top(stmt, out, depth)
+		if sync_typing_nm != 0 {
+			if ren, ok := ld_modules[mi].rename[sync_typing_nm]; ok {
+				pos := nodes[stmt].pos
+				mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mkmod")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern("typing")})})})
+				sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("setattr")}), b = list_add([]u32{mk, node_add(Node{kind = .Str_Lit, pos = pos, a = sync_typing_nm}), node_add(Node{kind = .Name, pos = pos, a = ren})})})
+				append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa}))
+			}
+		}
 	}
 	rw_mi = saved_mi
 	rw_in_func = saved_func
@@ -4497,6 +4724,7 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	ld_all_reachable = false
 	clear(&ld_globals_mods)
 	ld_needs_rewrite = false
+	ld_typing_loaded = false
 	ld_cur = -1
 	main_rec := ld_new_module(u32(Name_Id.Dunder_Main), Ld_Found{kind = .File, path = source_path, dir = ld_root_dir}, -1)
 	main_rec.name_text = "__main__"

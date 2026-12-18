@@ -1191,7 +1191,20 @@ w_annotation_build :: proc(n: u32) -> ^WType {
 		return wn_unknown
 	case .Subscript:
 		obj := nodes[nd.a]
-		if obj.kind != .Name {
+		name := ""
+		if obj.kind == .Name {
+			if disp, ok := ld_display_names[obj.a]; ok {
+				name = intern_get(disp)
+			} else {
+				name = intern_get(obj.a)
+			}
+		} else if obj.kind == .Attribute {
+			attr := intern_get(obj.b)
+			if attr == "Union" || attr == "Optional" {
+				name = attr
+			}
+		}
+		if name == "" {
 			return wn_unknown
 		}
 		args: []u32
@@ -1202,7 +1215,6 @@ w_annotation_build :: proc(n: u32) -> ^WType {
 			one[0] = nd.b
 			args = one
 		}
-		name := intern_get(obj.a)
 		switch name {
 		case "list":
 			if len(args) == 1 {
