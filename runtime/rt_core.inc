@@ -61,7 +61,7 @@ rt_val rt_mod_register(rt_str name)
 }
 
 typedef struct { const char *name; void (*build)(rt_obj *m); rt_val mod; int built; } native_mod;
-#define RT_NATIVE_MOD_MAX 32
+#define RT_NATIVE_MOD_MAX 64
 static native_mod native_mods[RT_NATIVE_MOD_MAX];
 static size_t native_mod_count;
 static bool native_mods_rooted;
