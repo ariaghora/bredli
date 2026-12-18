@@ -269,6 +269,7 @@ MODULE LEVEL: a call of a user function at module level is accepted only if the 
 import "core:math"
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 /*
 Checker output contract: instances and function values (milestone 2, round 2: items 4 and 5)
 =====================================================================================================================
@@ -431,6 +432,7 @@ Func_Template :: struct {
 	dyn_inst:    int, // index in ck_insts of the instance the thunk calls, -1 when none
 	sym:         u32, // the symbol ck_globals gives the name (template symbol, or the only instance symbol), this round
 	inst0:       int, // non-generic: its only instance, -1 before it is created
+	inst_count:  int, // number of instances created for this template
 	top_pos:     u32, // position of the module-level statement that holds the def / lambda (execution-order rule)
 	top_order:   int, // precomputed ck_order_pos(top_pos)
 	def_index:   int, // index of the def among the defs of the same name; lambda index for a lambda
@@ -472,6 +474,8 @@ CK_MAX_INSTANCES :: 32
 
 ck_tmpl_of_node:    map[u32]int // persistent: Func_Def node (a def, a copy of it, or the node made for a lambda) -> template
 ck_lambda_tmpl:     map[u32]int // persistent: Lambda node -> template
+ck_tmpl_lambda_count: int // persistent: number of lambda templates created
+ck_tmpl_name_counts:  map[u32]int // persistent: non-lambda template count per interned name
 ck_inst_index:      map[string]int // persistent: instance key text -> index in ck_insts
 ck_if_orig:         map[u32][2]u32 // persistent: `if` nodes of specialised copies whose dead branch was dropped -> original lists
 ck_sym_tmpl:        map[u32]int // this round: function symbols (template symbols and instance symbols) -> template
@@ -510,15 +514,13 @@ ck_new_tmpl :: proc(node: u32, lambda_node: u32) -> int {
 			generic = true
 		}
 	}
-	index := 0
-	for t in ck_tmpls {
-		if lambda_node != 0 {
-			if t.lambda_node != 0 {
-				index += 1
-			}
-		} else if t.lambda_node == 0 && t.name == nd.a {
-			index += 1
-		}
+	index: int
+	if lambda_node != 0 {
+		index = ck_tmpl_lambda_count
+		ck_tmpl_lambda_count += 1
+	} else {
+		index = ck_tmpl_name_counts[nd.a]
+		ck_tmpl_name_counts[nd.a] = index + 1
 	}
 	ti := len(ck_tmpls)
 	append(&ck_tmpls, Func_Template {
@@ -689,11 +691,14 @@ ck_filled_key :: proc(fnode: u32, t: Type_Id) -> []Type_Id {
 }
 
 ck_key_text :: proc(ti: int, key: []Type_Id) -> string {
-	text := fmt.aprintf("%d", ti)
+	sb: strings.Builder
+	strings.builder_init(&sb, 0, 16 + len(key) * 6, context.temp_allocator)
+	strings.write_int(&sb, ti)
 	for t in key {
-		text = fmt.aprintf("%s,%d", text, t)
+		strings.write_byte(&sb, ',')
+		strings.write_int(&sb, int(t))
 	}
-	return text
+	return strings.to_string(sb)
 }
 
 // Does the key carry a TY_VALUE marker for a parameter that has an annotation (a mismatch copy)?
@@ -714,13 +719,7 @@ ck_get_inst :: proc(ti: int, key: []Type_Id) -> int {
 	idx, found := ck_inst_index[text]
 	if !found {
 		t := ck_tmpls[ti]
-		count := 0
-		for inst in ck_insts {
-			if inst.tmpl == ti {
-				count += 1
-			}
-		}
-		if count >= CK_MAX_INSTANCES {
+		if t.inst_count >= CK_MAX_INSTANCES {
 			all := ck_filled_key(t.node, TY_VALUE)
 			if ck_key_text(ti, all) != text {
 				return ck_get_inst(ti, all)
@@ -734,7 +733,8 @@ ck_get_inst :: proc(ti: int, key: []Type_Id) -> int {
 		copy(stored, key)
 		idx = len(ck_insts)
 		append(&ck_insts, Func_Instance{tmpl = ti, node = node, key = stored, ret = TY_INVALID, inferred = nodes[t.node].d == 0})
-		ck_inst_index[text] = idx
+		ck_tmpls[ti].inst_count += 1
+		ck_inst_index[strings.clone(text)] = idx
 		ck_tmpl_of_node[node] = ti
 	}
 	ck_activate(idx)
@@ -1354,6 +1354,8 @@ ck_init :: proc() {
 	ck_imports_init()
 	ck_tmpl_of_node = make(map[u32]int)
 	ck_lambda_tmpl = make(map[u32]int)
+	ck_tmpl_lambda_count = 0
+	ck_tmpl_name_counts = make(map[u32]int)
 	ck_inst_index = make(map[string]int)
 	ck_if_orig = make(map[u32][2]u32)
 	ck_sym_tmpl = make(map[u32]int)
@@ -6722,8 +6724,9 @@ ck_user_name_call :: proc(n: u32) -> Type_Id {
 
 // A store through a receiver of unknown class: a method of that name may be replaced on an instance.
 ck_mark_value_store :: proc(name: u32) {
-	for cid in 0 ..< len(classes) {
-		if ck_find_method(cid, name) != 0 {
+	if mlist, ok := ck_methods_by_name[name]; ok {
+		for mi in mlist {
+			cid := int(cmethods[mi].cls)
 			ck_mark_slot(cid, name)
 			ck_mark_by_name(cid)
 		}
