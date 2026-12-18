@@ -4222,6 +4222,13 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 		ty = TY_DICT
 	case .Subscript:
 		ty = ck_subscript(n, .Load)
+	case .Slice:
+		for part in ([3]u32{nd.a, nd.b, nd.c}) {
+			if part != 0 {
+				ck_expr(part, false)
+			}
+		}
+		ty = TY_VALUE
 	case .Attribute:
 		ty = ck_attribute(n)
 	case .List_Comp:

@@ -806,6 +806,10 @@ ir_eval_expr :: proc(st: ^IR_State, env: ^IR_Env, id: u32, depth := 0) -> Int_Ra
 		}
 	case .Attribute:
 		_ = ir_eval_expr(st, env, n.a, depth + 1)
+	case .Slice:
+		_ = ir_eval_expr(st, env, n.a, depth + 1)
+		_ = ir_eval_expr(st, env, n.b, depth + 1)
+		_ = ir_eval_expr(st, env, n.c, depth + 1)
 	case .Walrus:
 		_ = ir_eval_expr(st, env, n.b, depth + 1)
 	}

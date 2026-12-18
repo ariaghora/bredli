@@ -1706,6 +1706,11 @@ em_lower :: proc(i: u32) -> string {
 		return em_dict_display(n)
 	case .Subscript:
 		return em_subscript(n)
+	case .Slice:
+		a := em_box(em_lower(n.a), nodes[n.a].type) if n.a != 0 else "rt_val_none()"
+		b := em_box(em_lower(n.b), nodes[n.b].type) if n.b != 0 else "rt_val_none()"
+		c := em_box(em_lower(n.c), nodes[n.c].type) if n.c != 0 else "rt_val_none()"
+		return em_temp(TY_VALUE, fmt.tprintf("rt_slice_new(%s, %s, %s)", a, b, c))
 	case .Attribute:
 		return em_attribute(n)
 	case .List_Comp, .Gen_Exp:

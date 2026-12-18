@@ -1253,7 +1253,7 @@ p_parse_primary :: proc() -> u32 {
 	return node
 }
 
-// `[` index `]` after an object: one expression or slice, or a comma list (a Tuple_Display without slices).
+// `[` index `]` after an object: one expression or slice, or a comma list (a Tuple_Display whose items may be slices).
 p_parse_subscript :: proc(obj: u32, start: u32) -> u32 {
 	p_advance() // [
 	items := make([dynamic]u32, 0, 4, context.temp_allocator)
@@ -1282,11 +1282,6 @@ p_parse_subscript :: proc(obj: u32, start: u32) -> u32 {
 	if len(items) == 1 && !comma {
 		index = items[0]
 	} else {
-		for item in items {
-			if nodes[item].kind == .Slice {
-				p_fail(nodes[item].pos, "slices inside a tuple subscript are not supported")
-			}
-		}
 		index = p_mk(.Tuple_Display, first_pos, list_add(items[:]))
 	}
 	return p_mk(.Subscript, start, obj, index)
