@@ -7012,6 +7012,13 @@ ck_class_finish :: proc() {
 			s.needs_set_flag = true // globals()[name] before the first assignment is a KeyError: the emitter registers the flag
 		}
 		if ck_declared[sym] {
+			if ck_has_prefix(intern_get(name), "__canopy_") || (s.node != 0 && ld_pos_is_lib_or_tp(nodes[s.node].pos)) {
+				if s.type != TY_VALUE {
+					ck_force_value_sym(sym)
+					ck_changed = true
+				}
+				continue
+			}
 			explicit_glob := ck_glob_read_any || ck_glob_write_any || ck_glob_read_names[name] || ck_glob_write_names[name]
 			if explicit_glob {
 				if bits & GLOB_READ != 0 && s.type != TY_VALUE {
