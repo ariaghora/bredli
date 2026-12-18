@@ -24,6 +24,9 @@ ck_is_iter_call :: proc(n: u32) -> bool {
 		return false
 	}
 	b, ok := ck_new_builtins[nodes[nd.a].a]
+	if ok && b == .Zip && ck_call_is_ex(nd) {
+		return false
+	}
 	return ok && (b == .Enumerate || b == .Zip || b == .Reversed)
 }
 
