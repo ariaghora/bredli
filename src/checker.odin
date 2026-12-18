@@ -4323,7 +4323,8 @@ ck_expr :: proc(n: u32, cond: bool) -> Type_Id {
 	case .Ellipsis_Lit:
 		ty = TY_VALUE
 	case .Super:
-		fatal(nd.pos, "super() is only supported as the object of an attribute: super().name or super().name(...)")
+		ck_super_prepare(n)
+		ty = TY_VALUE
 	case .Starred:
 		fatal(nd.pos, "a starred expression is only supported as an assignment or for-loop target (`a, *rest = xs`)")
 	case:

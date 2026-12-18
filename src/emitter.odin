@@ -1726,6 +1726,13 @@ em_lower :: proc(i: u32) -> string {
 		return emf_lambda_value(n)
 	case .Ellipsis_Lit:
 		return em_temp(TY_VALUE, "rt_ellipsis()")
+	case .Super:
+		self := em_box(em_lower(n.b), nodes[n.b].type)
+		if n.c == 0 {
+			rcls := em_box(em_lower(n.a), nodes[n.a].type)
+			return em_temp(TY_VALUE, fmt.tprintf("rt_super_new_v(%s, %s)", rcls, self))
+		}
+		return em_temp(TY_VALUE, fmt.tprintf("rt_super_new(&cls_%s_desc, %s)", emc_cls(n.c - 1), self))
 	case .Walrus:
 		return em_walrus(n)
 	case .Invalid, .Module, .Expr_Stmt, .Assign, .Ann_Assign, .Aug_Assign, .If, .While, .For, .Break,

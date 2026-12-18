@@ -954,6 +954,10 @@ static bool obj_class_swap(rt_obj *o, rt_class *nc)
     return true;
 }
 
+static rt_class rt_super_cls;
+static bool super_obj_attr(rt_val recv, const rt_name *n, rt_val *out);
+static bool super_attr_lookup(rt_class *cls, rt_val self, const rt_name *n, rt_val *out);
+
 bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL: presence only */
 {
     rt_val tmp;
@@ -961,6 +965,9 @@ bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL
     if (!out) out = &tmp;
     switch (recv.tag) {
     case RT_T_OBJ: {
+        if (recv.v.o->cls == &rt_super_cls) {
+            return super_obj_attr(recv, n, out);
+        }
         bool bind;
         if (!obj_find(recv, n, out, &bind)) {
             if (descr_live && is_name(n, "__isabstractmethod__") && descr_isabstract(recv, out)) return true;
@@ -1176,15 +1183,97 @@ rt_val rt_super_call(rt_class *cls, rt_val self, const rt_name *n, rt_val *args,
 
 rt_val rt_super_attr(rt_class *cls, rt_val self, const rt_name *n)
 {
+    rt_val out;
+    if (super_attr_lookup(cls, self, n, &out)) return out;
+    rt_fail_fmt("AttributeError", "'super' object has no attribute '%s'", n->s.p);
+}
+
+typedef struct { rt_obj hdr; rt_class *type; rt_val self; rt_class *self_class; } rt_super_obj;
+
+static rt_val super_obj_init_wrap(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n > 1) rt_fail("TypeError", "object.__init__() takes exactly one argument (the instance to initialize)");
+    return rt_val_none();
+}
+
+static rt_func super_obj_init_fn = { .fn = super_obj_init_wrap, .name = "__init__", .nparams = -1 };
+
+static rt_val super_obj_repr(rt_val *a, int64_t n)
+{
+    (void)n;
+    rt_super_obj *so = (rt_super_obj *)a[0].v.o;
+    size_t mark = g_sb.len;
+    sb_puts("<super: <class '");
+    sb_puts(so->type->name);
+    sb_puts("'>, <");
+    sb_puts(so->self_class ? so->self_class->name : "NULL");
+    sb_puts(" object>>");
+    return rt_val_str(sb_take(mark));
+}
+
+static rt_func super_obj_repr_fn = { .fn = super_obj_repr, .name = "__repr__", .nparams = 1 };
+static rt_slot super_obj_slots[] = { RT_SLOT("__repr__") };
+static rt_class rt_super_cls = { .name = "super", .size = sizeof(rt_super_obj), .slots = super_obj_slots, .nslots = 1 };
+static bool super_cls_ready;
+
+static bool super_attr_lookup(rt_class *cls, rt_val self, const rt_name *n, rt_val *out)
+{
     rt_val fn;
     bool bind;
     if (super_find(cls, self, n, &fn, &bind)) {
-        if (self.tag != RT_T_CLASS) return bind_func(self, fn);
-        if (cls_live && !rt_class_is_subclass(self.v.c, cls)) return fn.tag == RT_T_FUNC ? rt_bound_new(self, fn) : fn;
-        return super_class_get(self, fn);
+        if (self.tag != RT_T_CLASS) { *out = bind_func(self, fn); return true; }
+        if (cls_live && !rt_class_is_subclass(self.v.c, cls)) { *out = fn.tag == RT_T_FUNC ? rt_bound_new(self, fn) : fn; return true; }
+        *out = super_class_get(self, fn);
+        return true;
     }
-    if (rt_cls_ops && rt_cls_ops->super_attr_fallback(self, n, &fn)) return fn;
-    rt_fail_fmt("AttributeError", "'super' object has no attribute '%s'", n->s.p);
+    if (rt_cls_ops && rt_cls_ops->super_attr_fallback(self, n, out)) return true;
+    if (is_name(n, "__init__")) { *out = rt_bound_new(self, rt_val_func(&super_obj_init_fn)); return true; }
+    return false;
+}
+
+static bool super_obj_attr(rt_val recv, const rt_name *n, rt_val *out)
+{
+    rt_super_obj *so = (rt_super_obj *)recv.v.o;
+    if (is_name(n, "__thisclass__")) { *out = rt_val_class(so->type); return true; }
+    if (is_name(n, "__self__")) { *out = so->self; return true; }
+    if (is_name(n, "__self_class__")) { *out = rt_val_class(so->self_class); return true; }
+    if (is_name(n, "__class__")) { *out = rt_val_class(&rt_super_cls); return true; }
+    if (is_name(n, "__repr__")) { *out = rt_bound_new(recv, rt_val_func(&super_obj_repr_fn)); return true; }
+    return super_attr_lookup(so->type, so->self, n, out);
+}
+
+rt_val rt_super_new(rt_class *cls, rt_val self)
+{
+    rt_class *t = self.tag == RT_T_OBJ ? self.v.o->cls : self.tag == RT_T_CLASS ? self.v.c : NULL;
+    if (!t) rt_fail("TypeError", "super(type, obj): obj must be an instance or subtype of type");
+    class_ready(t);
+    int32_t k = 0;
+    while (k < t->nmro && t->mro[k] != cls) k++;
+    if (k == t->nmro && cls_live && self.tag == RT_T_CLASS) {
+        t = cls_meta(self.v.c);
+        class_ready(t);
+        k = 0;
+        while (k < t->nmro && t->mro[k] != cls) k++;
+    }
+    if (k == t->nmro) rt_fail("TypeError", "super(type, obj): obj must be an instance or subtype of type");
+    if (!super_cls_ready) {
+        super_cls_ready = true;
+        static const char *const names[] = { "__repr__" };
+        rt_val f1 = rt_val_func(&super_obj_repr_fn);
+        rt_class_define(&rt_super_cls, names, &f1, 1);
+    }
+    rt_super_obj *so = (rt_super_obj *)rt_obj_new(&rt_super_cls, sizeof *so);
+    so->type = cls;
+    so->self = self;
+    so->self_class = t;
+    return rt_val_obj(&so->hdr);
+}
+
+rt_val rt_super_new_v(rt_val cls, rt_val self)
+{
+    if (cls.tag != RT_T_CLASS) rt_fail("TypeError", "super(type, obj): type must be a class");
+    return rt_super_new(cls.v.c, self);
 }
 
 /* ---------- special methods of user classes ---------- */

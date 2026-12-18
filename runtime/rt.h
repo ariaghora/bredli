@@ -890,6 +890,8 @@ rt_val rt_staticmethod_new(rt_val fn);
 rt_val rt_bound_new(rt_val self, rt_val fn);                             /* o.m as a value (tag RT_T_BOUND) */
 rt_val rt_super_call(rt_class *cls, rt_val self, const rt_name *n, rt_val *args, int64_t nargs);   /* super().n(args) in a method of cls */
 rt_val rt_super_attr(rt_class *cls, rt_val self, const rt_name *n);     /* super().n as a value */
+rt_val rt_super_new(rt_class *cls, rt_val self);                        /* first-class super(cls, self) object */
+rt_val rt_super_new_v(rt_val cls, rt_val self);
 /* special methods of user classes (rt_obj.inc): the generic operations of rt_val.inc call these for an RT_T_OBJ operand */
 rt_bool rt_obj_special(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out);   /* o.__name__(args) found on the class; false when it has none */
 rt_bool rt_obj_binop(const char *m, const char *rm, rt_val a, rt_val b, rt_val *out);     /* a.m(b), then b.rm(a); false when both are absent or answer NotImplemented */
