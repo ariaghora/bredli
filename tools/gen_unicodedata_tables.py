@@ -256,12 +256,9 @@ def main() -> None:
             nfc = ud.normalize("NFC", chr(a) + chr(b))
             if len(nfc) == 1 and ord(nfc) == cp:
                 comps.append((a, b, cp))
-                # Verify 3.2.0 invariant
+                # Verify 3.2.0 invariant: CPython uses the same comp table for both versions
                 nfc3 = u3.normalize("NFC", chr(a) + chr(b))
-                if u3.category(chr(cp)) == "Cn":
-                    assert nfc3 != chr(cp), f"unexpected 3.2 comp for Cn {cp:#x}"
-                else:
-                    assert nfc3 == chr(cp), f"missing 3.2 comp for {cp:#x}"
+                assert nfc3 == chr(cp), f"3.2 comp mismatch for {cp:#x}"
     comps.sort(key=lambda t: (t[0], t[1]))
 
     # 4. Character names: algorithmic ranges + word-compressed table + O(1) hash buckets
