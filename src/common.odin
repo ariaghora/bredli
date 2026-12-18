@@ -201,7 +201,7 @@ Name_Id :: enum u32 {
 	// builtin functions
 	Print, Len, Abs, Min, Max, Int, Float, Str, Bool, Range,
 	// dynamic evaluation builtins
-	Eval, Exec, Compile,
+	Eval, Exec, Compile, Dunder_Import,
 	// other words the compiler looks for
 	Sep, End, Dunder_Name, Dunder_Main,
 }
@@ -218,7 +218,7 @@ NAME_TEXT := [Name_Id]string {
 	.Yield = "yield",
 	.Print = "print", .Len = "len", .Abs = "abs", .Min = "min", .Max = "max", .Int = "int",
 	.Float = "float", .Str = "str", .Bool = "bool", .Range = "range",
-	.Eval = "eval", .Exec = "exec", .Compile = "compile",
+	.Eval = "eval", .Exec = "exec", .Compile = "compile", .Dunder_Import = "__import__",
 	.Sep = "sep", .End = "end", .Dunder_Name = "__name__", .Dunder_Main = "__main__",
 }
 
@@ -456,6 +456,7 @@ Builtin :: enum u8 {
 	Eval, // eval(source, globals=None, locals=None)
 	Exec, // exec(source, globals=None, locals=None, *, closure=None)
 	Compile, // compile(source, filename, mode, flags=0, dont_inherit=False, optimize=-1)
+	Dunder_Import, // __import__(name, globals=None, locals=None, fromlist=(), level=0)
 	Object_Cls, // the name `object` where it is a value or a call (`object()`, `object.__new__`); a symbol made on first use (ck_object_symbol)
 	Map, // the name `map`: the class value, and map(f, it, ...) a call of it (runtime/rt_core_itertools.inc)
 	Filter, // the name `filter`: the class value, and filter(f, it) a call of it (runtime/rt_core_itertools.inc)

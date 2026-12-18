@@ -1663,6 +1663,9 @@ em_lower_name_plain :: proc(n: Node) -> string {
 		em_use_native_mod("_eval")
 		return em_temp(TY_VALUE, "rt_compile_fn_val()")
 	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Dunder_Import {
+		return em_temp(TY_VALUE, "rt_builtin_import_val()")
+	}
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Cls_Prepare {
 		return em_temp(TY_VALUE, "rt_cls_prepare_fn()")
 	}
@@ -3333,6 +3336,8 @@ em_call :: proc(n: Node) -> string {
 	case .Compile:
 		em_use_native_mod("_eval")
 		return emc_call_kw(n, "rt_compile_fn_val()")
+	case .Dunder_Import:
+		return emc_call_kw(n, "rt_builtin_import_val()")
 	case .Dict:
 		return emc_call_kw(n, "rt_val_class(&rt_type_dict)")
 	case .Any, .All:

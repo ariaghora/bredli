@@ -6655,6 +6655,7 @@ static rt_val ev_builtins_dict_val(void)
     rt_dict_set(d, cstr_val("eval"), rt_eval_fn_val());
     rt_dict_set(d, cstr_val("exec"), rt_exec_fn_val());
     rt_dict_set(d, cstr_val("compile"), rt_compile_fn_val());
+    rt_dict_set(d, cstr_val("__import__"), rt_builtin_import_val());
     if (rt_io_open_val_hook) rt_dict_set(d, cstr_val("open"), rt_io_open_val_hook());
 
     /* Builtin types */

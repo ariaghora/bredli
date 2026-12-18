@@ -124,3 +124,90 @@ rt_val rt_native_attr(const char *module, const char *attr)
     if (!rt_obj_extra_get(mod.v.o, rt_name_c(attr), &out)) rt_fail_fmt("AttributeError", "module '%s' has no attribute '%s'", module, attr);
     return out;
 }
+
+static const char *const bi_import_pnames[] = { "name", "globals", "locals", "fromlist", "level" };
+static rt_val bi_import_defaults[4];
+static bool bi_import_inited;
+
+static rt_val bi_import_fn(rt_val *a, int64_t n)
+{
+    (void)n;
+    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "__import__() argument 1 must be str, not %s", tag_name(a[0]));
+    rt_str name = *a[0].v.s;
+    int64_t level = 0;
+    if (a[4].tag == RT_T_INT) level = a[4].v.i;
+    else if (a[4].tag == RT_T_BOOL) level = a[4].v.b ? 1 : 0;
+    else rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[4]));
+    if (level < 0) rt_fail("ValueError", "level must be >= 0");
+    rt_str full = name;
+    if (level > 0) {
+        rt_val pkg = rt_val_none();
+        if (a[1].tag == RT_T_DICT) {
+            if (!rt_dict_lookup(a[1].v.d, rt_val_str(RT_STR("__package__")), &pkg) || pkg.tag != RT_T_STR) {
+                rt_dict_lookup(a[1].v.d, rt_val_str(RT_STR("__name__")), &pkg);
+            }
+        }
+        if (pkg.tag != RT_T_STR || pkg.v.s->len == 0) {
+            rt_fail("ImportError", "attempted relative import with no known parent package");
+        }
+        rt_str ps = *pkg.v.s;
+        int64_t end = ps.len;
+        for (int64_t k = 1; k < level; k++) {
+            int64_t dot = end - 1;
+            while (dot >= 0 && ps.p[dot] != '.') dot--;
+            if (dot < 0) rt_fail("ImportError", "attempted relative import beyond top-level package");
+            end = dot;
+        }
+        rt_str base = { ps.p, end };
+        if (name.len > 0) {
+            full = rt_str_concat(rt_str_concat(base, RT_STR(".")), name);
+        } else {
+            full = base;
+        }
+    }
+    rt_dict *mods = rt_sys_modules();
+    rt_val mod;
+    bool found = rt_dict_lookup(mods, rt_val_str(full), &mod);
+    if (!found) {
+        char *cstr = rt_alloc((size_t)full.len + 1);
+        if (full.len > 0) memcpy(cstr, full.p, (size_t)full.len);
+        cstr[full.len] = '\0';
+        if (rt_native_module_exists(cstr)) {
+            mod = rt_native_module(cstr);
+            found = true;
+        }
+    }
+    if (!found) rt_fail_fmt("ModuleNotFoundError", "No module named '%.*s'", (int)full.len, full.p);
+    if (rt_vtruthy(a[3])) return mod;
+    int64_t dot = -1;
+    for (int64_t i = 0; i < full.len; i++) {
+        if (full.p[i] == '.') { dot = i; break; }
+    }
+    if (dot > 0) {
+        rt_val top;
+        if (rt_dict_lookup(mods, rt_val_str((rt_str){ full.p, dot }), &top)) return top;
+    }
+    return mod;
+}
+
+static rt_func bi_import_func = {
+    .fn = bi_import_fn,
+    .name = "__import__",
+    .nparams = 5,
+    .ndefaults = 4,
+    .defaults = bi_import_defaults,
+    .pnames = bi_import_pnames,
+};
+
+rt_val rt_builtin_import_val(void)
+{
+    if (!bi_import_inited) {
+        bi_import_inited = true;
+        rt_gc_add_root(bi_import_defaults, sizeof bi_import_defaults);
+        bi_import_defaults[0] = rt_val_none();
+        bi_import_defaults[1] = rt_val_none();
+        bi_import_defaults[2] = rt_val_tuple(rt_tuple_new(0));
+        bi_import_defaults[3] = rt_val_int(0);
+    }
+    return rt_val_func(&bi_import_func);
+}

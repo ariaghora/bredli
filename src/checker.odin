@@ -1403,6 +1403,7 @@ ck_reset :: proc() {
 	ck_eval_sym = 0
 	ck_exec_sym = 0
 	ck_compile_sym = 0
+	ck_import_sym = 0
 	resize(&symbols, ck_sym_mark)
 	resize(&types, ck_types_mark)
 	clear(&ck_globals)
@@ -3209,6 +3210,7 @@ ck_object_sym: u32 // the Builtin symbol of the name `object` (0: not made yet)
 ck_eval_sym: u32 // the Builtin symbol of `eval` (lazy so user `def eval` / `eval = ...` shadows cleanly)
 ck_exec_sym: u32
 ck_compile_sym: u32
+ck_import_sym: u32
 
 ck_object_symbol :: proc(name: u32) -> u32 {
 	if ck_object_sym == 0 {
@@ -3234,6 +3236,11 @@ ck_eval_symbol :: proc(name: u32) -> (u32, bool) {
 			ck_compile_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Compile})
 		}
 		return ck_compile_sym, true
+	case u32(Name_Id.Dunder_Import):
+		if ck_import_sym == 0 {
+			ck_import_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Dunder_Import})
+		}
+		return ck_import_sym, true
 	}
 	return 0, false
 }
@@ -3432,7 +3439,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 			return TY_VALUE
 		}
 		if s.builtin == .Not_Implemented || s.builtin == .Ellipsis || s.builtin == .Open || s.builtin == .Cls_Prepare ||
-		   s.builtin == .Eval || s.builtin == .Exec || s.builtin == .Compile || s.builtin == .Zip || s.builtin == .Min || s.builtin == .Max ||
+		   s.builtin == .Eval || s.builtin == .Exec || s.builtin == .Compile || s.builtin == .Dunder_Import || s.builtin == .Zip || s.builtin == .Min || s.builtin == .Max ||
 		   (s.builtin == .Misc_Fn && ld_pos_is_lib_or_tp(nd.pos)) {
 			if s.builtin == .Eval || s.builtin == .Exec {
 				ck_eval_used = true
@@ -5093,7 +5100,7 @@ ck_call :: proc(n: u32) -> Type_Id {
 			}
 			bsym := symbols[ck_lookup(callee.a, callee.pos)]
 			if bsym.kind == .Builtin {
-				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || bsym.builtin == .Zip || bsym.builtin == .Min || bsym.builtin == .Max || (bsym.builtin == .Misc_Fn && ld_pos_is_lib_or_tp(callee.pos)) || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
+				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || bsym.builtin == .Dunder_Import || bsym.builtin == .Zip || bsym.builtin == .Min || bsym.builtin == .Max || (bsym.builtin == .Misc_Fn && ld_pos_is_lib_or_tp(callee.pos)) || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
 					if bsym.builtin == .Eval || bsym.builtin == .Exec {
 						ck_eval_used = true
 						ck_mark_eval_globals()
@@ -7916,7 +7923,7 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		args := ck_args(nd, name, 1, 1)
 		ck_expr(args[0], false)
 		return TY_VALUE
-	case .Eval, .Exec, .Compile:
+	case .Eval, .Exec, .Compile, .Dunder_Import:
 		eargs := list_get(nd.b)
 		for a in eargs {
 			ck_expr_view(a, true)
