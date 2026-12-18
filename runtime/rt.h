@@ -1141,6 +1141,8 @@ struct rt_gen {
     int state;              /* created, suspended, running, done */
     rt_val handled;         /* the generator's own `sys.exc_info()` */
     const char *name;       /* __qualname__ */
+    int ag_hooks_inited;    /* async generator: firstiter/finalizer hooks initialized */
+    rt_val ag_finalizer;    /* async generator: captured sys.get_asyncgen_hooks().finalizer */
 };
 extern rt_class rt_gen_class;
 void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), const char *name);

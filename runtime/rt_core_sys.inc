@@ -165,8 +165,103 @@ static void sys_root_hooks(void)
         sys_hooks_rooted = 1;
         rt_gc_add_root(&sys_trace_fn, sizeof sys_trace_fn);
         rt_gc_add_root(&sys_profile_fn, sizeof sys_profile_fn);
+        rt_gc_add_root(&rt_agen_firstiter, sizeof rt_agen_firstiter);
+        rt_gc_add_root(&rt_agen_finalizer, sizeof rt_agen_finalizer);
     }
 }
+
+static rt_val sys_is_finalizing(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "is_finalizing() takes no arguments (%lld given)", (long long)n);
+    return rt_val_bool(rt_finalizing != 0);
+}
+
+static bool sys_is_callable(rt_val v)
+{
+    if (v.tag == RT_T_FUNC || v.tag == RT_T_BOUND || v.tag == RT_T_CLASS) return true;
+    rt_val ignore;
+    return v.tag == RT_T_OBJ && mro_method(v.v.o->cls, rt_name_c("__call__"), &ignore);
+}
+
+static rt_class *const sys_agh_bases[] = { &rt_type_tuple };
+static rt_class sys_agh_class;
+static int sys_agh_inited;
+
+static rt_val sys_agh_repr(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sys_agh_class))
+        rt_fail("TypeError", "descriptor '__repr__' requires an 'asyncgen_hooks' object");
+    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_val fi = (po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 1) ? po->payload.v.t->items[0] : rt_val_none();
+    rt_val fin = (po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 2) ? po->payload.v.t->items[1] : rt_val_none();
+    size_t mark = g_sb.len;
+    sb_puts("asyncgen_hooks(firstiter=");
+    rt_str r0 = rt_val_repr(fi);
+    sb_put(r0.p, (size_t)r0.len);
+    sb_puts(", finalizer=");
+    rt_str r1 = rt_val_repr(fin);
+    sb_put(r1.p, (size_t)r1.len);
+    sb_putc(')');
+    return rt_val_str(sb_take(mark));
+}
+
+SYS_FUNC(sysf_agh_repr, sys_agh_repr, "asyncgen_hooks.__repr__");
+static rt_slot sys_agh_slots[] = {
+    { "__repr__", { RT_T_FUNC, { .fn = &sysf_agh_repr } }, 1, 0, NULL },
+};
+static rt_class sys_agh_class = {
+    .name = "asyncgen_hooks",
+    .slots = sys_agh_slots,
+    .nslots = 1,
+    .size = sizeof(rt_pobj),
+    .bases = sys_agh_bases,
+    .nbases = 1,
+};
+
+static rt_val sys_get_asyncgen_hooks(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "get_asyncgen_hooks() takes no arguments (%lld given)", (long long)n);
+    rt_cls_enable();
+    if (!sys_agh_inited) {
+        sys_agh_inited = 1;
+        rt_class_init(&sys_agh_class);
+        ntab_put((ntab **)&sys_agh_class.extra, rt_name_c("n_fields"), rt_val_int(2));
+        ntab_put((ntab **)&sys_agh_class.extra, rt_name_c("n_sequence_fields"), rt_val_int(2));
+        ntab_put((ntab **)&sys_agh_class.extra, rt_name_c("n_unnamed_fields"), rt_val_int(0));
+    }
+    rt_val vals[2] = { rt_agen_firstiter, rt_agen_finalizer };
+    rt_pobj *po = (rt_pobj *)rt_obj_new(&sys_agh_class, sizeof(rt_pobj));
+    po->payload = rt_val_tuple(rt_tuple_from(2, vals));
+    nm_set(&po->hdr, "firstiter", vals[0]);
+    nm_set(&po->hdr, "finalizer", vals[1]);
+    return rt_val_obj(&po->hdr);
+}
+
+static rt_val sys_set_asyncgen_hooks(rt_val *a, int64_t n)
+{
+    (void)n;
+    rt_val fi = a[0];
+    rt_val fin = a[1];
+    if (fi.tag != RT_T_DUMMY && fi.tag != RT_T_NONE && !sys_is_callable(fi))
+        rt_fail_fmt("TypeError", "callable firstiter expected, got %s", tag_name(fi));
+    if (fin.tag != RT_T_DUMMY && fin.tag != RT_T_NONE && !sys_is_callable(fin))
+        rt_fail_fmt("TypeError", "callable finalizer expected, got %s", tag_name(fin));
+    sys_root_hooks();
+    if (fi.tag != RT_T_DUMMY) rt_agen_firstiter = fi;
+    if (fin.tag != RT_T_DUMMY) rt_agen_finalizer = fin;
+    return rt_val_none();
+}
+
+static const char *const sys_agh_pnames[] = { "firstiter", "finalizer" };
+static rt_val sys_agh_defaults[2] = { { RT_T_DUMMY, { 0 } }, { RT_T_DUMMY, { 0 } } };
+static rt_func sysf_set_asyncgen_hooks = {
+    .fn = sys_set_asyncgen_hooks, .name = "set_asyncgen_hooks",
+    .nparams = 2, .ndefaults = 2, .defaults = sys_agh_defaults, .pnames = sys_agh_pnames,
+};
+SYS_FUNC(sysf_get_asyncgen_hooks, sys_get_asyncgen_hooks, "get_asyncgen_hooks");
+SYS_FUNC(sysf_is_finalizing, sys_is_finalizing, "is_finalizing");
 
 static rt_val sys_settrace(rt_val *a, int64_t n)
 {
@@ -253,6 +348,9 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "getprofile", sys_func_val(&sysf_getprofile));
     nm_set(m, "_settraceallthreads", sys_func_val(&sysf_settraceall));
     nm_set(m, "_setprofileallthreads", sys_func_val(&sysf_setprofileall));
+    nm_set(m, "get_asyncgen_hooks", sys_func_val(&sysf_get_asyncgen_hooks));
+    nm_set(m, "set_asyncgen_hooks", sys_func_val(&sysf_set_asyncgen_hooks));
+    nm_set(m, "is_finalizing", sys_func_val(&sysf_is_finalizing));
     rt_val vi[5] = { rt_val_int(3), rt_val_int(15), rt_val_int(3), sys_cstr("final"), rt_val_int(0) };
     nm_set(m, "version_info", rt_val_tuple(rt_tuple_from(5, vi)));
     nm_set(m, "warnoptions", rt_val_list(rt_list_new()));

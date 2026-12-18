@@ -66,6 +66,8 @@ void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), cons
     g->state = GEN_CREATED;
     g->handled = rt_val_none();
     g->name = name;
+    g->ag_hooks_inited = 0;
+    g->ag_finalizer = rt_val_none();
 }
 
 /* Raised at the point where a suspended generator resumes: throw(exc) raises exc there, close() raises GeneratorExit there. */
@@ -511,8 +513,32 @@ rt_val rt_agen_wrap(rt_val v)
     return rt_val_obj(&w->base);
 }
 
+static void agen_init_hooks(rt_gen *g)
+{
+    if (g->ag_hooks_inited) return;
+    g->ag_hooks_inited = 1;
+    g->ag_finalizer = rt_agen_finalizer;
+    if (g->ag_finalizer.tag != RT_T_NONE) rt_gc_register_finalizer_unique(&g->base);
+    if (rt_agen_firstiter.tag != RT_T_NONE) {
+        rt_val agv = rt_val_obj(&g->base);
+        rt_val_call(rt_agen_firstiter, &agv, 1);
+    }
+}
+
+static rt_val agen_del_slot(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__del__");
+    if (g->ag_finalizer.tag != RT_T_NONE && g->state == GEN_SUSPENDED) {
+        rt_val fin = g->ag_finalizer;
+        g->ag_finalizer = rt_val_none();
+        rt_val_call(fin, &a[0], 1);
+    }
+    return rt_val_none();
+}
+
 static rt_val aw_make(rt_gen *g, int kind, rt_val arg)
 {
+    agen_init_hooks(g);
     rt_aw *w = (rt_aw *)rt_obj_new(&aw_class, sizeof(rt_aw));
     w->g = g;
     w->kind = kind;
@@ -684,6 +710,7 @@ GEN_FUNC(cof_anext, agen_anext_slot, "async_generator.__anext__");
 GEN_FUNC(cof_asend, agen_asend_slot, "async_generator.asend");
 GEN_FUNC(cof_athrow, agen_athrow_slot, "async_generator.athrow");
 GEN_FUNC(cof_aclose, agen_aclose_slot, "async_generator.aclose");
+GEN_FUNC(cof_adel, agen_del_slot, "async_generator.__del__");
 GEN_FUNC(cof_awnext, aw_next_slot, "async_generator_asend.__next__");
 GEN_FUNC(cof_awsend, aw_send_slot, "async_generator_asend.send");
 GEN_FUNC(cof_awthrow, aw_throw_slot, "async_generator_asend.throw");
@@ -691,10 +718,11 @@ GEN_FUNC(cof_awclose, aw_close_slot, "async_generator_asend.close");
 GEN_FUNC(cof_awiter, gen_iter_slot, "async_generator_asend.__iter__");
 static rt_slot coro_slots[] = { GEN_SLOT("send", gnf_send), GEN_SLOT("throw", gnf_throw), GEN_SLOT("close", gnf_close), GEN_SLOT("__repr__", gnf_repr) };
 static rt_slot agen_slots[] = { GEN_SLOT("__aiter__", cof_aiter), GEN_SLOT("__anext__", cof_anext), GEN_SLOT("asend", cof_asend),
-                                GEN_SLOT("athrow", cof_athrow), GEN_SLOT("aclose", cof_aclose), GEN_SLOT("__repr__", gnf_repr) };
+                                GEN_SLOT("athrow", cof_athrow), GEN_SLOT("aclose", cof_aclose), GEN_SLOT("__repr__", gnf_repr),
+                                GEN_SLOT("__del__", cof_adel) };
 static rt_slot aw_slots[] = { GEN_SLOT("__await__", cof_awiter), GEN_SLOT("__iter__", cof_awiter), GEN_SLOT("__next__", cof_awnext),
                               GEN_SLOT("send", cof_awsend), GEN_SLOT("throw", cof_awthrow), GEN_SLOT("close", cof_awclose) };
 rt_class rt_coro_class = { .name = "coroutine", .slots = coro_slots, .nslots = 4, .size = sizeof(rt_gen) };
-rt_class rt_agen_class = { .name = "async_generator", .slots = agen_slots, .nslots = 6, .size = sizeof(rt_gen) };
+rt_class rt_agen_class = { .name = "async_generator", .slots = agen_slots, .nslots = 7, .size = sizeof(rt_gen) };
 static rt_class aw_class = { .name = "async_generator_asend", .slots = aw_slots, .nslots = 6, .size = sizeof(rt_aw) };
 static rt_class agen_wrapped_class = { .name = "async_generator_wrapped_value", .slots = wrapped_slots, .nslots = 1, .size = sizeof(rt_agen_wrapped) };

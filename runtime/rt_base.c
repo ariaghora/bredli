@@ -32,6 +32,9 @@ const rt_typing_ops_t *rt_typing_ops;
 bool (*rt_ctypes_get_buf)(rt_val v, unsigned char **p, int64_t *len, int *ro);
 rt_val rt_cls_ns_stack[64];
 int rt_cls_ns_top;
+int rt_finalizing;
+rt_val rt_agen_firstiter = { RT_T_NONE, { 0 } };
+rt_val rt_agen_finalizer = { RT_T_NONE, { 0 } };
 
 int rt_class_is_builtin(rt_class *c) { return (c->ready & RT_CLS_BUILTIN) != 0; }
 
@@ -105,6 +108,9 @@ void rt_init(void)
     rt_nest = 0;
     out_len = 0;
     io_stdout_dirty = 0;
+    rt_finalizing = 0;
+    rt_agen_firstiter = rt_val_none();
+    rt_agen_finalizer = rt_val_none();
     stack_setup();
     rt_gc_set_stack_base(&probe);
 }
@@ -112,6 +118,7 @@ void rt_init(void)
 void rt_finish(void)
 {
     if (rt_atexit_run_hook) rt_atexit_run_hook();
+    rt_finalizing = 1;
     if (rt_io_flush_std_hook) rt_io_flush_std_hook();
     if (rt_gc_shutdown_hook) rt_gc_shutdown_hook();
     out_flush();

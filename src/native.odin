@@ -553,13 +553,15 @@ SYS_NATIVE_ATTRS := [?]string {
 	"excepthook", "exc_info", "exception", "exit", "version_info", "abiflags", "int_info", "hash_info", "float_info", "flags", "__dict__",
 	"prefix", "base_prefix", "exec_prefix", "base_exec_prefix", "executable",
 	"settrace", "gettrace", "setprofile", "getprofile", "_settraceallthreads", "_setprofileallthreads",
+	"get_asyncgen_hooks", "set_asyncgen_hooks", "is_finalizing",
 	"meta_path", "path", "path_hooks", "path_importer_cache", "dont_write_bytecode", "pycache_prefix", "_stdlib_dir",
 	"_xoptions",
 }
 
 // The attribute names of the objects sys hands out (sys.implementation.name, sys._getframe().f_locals): known attribute names for a Value receiver.
 SYS_VALUE_ATTRS := [?]string{
-	"name", "cache_tag", "hexversion", "_multiarch", "f_locals", "f_globals",
+	"name", "cache_tag", "hexversion", "_multiarch", "f_locals", "f_globals", "firstiter", "finalizer",
+	"n_fields", "n_sequence_fields", "n_unnamed_fields",
 	"read", "read1", "readall", "readinto", "readinto1", "peek", "readline", "readlines",
 	"write", "writelines", "flush", "seek", "tell", "truncate", "close", "detach",
 	"fileno", "isatty", "readable", "writable", "seekable", "getvalue", "getbuffer",
