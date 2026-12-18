@@ -414,7 +414,7 @@ SYS_NATIVE_ATTRS := [?]string {
 	"builtin_module_names", "platform", "byteorder", "maxsize", "maxunicode", "hexversion", "getfilesystemencoding", "getfilesystemencodeerrors",
 	"audit", "_get_cpu_count_config", "_getframe", "_getframemodulename", "intern", "getsizeof", "warnoptions",
 	"get_int_max_str_digits", "implementation", "modules", "stdin", "stdout", "stderr", "__stdin__", "__stdout__", "__stderr__",
-	"excepthook", "exc_info", "exception", "exit", "version", "version_info", "hash_info", "float_info", "flags", "__dict__",
+	"excepthook", "exc_info", "exception", "exit", "version_info", "hash_info", "float_info", "flags", "__dict__",
 	"prefix", "base_prefix", "exec_prefix", "base_exec_prefix", "executable",
 	"settrace", "gettrace", "setprofile", "getprofile", "_settraceallthreads", "_setprofileallthreads",
 	"meta_path", "path", "path_hooks", "path_importer_cache", "dont_write_bytecode", "pycache_prefix", "_stdlib_dir",
