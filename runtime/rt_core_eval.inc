@@ -1,0 +1,5608 @@
+/* canopy runtime: dynamic evaluator for eval(), exec(), and compile() (Step 2a).
+ *
+ * Plain ISO C11 only: zero compiler extensions, zero external libraries.
+ * Structured in four cleanly decoupled stages so Step 2b features (f-strings,
+ * comprehensions, generators/yield, match/case, async/await, full code objects)
+ * slot in as new token/AST/eval cases without reworking the foundation:
+ *   Stage 1: Lexer (indentation stack, implicit line joining, big ints, str/bytes)
+ *   Stage 2: Recursive-descent / Pratt Parser -> Typed GC-safe AST
+ *   Stage 3: Scope & Symbol Analysis Pass (locals, global, nonlocal, closure cells)
+ *   Stage 4: Evaluator directly on Canopy's rt_val runtime + builtins table
+ */
+
+#include <ctype.h>
+#include <limits.h>
+#include <stdint.h>
+
+/* =========================================================================
+ * Stage 0: Forward declarations, Code Object (EvCode), & Diagnostics
+ * ========================================================================= */
+
+typedef struct EvNode EvNode;
+typedef struct EvScope EvScope;
+typedef struct EvCode EvCode;
+typedef struct EvFrame EvFrame;
+
+enum {
+    EV_MODE_EVAL = 0,
+    EV_MODE_EXEC = 1,
+    EV_MODE_SINGLE = 2
+};
+
+struct EvCode {
+    rt_obj hdr;
+    const char *filename;
+    const char *name;
+    const char *qualname;
+    int mode;
+    int firstlineno;
+    EvNode *root;
+    EvScope *scope;
+};
+
+static char *ev_strndup(const char *s, size_t n)
+{
+    char *p = (char *)rt_alloc_atomic(n + 1);
+    if (n > 0) memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static char *ev_strdup(const char *s)
+{
+    return ev_strndup(s, strlen(s));
+}
+
+static _Noreturn void ev_syntax_err(const char *filename, int line, const char *msg)
+{
+    rt_fail_fmt("SyntaxError", "%s (%s, line %d)", msg, filename ? filename : "<string>", line);
+}
+
+static _Noreturn void ev_indent_err(const char *filename, int line, const char *msg)
+{
+    rt_fail_fmt("IndentationError", "%s (%s, line %d)", msg, filename ? filename : "<string>", line);
+}
+
+static _Noreturn void ev_not_impl(const char *what)
+{
+    rt_fail_fmt("NotImplementedError", "%s", what);
+}
+
+static rt_val ev_val_dummy(void)
+{
+    rt_val v;
+    v.tag = RT_T_DUMMY;
+    v.v.i = 0;
+    return v;
+}
+
+/* =========================================================================
+ * Stage 1: Lexer
+ * ========================================================================= */
+
+typedef enum {
+    EV_TOK_EOF = 0,
+    EV_TOK_NEWLINE,
+    EV_TOK_INDENT,
+    EV_TOK_DEDENT,
+    EV_TOK_IDENT,
+    EV_TOK_INT,
+    EV_TOK_FLOAT,
+    EV_TOK_STR,
+    EV_TOK_BYTES,
+    EV_TOK_FSTRING,
+    /* Keywords */
+    EV_TOK_FALSE,
+    EV_TOK_NONE,
+    EV_TOK_TRUE,
+    EV_TOK_AND,
+    EV_TOK_AS,
+    EV_TOK_ASSERT,
+    EV_TOK_ASYNC,
+    EV_TOK_AWAIT,
+    EV_TOK_BREAK,
+    EV_TOK_CLASS,
+    EV_TOK_CONTINUE,
+    EV_TOK_DEF,
+    EV_TOK_DEL,
+    EV_TOK_ELIF,
+    EV_TOK_ELSE,
+    EV_TOK_EXCEPT,
+    EV_TOK_FINALLY,
+    EV_TOK_FOR,
+    EV_TOK_FROM,
+    EV_TOK_GLOBAL,
+    EV_TOK_IF,
+    EV_TOK_IMPORT,
+    EV_TOK_IN,
+    EV_TOK_IS,
+    EV_TOK_LAMBDA,
+    EV_TOK_NONLOCAL,
+    EV_TOK_NOT,
+    EV_TOK_OR,
+    EV_TOK_PASS,
+    EV_TOK_RAISE,
+    EV_TOK_RETURN,
+    EV_TOK_TRY,
+    EV_TOK_WHILE,
+    EV_TOK_WITH,
+    EV_TOK_YIELD,
+    /* Delimiters & punctuation */
+    EV_TOK_LPAREN,
+    EV_TOK_RPAREN,
+    EV_TOK_LBRACK,
+    EV_TOK_RBRACK,
+    EV_TOK_LBRACE,
+    EV_TOK_RBRACE,
+    EV_TOK_COMMA,
+    EV_TOK_COLON,
+    EV_TOK_SEMI,
+    EV_TOK_DOT,
+    EV_TOK_ELLIPSIS,
+    EV_TOK_ARROW,
+    /* Operators */
+    EV_TOK_ASSIGN,
+    EV_TOK_WALRUS,
+    EV_TOK_PLUS,
+    EV_TOK_MINUS,
+    EV_TOK_STAR,
+    EV_TOK_DSTAR,
+    EV_TOK_SLASH,
+    EV_TOK_DSLASH,
+    EV_TOK_PERCENT,
+    EV_TOK_AT,
+    EV_TOK_LSHIFT,
+    EV_TOK_RSHIFT,
+    EV_TOK_AMP,
+    EV_TOK_PIPE,
+    EV_TOK_CARET,
+    EV_TOK_TILDE,
+    EV_TOK_EQ,
+    EV_TOK_NE,
+    EV_TOK_LT,
+    EV_TOK_LE,
+    EV_TOK_GT,
+    EV_TOK_GE,
+    /* Augmented assignments */
+    EV_TOK_PLUSEQ,
+    EV_TOK_MINUSEQ,
+    EV_TOK_STAREQ,
+    EV_TOK_DSTAREQ,
+    EV_TOK_SLASHEQ,
+    EV_TOK_DSLASHEQ,
+    EV_TOK_PERCENTEQ,
+    EV_TOK_ATEQ,
+    EV_TOK_AMPEQ,
+    EV_TOK_PIPEEQ,
+    EV_TOK_CARETEQ,
+    EV_TOK_LSHIFTEQ,
+    EV_TOK_RSHIFTEQ
+} EvTokKind;
+
+typedef struct {
+    EvTokKind kind;
+    int line;
+    int col;
+    const char *text;   /* NUL-terminated identifier or raw token text */
+    size_t len;
+    rt_val lit;         /* pre-parsed literal for INT, FLOAT, STR, BYTES */
+} EvTok;
+
+#define EV_MAX_INDENT 128
+
+typedef struct {
+    const char *src;
+    size_t len;
+    size_t pos;
+    int line;
+    int col;
+    const char *filename;
+    int mode;
+    int paren_depth;
+    int at_bol;
+    int indent_stack[EV_MAX_INDENT];
+    int indent_top;
+    int pending_dedents;
+    int emitted_eof_nl;
+    EvTok cur;
+    EvTok peek_tok;
+    int has_peek;
+} EvLexer;
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} EvBuf;
+
+static void ev_buf_init(EvBuf *b)
+{
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+}
+
+static void ev_buf_grow(EvBuf *b, size_t need)
+{
+    if (b->len + need + 1 <= b->cap) return;
+    size_t ncap = b->cap ? b->cap * 2 : 32;
+    while (ncap < b->len + need + 1) ncap *= 2;
+    char *nd = (char *)rt_alloc_atomic(ncap);
+    if (b->len > 0) memcpy(nd, b->data, b->len);
+    b->data = nd;
+    b->cap = ncap;
+}
+
+static void ev_buf_putc(EvBuf *b, char c)
+{
+    ev_buf_grow(b, 1);
+    b->data[b->len++] = c;
+    b->data[b->len] = '\0';
+}
+
+static void ev_buf_puts(EvBuf *b, const char *s, size_t n)
+{
+    ev_buf_grow(b, n);
+    if (n > 0) memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void ev_buf_put_utf8(EvBuf *b, uint32_t cp)
+{
+    if (cp < 0x80) {
+        ev_buf_putc(b, (char)cp);
+    } else if (cp < 0x800) {
+        ev_buf_putc(b, (char)(0xC0 | (cp >> 6)));
+        ev_buf_putc(b, (char)(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        ev_buf_putc(b, (char)(0xE0 | (cp >> 12)));
+        ev_buf_putc(b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+        ev_buf_putc(b, (char)(0x80 | (cp & 0x3F)));
+    } else {
+        ev_buf_putc(b, (char)(0xF0 | (cp >> 18)));
+        ev_buf_putc(b, (char)(0x80 | ((cp >> 12) & 0x3F)));
+        ev_buf_putc(b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+        ev_buf_putc(b, (char)(0x80 | (cp & 0x3F)));
+    }
+}
+
+static int ev_is_ident_start(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+}
+
+static int ev_is_ident_cont(unsigned char c)
+{
+    return ev_is_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+static int ev_hex_val(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static EvTokKind ev_keyword_kind(const char *s, size_t n)
+{
+    struct { const char *kw; size_t len; EvTokKind kind; } static const kws[] = {
+        { "False", 5, EV_TOK_FALSE },
+        { "None", 4, EV_TOK_NONE },
+        { "True", 4, EV_TOK_TRUE },
+        { "and", 3, EV_TOK_AND },
+        { "as", 2, EV_TOK_AS },
+        { "assert", 6, EV_TOK_ASSERT },
+        { "async", 5, EV_TOK_ASYNC },
+        { "await", 5, EV_TOK_AWAIT },
+        { "break", 5, EV_TOK_BREAK },
+        { "class", 5, EV_TOK_CLASS },
+        { "continue", 8, EV_TOK_CONTINUE },
+        { "def", 3, EV_TOK_DEF },
+        { "del", 3, EV_TOK_DEL },
+        { "elif", 4, EV_TOK_ELIF },
+        { "else", 4, EV_TOK_ELSE },
+        { "except", 6, EV_TOK_EXCEPT },
+        { "finally", 7, EV_TOK_FINALLY },
+        { "for", 3, EV_TOK_FOR },
+        { "from", 4, EV_TOK_FROM },
+        { "global", 6, EV_TOK_GLOBAL },
+        { "if", 2, EV_TOK_IF },
+        { "import", 6, EV_TOK_IMPORT },
+        { "in", 2, EV_TOK_IN },
+        { "is", 2, EV_TOK_IS },
+        { "lambda", 6, EV_TOK_LAMBDA },
+        { "nonlocal", 8, EV_TOK_NONLOCAL },
+        { "not", 3, EV_TOK_NOT },
+        { "or", 2, EV_TOK_OR },
+        { "pass", 4, EV_TOK_PASS },
+        { "raise", 5, EV_TOK_RAISE },
+        { "return", 6, EV_TOK_RETURN },
+        { "try", 3, EV_TOK_TRY },
+        { "while", 5, EV_TOK_WHILE },
+        { "with", 4, EV_TOK_WITH },
+        { "yield", 5, EV_TOK_YIELD }
+    };
+    for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
+        if (kws[i].len == n && memcmp(s, kws[i].kw, n) == 0) return kws[i].kind;
+    }
+    return EV_TOK_IDENT;
+}
+
+static char ev_lex_ch(const EvLexer *L)
+{
+    return L->pos < L->len ? L->src[L->pos] : '\0';
+}
+
+static char ev_lex_ch_at(const EvLexer *L, size_t off)
+{
+    return (L->pos + off) < L->len ? L->src[L->pos + off] : '\0';
+}
+
+static char ev_lex_adv(EvLexer *L)
+{
+    if (L->pos >= L->len) return '\0';
+    char c = L->src[L->pos++];
+    if (c == '\n') {
+        L->line++;
+        L->col = 1;
+    } else {
+        L->col++;
+    }
+    return c;
+}
+
+static rt_val ev_parse_int_radix(const char *digits, size_t len, int base)
+{
+    if (base == 10) {
+        if (len <= 18) {
+            int64_t v = 0;
+            for (size_t i = 0; i < len; i++) v = v * 10 + (digits[i] - '0');
+            return rt_val_int(v);
+        }
+        return rt_big_lit((rt_str){ digits, (int64_t)len });
+    }
+    /* Fast path for small hex/oct/bin fitting safely in int64 */
+    if ((base == 16 && len <= 15) || (base == 8 && len <= 20) || (base == 2 && len <= 62)) {
+        int64_t v = 0;
+        for (size_t i = 0; i < len; i++) v = v * base + ev_hex_val((unsigned char)digits[i]);
+        return rt_val_int(v);
+    }
+    /* Arbitrary-precision conversion using Canopy's rt_pint arithmetic */
+    rt_pint acc = rt_val_int(0);
+    rt_pint rbase = rt_val_int(base);
+    for (size_t i = 0; i < len; i++) {
+        acc = rt_imul(acc, rbase);
+        int d = ev_hex_val((unsigned char)digits[i]);
+        if (d > 0) acc = rt_iadd(acc, rt_val_int(d));
+    }
+    return acc;
+}
+
+static EvTok ev_lex_number(EvLexer *L, int line, int col)
+{
+    EvTok tok;
+    memset(&tok, 0, sizeof tok);
+    tok.line = line;
+    tok.col = col;
+
+    EvBuf digits;
+    ev_buf_init(&digits);
+
+    if (ev_lex_ch(L) == '0' && (ev_lex_ch_at(L, 1) == 'x' || ev_lex_ch_at(L, 1) == 'X' ||
+                                 ev_lex_ch_at(L, 1) == 'o' || ev_lex_ch_at(L, 1) == 'O' ||
+                                 ev_lex_ch_at(L, 1) == 'b' || ev_lex_ch_at(L, 1) == 'B')) {
+        ev_lex_adv(L);
+        char pfx = ev_lex_adv(L);
+        int base = (pfx == 'x' || pfx == 'X') ? 16 : (pfx == 'o' || pfx == 'O') ? 8 : 2;
+        int prev_us = 0;
+        if (ev_lex_ch(L) == '_') { ev_lex_adv(L); prev_us = 1; }
+        while (L->pos < L->len) {
+            char c = ev_lex_ch(L);
+            if (c == '_') {
+                if (prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+                prev_us = 1;
+                ev_lex_adv(L);
+                continue;
+            }
+            int d = ev_hex_val((unsigned char)c);
+            if (d < 0 || d >= base) break;
+            prev_us = 0;
+            ev_buf_putc(&digits, c);
+            ev_lex_adv(L);
+        }
+        if (digits.len == 0 || prev_us) {
+            ev_syntax_err(L->filename, line, base == 16 ? "invalid hexadecimal literal" :
+                          base == 8 ? "invalid octal literal" : "invalid binary literal");
+        }
+        if (ev_is_ident_cont((unsigned char)ev_lex_ch(L))) {
+            ev_syntax_err(L->filename, line, "invalid syntax");
+        }
+        tok.kind = EV_TOK_INT;
+        tok.lit = ev_parse_int_radix(digits.data, digits.len, base);
+        return tok;
+    }
+
+    int is_float = 0;
+    int prev_us = 0;
+    int starts_zero = (ev_lex_ch(L) == '0');
+    int saw_nonzero = 0;
+
+    while (L->pos < L->len) {
+        char c = ev_lex_ch(L);
+        if (c == '_') {
+            if (digits.len == 0 || prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+            prev_us = 1;
+            ev_lex_adv(L);
+            continue;
+        }
+        if (c >= '0' && c <= '9') {
+            if (c != '0') saw_nonzero = 1;
+            prev_us = 0;
+            ev_buf_putc(&digits, c);
+            ev_lex_adv(L);
+            continue;
+        }
+        break;
+    }
+    if (prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+
+    if (ev_lex_ch(L) == '.') {
+        is_float = 1;
+        ev_buf_putc(&digits, ev_lex_adv(L));
+        prev_us = 0;
+        int frac_cnt = 0;
+        while (L->pos < L->len) {
+            char c = ev_lex_ch(L);
+            if (c == '_') {
+                if (frac_cnt == 0 || prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+                prev_us = 1;
+                ev_lex_adv(L);
+                continue;
+            }
+            if (c >= '0' && c <= '9') {
+                prev_us = 0;
+                frac_cnt++;
+                ev_buf_putc(&digits, c);
+                ev_lex_adv(L);
+                continue;
+            }
+            break;
+        }
+        if (prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+    }
+
+    if (ev_lex_ch(L) == 'e' || ev_lex_ch(L) == 'E') {
+        is_float = 1;
+        ev_buf_putc(&digits, ev_lex_adv(L));
+        if (ev_lex_ch(L) == '+' || ev_lex_ch(L) == '-') {
+            ev_buf_putc(&digits, ev_lex_adv(L));
+        }
+        int exp_cnt = 0;
+        prev_us = 0;
+        while (L->pos < L->len) {
+            char c = ev_lex_ch(L);
+            if (c == '_') {
+                if (exp_cnt == 0 || prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+                prev_us = 1;
+                ev_lex_adv(L);
+                continue;
+            }
+            if (c >= '0' && c <= '9') {
+                prev_us = 0;
+                exp_cnt++;
+                ev_buf_putc(&digits, c);
+                ev_lex_adv(L);
+                continue;
+            }
+            break;
+        }
+        if (exp_cnt == 0 || prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
+    }
+
+    if (ev_lex_ch(L) == 'j' || ev_lex_ch(L) == 'J') {
+        ev_lex_adv(L);
+        ev_not_impl("complex literals are not supported in eval/exec");
+    }
+
+    if (ev_is_ident_start((unsigned char)ev_lex_ch(L))) {
+        ev_syntax_err(L->filename, line, "invalid decimal literal");
+    }
+
+    if (!is_float) {
+        if (starts_zero && digits.len > 1 && saw_nonzero) {
+            ev_syntax_err(L->filename, line, "leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers");
+        }
+        tok.kind = EV_TOK_INT;
+        tok.lit = ev_parse_int_radix(digits.data, digits.len, 10);
+    } else {
+        tok.kind = EV_TOK_FLOAT;
+        char *endp = NULL;
+        double dv = strtod(digits.data, &endp);
+        tok.lit = rt_val_float(dv);
+    }
+    return tok;
+}
+
+static EvTok ev_lex_string(EvLexer *L, int line, int col, int is_raw, int is_bytes, int is_fstr)
+{
+    EvTok tok;
+    memset(&tok, 0, sizeof tok);
+    tok.line = line;
+    tok.col = col;
+
+    char q = ev_lex_adv(L);
+    int triple = 0;
+    if (ev_lex_ch(L) == q && ev_lex_ch_at(L, 1) == q) {
+        ev_lex_adv(L);
+        ev_lex_adv(L);
+        triple = 1;
+    }
+
+    EvBuf buf;
+    ev_buf_init(&buf);
+
+    while (L->pos < L->len) {
+        char c = ev_lex_ch(L);
+        if (c == q) {
+            if (!triple) {
+                ev_lex_adv(L);
+                goto done_str;
+            }
+            if (ev_lex_ch_at(L, 1) == q && ev_lex_ch_at(L, 2) == q) {
+                ev_lex_adv(L);
+                ev_lex_adv(L);
+                ev_lex_adv(L);
+                goto done_str;
+            }
+        }
+        if (c == '\n' && !triple) {
+            ev_syntax_err(L->filename, line, "unterminated string literal");
+        }
+        if (is_bytes && (unsigned char)c >= 0x80) {
+            ev_syntax_err(L->filename, L->line, "bytes can only contain ASCII literal characters");
+        }
+        if (c == '\\') {
+            ev_lex_adv(L);
+            if (L->pos >= L->len) ev_syntax_err(L->filename, line, "unterminated string literal");
+            char nc = ev_lex_adv(L);
+            if (is_raw) {
+                ev_buf_putc(&buf, '\\');
+                ev_buf_putc(&buf, nc);
+                continue;
+            }
+            switch (nc) {
+            case '\n': break;
+            case '\\': ev_buf_putc(&buf, '\\'); break;
+            case '\'': ev_buf_putc(&buf, '\''); break;
+            case '"':  ev_buf_putc(&buf, '"'); break;
+            case 'a':  ev_buf_putc(&buf, '\a'); break;
+            case 'b':  ev_buf_putc(&buf, '\b'); break;
+            case 'f':  ev_buf_putc(&buf, '\f'); break;
+            case 'n':  ev_buf_putc(&buf, '\n'); break;
+            case 'r':  ev_buf_putc(&buf, '\r'); break;
+            case 't':  ev_buf_putc(&buf, '\t'); break;
+            case 'v':  ev_buf_putc(&buf, '\v'); break;
+            case '0': case '1': case '2': case '3':
+            case '4': case '5': case '6': case '7': {
+                int val = nc - '0';
+                for (int k = 0; k < 2; k++) {
+                    char oc = ev_lex_ch(L);
+                    if (oc >= '0' && oc <= '7') {
+                        val = val * 8 + (oc - '0');
+                        ev_lex_adv(L);
+                    } else {
+                        break;
+                    }
+                }
+                if (is_bytes) ev_buf_putc(&buf, (char)(val & 0xFF));
+                else ev_buf_put_utf8(&buf, (uint32_t)(val & 0xFF));
+                break;
+            }
+            case 'x': {
+                int h1 = ev_hex_val((unsigned char)ev_lex_ch(L));
+                int h2 = (h1 >= 0) ? ev_hex_val((unsigned char)ev_lex_ch_at(L, 1)) : -1;
+                if (h1 < 0 || h2 < 0) ev_syntax_err(L->filename, L->line, "(unicode error) truncated \\xXX escape");
+                ev_lex_adv(L);
+                ev_lex_adv(L);
+                uint32_t val = (uint32_t)((h1 << 4) | h2);
+                if (is_bytes) ev_buf_putc(&buf, (char)val);
+                else ev_buf_put_utf8(&buf, val);
+                break;
+            }
+            case 'u':
+            case 'U': {
+                if (is_bytes) {
+                    ev_buf_putc(&buf, '\\');
+                    ev_buf_putc(&buf, nc);
+                    break;
+                }
+                int nd = (nc == 'u') ? 4 : 8;
+                uint32_t cp = 0;
+                for (int k = 0; k < nd; k++) {
+                    int hv = ev_hex_val((unsigned char)ev_lex_ch(L));
+                    if (hv < 0) ev_syntax_err(L->filename, L->line, "(unicode error) truncated \\uXXXX escape");
+                    cp = (cp << 4) | (uint32_t)hv;
+                    ev_lex_adv(L);
+                }
+                if (cp > 0x10FFFFu) ev_syntax_err(L->filename, L->line, "(unicode error) illegal Unicode character");
+                ev_buf_put_utf8(&buf, cp);
+                break;
+            }
+            default:
+                ev_buf_putc(&buf, '\\');
+                ev_buf_putc(&buf, nc);
+                break;
+            }
+            continue;
+        }
+        ev_buf_putc(&buf, ev_lex_adv(L));
+    }
+    ev_syntax_err(L->filename, line, triple ? "unterminated triple-quoted string literal" : "unterminated string literal");
+
+done_str:
+    if (is_fstr) {
+        tok.kind = EV_TOK_FSTRING;
+        tok.text = buf.data ? buf.data : "";
+        tok.len = buf.len;
+        return tok;
+    }
+    if (is_bytes) {
+        tok.kind = EV_TOK_BYTES;
+        const char *cp = buf.len > 0 ? ev_strndup(buf.data, buf.len) : "";
+        tok.lit = rt_bytes_lit(cp, (int64_t)buf.len);
+        tok.text = cp;
+        tok.len = buf.len;
+    } else {
+        tok.kind = EV_TOK_STR;
+        const char *cp = buf.len > 0 ? ev_strndup(buf.data, buf.len) : "";
+        tok.lit = rt_val_str((rt_str){ cp, (int64_t)buf.len });
+        tok.text = cp;
+        tok.len = buf.len;
+    }
+    return tok;
+}
+
+static EvTok ev_lex_next_raw(EvLexer *L)
+{
+    EvTok tok;
+    memset(&tok, 0, sizeof tok);
+
+    if (L->pending_dedents > 0) {
+        L->pending_dedents--;
+        tok.kind = EV_TOK_DEDENT;
+        tok.line = L->line;
+        tok.col = L->col;
+        return tok;
+    }
+
+    for (;;) {
+        /* Handle indentation at beginning of logical line (outside parens, not in eval mode) */
+        if (L->at_bol && L->paren_depth == 0) {
+            int indent = 0;
+            size_t saved_pos = L->pos;
+            int saved_col = L->col;
+            while (L->pos < L->len) {
+                char c = ev_lex_ch(L);
+                if (c == ' ') { indent++; ev_lex_adv(L); }
+                else if (c == '\t') { indent = (indent / 8 + 1) * 8; ev_lex_adv(L); }
+                else if (c == '\f') { indent = 0; ev_lex_adv(L); }
+                else break;
+            }
+            char c = ev_lex_ch(L);
+            if (c == '#') {
+                while (L->pos < L->len && ev_lex_ch(L) != '\n') ev_lex_adv(L);
+                c = ev_lex_ch(L);
+            }
+            if (c == '\n') {
+                ev_lex_adv(L);
+                continue;
+            }
+            if (c == '\0') {
+                if (L->indent_top > 0) {
+                    L->indent_top--;
+                    tok.kind = EV_TOK_DEDENT;
+                    tok.line = L->line;
+                    tok.col = L->col;
+                    return tok;
+                }
+                tok.kind = EV_TOK_EOF;
+                tok.line = L->line;
+                tok.col = L->col;
+                return tok;
+            }
+            L->at_bol = 0;
+            if (L->mode != EV_MODE_EVAL) {
+                int cur_indent = L->indent_stack[L->indent_top];
+                if (indent > cur_indent) {
+                    if (L->indent_top + 1 >= EV_MAX_INDENT) {
+                        ev_indent_err(L->filename, L->line, "too many levels of indentation");
+                    }
+                    L->indent_stack[++L->indent_top] = indent;
+                    tok.kind = EV_TOK_INDENT;
+                    tok.line = L->line;
+                    tok.col = saved_col;
+                    return tok;
+                } else if (indent < cur_indent) {
+                    int pops = 0;
+                    while (L->indent_top > 0 && L->indent_stack[L->indent_top] > indent) {
+                        L->indent_top--;
+                        pops++;
+                    }
+                    if (L->indent_stack[L->indent_top] != indent) {
+                        ev_indent_err(L->filename, L->line, "unindent does not match any outer indentation level");
+                    }
+                    L->pending_dedents = pops - 1;
+                    tok.kind = EV_TOK_DEDENT;
+                    tok.line = L->line;
+                    tok.col = saved_col;
+                    return tok;
+                }
+            }
+            (void)saved_pos;
+        }
+
+        /* Skip horizontal whitespace and line continuations */
+        while (L->pos < L->len) {
+            char c = ev_lex_ch(L);
+            if (c == ' ' || c == '\t' || c == '\f') {
+                ev_lex_adv(L);
+                continue;
+            }
+            if (c == '\\') {
+                if (ev_lex_ch_at(L, 1) == '\n') {
+                    ev_lex_adv(L);
+                    ev_lex_adv(L);
+                    continue;
+                }
+                ev_syntax_err(L->filename, L->line, "unexpected character after line continuation character");
+            }
+            if (c == '#') {
+                while (L->pos < L->len && ev_lex_ch(L) != '\n') ev_lex_adv(L);
+                continue;
+            }
+            if (c == '\n' && L->paren_depth > 0) {
+                ev_lex_adv(L);
+                continue;
+            }
+            break;
+        }
+
+        if (L->pos >= L->len) {
+            if (!L->at_bol && !L->emitted_eof_nl && L->mode != EV_MODE_EVAL) {
+                L->emitted_eof_nl = 1;
+                L->at_bol = 1;
+                tok.kind = EV_TOK_NEWLINE;
+                tok.line = L->line;
+                tok.col = L->col;
+                return tok;
+            }
+            if (L->indent_top > 0) {
+                L->indent_top--;
+                tok.kind = EV_TOK_DEDENT;
+                tok.line = L->line;
+                tok.col = L->col;
+                return tok;
+            }
+            tok.kind = EV_TOK_EOF;
+            tok.line = L->line;
+            tok.col = L->col;
+            return tok;
+        }
+
+        int line = L->line;
+        int col = L->col;
+        char c = ev_lex_ch(L);
+
+        if (c == '\n') {
+            ev_lex_adv(L);
+            L->at_bol = 1;
+            if (L->mode == EV_MODE_EVAL) continue;
+            tok.kind = EV_TOK_NEWLINE;
+            tok.line = line;
+            tok.col = col;
+            return tok;
+        }
+
+        /* String literal (plain) */
+        if (c == '\'' || c == '"') {
+            return ev_lex_string(L, line, col, 0, 0, 0);
+        }
+
+        /* String prefix + quote or identifier */
+        if (ev_is_ident_start((unsigned char)c)) {
+            /* Check 1-char or 2-char string prefix followed by quote */
+            char c1 = ev_lex_ch_at(L, 1);
+            char c2 = ev_lex_ch_at(L, 2);
+            if ((c == 'r' || c == 'R' || c == 'b' || c == 'B' || c == 'u' || c == 'U' || c == 'f' || c == 'F') &&
+                (c1 == '\'' || c1 == '"')) {
+                ev_lex_adv(L);
+                return ev_lex_string(L, line, col,
+                    (c == 'r' || c == 'R'),
+                    (c == 'b' || c == 'B'),
+                    (c == 'f' || c == 'F'));
+            }
+            if (c2 == '\'' || c2 == '"') {
+                char lc0 = (char)tolower((unsigned char)c);
+                char lc1 = (char)tolower((unsigned char)c1);
+                if ((lc0 == 'r' && lc1 == 'b') || (lc0 == 'b' && lc1 == 'r')) {
+                    ev_lex_adv(L);
+                    ev_lex_adv(L);
+                    return ev_lex_string(L, line, col, 1, 1, 0);
+                }
+                if ((lc0 == 'r' && lc1 == 'f') || (lc0 == 'f' && lc1 == 'r')) {
+                    ev_lex_adv(L);
+                    ev_lex_adv(L);
+                    return ev_lex_string(L, line, col, 1, 0, 1);
+                }
+            }
+
+            size_t start = L->pos;
+            while (L->pos < L->len && ev_is_ident_cont((unsigned char)ev_lex_ch(L))) {
+                ev_lex_adv(L);
+            }
+            size_t n = L->pos - start;
+            tok.kind = ev_keyword_kind(L->src + start, n);
+            tok.text = ev_strndup(L->src + start, n);
+            tok.len = n;
+            tok.line = line;
+            tok.col = col;
+            return tok;
+        }
+
+        /* Number literal (or .digit float) */
+        if ((c >= '0' && c <= '9') || (c == '.' && ev_lex_ch_at(L, 1) >= '0' && ev_lex_ch_at(L, 1) <= '9')) {
+            return ev_lex_number(L, line, col);
+        }
+
+        /* Operators and delimiters */
+        tok.line = line;
+        tok.col = col;
+        char c1 = ev_lex_ch_at(L, 1);
+        char c2 = ev_lex_ch_at(L, 2);
+
+        if (c == '.' && c1 == '.' && c2 == '.') {
+            ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+            tok.kind = EV_TOK_ELLIPSIS;
+            return tok;
+        }
+        if (c == '*' && c1 == '*' && c2 == '=') {
+            ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+            tok.kind = EV_TOK_DSTAREQ;
+            return tok;
+        }
+        if (c == '/' && c1 == '/' && c2 == '=') {
+            ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+            tok.kind = EV_TOK_DSLASHEQ;
+            return tok;
+        }
+        if (c == '<' && c1 == '<' && c2 == '=') {
+            ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+            tok.kind = EV_TOK_LSHIFTEQ;
+            return tok;
+        }
+        if (c == '>' && c1 == '>' && c2 == '=') {
+            ev_lex_adv(L); ev_lex_adv(L); ev_lex_adv(L);
+            tok.kind = EV_TOK_RSHIFTEQ;
+            return tok;
+        }
+
+        /* Two-character operators */
+        if (c == '*' && c1 == '*') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_DSTAR; return tok; }
+        if (c == '/' && c1 == '/') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_DSLASH; return tok; }
+        if (c == '<' && c1 == '<') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_LSHIFT; return tok; }
+        if (c == '>' && c1 == '>') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_RSHIFT; return tok; }
+        if (c == '=' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_EQ; return tok; }
+        if (c == '!' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_NE; return tok; }
+        if (c == '<' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_LE; return tok; }
+        if (c == '>' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_GE; return tok; }
+        if (c == ':' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_WALRUS; return tok; }
+        if (c == '-' && c1 == '>') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_ARROW; return tok; }
+        if (c == '+' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_PLUSEQ; return tok; }
+        if (c == '-' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_MINUSEQ; return tok; }
+        if (c == '*' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_STAREQ; return tok; }
+        if (c == '/' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_SLASHEQ; return tok; }
+        if (c == '%' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_PERCENTEQ; return tok; }
+        if (c == '@' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_ATEQ; return tok; }
+        if (c == '&' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_AMPEQ; return tok; }
+        if (c == '|' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_PIPEEQ; return tok; }
+        if (c == '^' && c1 == '=') { ev_lex_adv(L); ev_lex_adv(L); tok.kind = EV_TOK_CARETEQ; return tok; }
+
+        /* Single-character operators and delimiters */
+        ev_lex_adv(L);
+        switch (c) {
+        case '(': L->paren_depth++; tok.kind = EV_TOK_LPAREN; return tok;
+        case ')': if (L->paren_depth > 0) L->paren_depth--; tok.kind = EV_TOK_RPAREN; return tok;
+        case '[': L->paren_depth++; tok.kind = EV_TOK_LBRACK; return tok;
+        case ']': if (L->paren_depth > 0) L->paren_depth--; tok.kind = EV_TOK_RBRACK; return tok;
+        case '{': L->paren_depth++; tok.kind = EV_TOK_LBRACE; return tok;
+        case '}': if (L->paren_depth > 0) L->paren_depth--; tok.kind = EV_TOK_RBRACE; return tok;
+        case ',': tok.kind = EV_TOK_COMMA; return tok;
+        case ':': tok.kind = EV_TOK_COLON; return tok;
+        case ';': tok.kind = EV_TOK_SEMI; return tok;
+        case '.': tok.kind = EV_TOK_DOT; return tok;
+        case '=': tok.kind = EV_TOK_ASSIGN; return tok;
+        case '+': tok.kind = EV_TOK_PLUS; return tok;
+        case '-': tok.kind = EV_TOK_MINUS; return tok;
+        case '*': tok.kind = EV_TOK_STAR; return tok;
+        case '/': tok.kind = EV_TOK_SLASH; return tok;
+        case '%': tok.kind = EV_TOK_PERCENT; return tok;
+        case '@': tok.kind = EV_TOK_AT; return tok;
+        case '&': tok.kind = EV_TOK_AMP; return tok;
+        case '|': tok.kind = EV_TOK_PIPE; return tok;
+        case '^': tok.kind = EV_TOK_CARET; return tok;
+        case '~': tok.kind = EV_TOK_TILDE; return tok;
+        case '<': tok.kind = EV_TOK_LT; return tok;
+        case '>': tok.kind = EV_TOK_GT; return tok;
+        default:
+            ev_syntax_err(L->filename, line, "invalid syntax");
+        }
+    }
+}
+
+static void ev_lex_init(EvLexer *L, const char *src, size_t len, const char *filename, int mode)
+{
+    memset(L, 0, sizeof *L);
+    /* Normalize CRLF and CR to LF into a GC-atomic copy */
+    char *norm = (char *)rt_alloc_atomic(len + 1);
+    size_t out = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (src[i] == '\r') {
+            norm[out++] = '\n';
+            if (i + 1 < len && src[i + 1] == '\n') i++;
+        } else {
+            norm[out++] = src[i];
+        }
+    }
+    norm[out] = '\0';
+    L->src = norm;
+    L->len = out;
+    L->pos = 0;
+    L->line = 1;
+    L->col = 1;
+    L->filename = filename;
+    L->mode = mode;
+    L->at_bol = 1;
+    L->indent_stack[0] = 0;
+    L->indent_top = 0;
+    L->cur = ev_lex_next_raw(L);
+}
+
+static void ev_lex_step(EvLexer *L)
+{
+    if (L->has_peek) {
+        L->cur = L->peek_tok;
+        L->has_peek = 0;
+    } else {
+        L->cur = ev_lex_next_raw(L);
+    }
+}
+
+static EvTok ev_lex_peek(EvLexer *L)
+{
+    if (!L->has_peek) {
+        L->peek_tok = ev_lex_next_raw(L);
+        L->has_peek = 1;
+    }
+    return L->peek_tok;
+}
+
+/* =========================================================================
+ * Stage 2: Typed AST & Recursive-Descent / Pratt Parser
+ * ========================================================================= */
+
+typedef enum {
+    EV_N_CONST = 1,
+    EV_N_NAME,
+    EV_N_LIST,
+    EV_N_TUPLE,
+    EV_N_SET,
+    EV_N_DICT,
+    EV_N_UNARY,
+    EV_N_BINOP,
+    EV_N_BOOLOP,
+    EV_N_COMPARE,
+    EV_N_IFEXP,
+    EV_N_WALRUS,
+    EV_N_ATTR,
+    EV_N_SUBSCRIPT,
+    EV_N_SLICE,
+    EV_N_CALL,
+    EV_N_STARRED,
+    EV_N_LAMBDA,
+    /* Statements */
+    EV_N_SUITE,
+    EV_N_EXPR_STMT,
+    EV_N_ASSIGN,
+    EV_N_AUGASSIGN,
+    EV_N_ANNASSIGN,
+    EV_N_DEL,
+    EV_N_PASS,
+    EV_N_BREAK,
+    EV_N_CONTINUE,
+    EV_N_RETURN,
+    EV_N_RAISE,
+    EV_N_ASSERT,
+    EV_N_IF,
+    EV_N_WHILE,
+    EV_N_FOR,
+    EV_N_TRY,
+    EV_N_WITH,
+    EV_N_GLOBAL,
+    EV_N_NONLOCAL,
+    EV_N_FUNCDEF,
+    EV_N_CLASSDEF,
+    EV_N_IMPORT,
+    EV_N_IMPORT_FROM
+} EvNodeKind;
+
+typedef enum {
+    EV_OP_ADD = 1,
+    EV_OP_SUB,
+    EV_OP_MUL,
+    EV_OP_DIV,
+    EV_OP_FLOORDIV,
+    EV_OP_MOD,
+    EV_OP_POW,
+    EV_OP_LSHIFT,
+    EV_OP_RSHIFT,
+    EV_OP_BITAND,
+    EV_OP_BITOR,
+    EV_OP_BITXOR,
+    EV_OP_MATMUL,
+    /* Unary */
+    EV_OP_UPLUS,
+    EV_OP_UMINUS,
+    EV_OP_INVERT,
+    EV_OP_NOT,
+    /* Bool */
+    EV_OP_AND,
+    EV_OP_OR,
+    /* Compare */
+    EV_OP_EQ,
+    EV_OP_NE,
+    EV_OP_LT,
+    EV_OP_LE,
+    EV_OP_GT,
+    EV_OP_GE,
+    EV_OP_IN,
+    EV_OP_NOTIN,
+    EV_OP_IS,
+    EV_OP_ISNOT
+} EvOp;
+
+typedef enum {
+    EV_VAR_UNRESOLVED = 0,
+    EV_VAR_LOCAL,
+    EV_VAR_CELL,
+    EV_VAR_FREE,
+    EV_VAR_GLOBAL,
+    EV_VAR_CLASS_NAME
+} EvVarKind;
+
+typedef struct {
+    EvNode **items;
+    int len;
+    int cap;
+} EvNodeVec;
+
+static void ev_nvec_push(EvNodeVec *v, EvNode *n)
+{
+    if (v->len == v->cap) {
+        int ncap = v->cap ? v->cap * 2 : 4;
+        EvNode **ni = (EvNode **)rt_alloc((size_t)ncap * sizeof(EvNode *));
+        if (v->len > 0) memcpy(ni, v->items, (size_t)v->len * sizeof(EvNode *));
+        v->items = ni;
+        v->cap = ncap;
+    }
+    v->items[v->len++] = n;
+}
+
+typedef struct {
+    const char *name;
+    EvNode *dflt;       /* default expr or NULL */
+    int kind;           /* 0=posonly, 1=pos, 2=varargs, 3=kwonly, 4=varkw */
+} EvParam;
+
+typedef struct {
+    EvParam *items;
+    int len;
+    int nposonly;
+    int npos;           /* posonly + regular pos */
+    int nkwonly;
+    int varargs_idx;    /* -1 if none */
+    int varkw_idx;      /* -1 if none */
+} EvParams;
+
+typedef struct {
+    EvNode *key;        /* NULL for **expr unpacking */
+    EvNode *val;
+} EvDictEntry;
+
+typedef struct {
+    const char *kw;     /* NULL for positional or *star (check is_star) or **kw (check is_dblstar) */
+    int is_star;
+    int is_dblstar;
+    EvNode *val;
+} EvCallArg;
+
+typedef struct {
+    EvNode *type;       /* NULL for bare except: */
+    const char *name;   /* NULL if no `as name` */
+    EvNode *name_node;  /* EV_N_NAME resolved by scope pass, or NULL */
+    EvNode *body;       /* EV_N_SUITE */
+} EvHandler;
+
+typedef struct {
+    EvNode *ctx;
+    EvNode *target;     /* optional `as target` */
+} EvWithItem;
+
+typedef struct {
+    const char *name;
+    const char *asname;
+    EvNode *bind_node;  /* EV_N_NAME for binding */
+} EvAlias;
+
+struct EvNode {
+    EvNodeKind kind;
+    int line;
+    union {
+        rt_val constant;
+        struct {
+            const char *id;
+            EvVarKind var_kind;
+            int slot;
+        } name;
+        struct {
+            EvNode **items;
+            int len;
+        } seq;
+        struct {
+            EvDictEntry *entries;
+            int len;
+        } dict;
+        struct {
+            EvOp op;
+            EvNode *a;
+            EvNode *b;
+        } op;
+        struct {
+            EvNode *left;
+            EvOp *ops;
+            EvNode **comparators;
+            int len;
+        } cmp;
+        struct {
+            EvNode *cond;
+            EvNode *body;
+            EvNode *orelse;
+        } ifexp;
+        struct {
+            EvNode *target;
+            EvNode *val;
+        } walrus;
+        struct {
+            EvNode *obj;
+            const char *attr;
+        } attr;
+        struct {
+            EvNode *obj;
+            EvNode *idx;
+        } sub;
+        struct {
+            EvNode *lower;
+            EvNode *upper;
+            EvNode *step;
+        } slice;
+        struct {
+            EvNode *callee;
+            EvCallArg *args;
+            int nargs;
+        } call;
+        struct {
+            EvNode **targets;
+            int ntargets;
+            EvNode *val;
+        } assign;
+        struct {
+            EvOp op;
+            EvNode *target;
+            EvNode *val;
+        } aug;
+        struct {
+            EvNode *target;
+            EvNode *ann;
+            EvNode *val;
+        } ann;
+        struct {
+            EvNode *test;
+            EvNode *body;
+            EvNode *orelse;
+        } ifstmt;
+        struct {
+            EvNode *target;
+            EvNode *iter;
+            EvNode *body;
+            EvNode *orelse;
+        } forstmt;
+        struct {
+            EvNode *body;
+            EvHandler *handlers;
+            int nhandlers;
+            EvNode *orelse;
+            EvNode *finalbody;
+        } trystmt;
+        struct {
+            EvWithItem *items;
+            int nitems;
+            EvNode *body;
+        } withstmt;
+        struct {
+            const char **names;
+            int len;
+        } names;
+        struct {
+            const char *name;
+            EvNode *bind_node;
+            EvParams params;
+            EvNode *body;       /* EV_N_SUITE for def, expr for lambda */
+            EvNode **decos;
+            int ndecos;
+            EvScope *scope;
+            int is_lambda;
+        } func;
+        struct {
+            const char *name;
+            EvNode *bind_node;
+            EvCallArg *args;    /* bases & keywords */
+            int nargs;
+            EvNode *body;       /* EV_N_SUITE */
+            EvNode **decos;
+            int ndecos;
+            EvScope *scope;
+        } cls;
+        struct {
+            int level;          /* leading dots for from ... import */
+            const char *module; /* NULL for bare `from . import x` */
+            EvAlias *aliases;
+            int naliases;
+            int is_star;
+        } imp;
+    } u;
+};
+
+static EvNode *ev_node(EvNodeKind kind, int line)
+{
+    EvNode *n = (EvNode *)rt_alloc(sizeof *n);
+    memset(n, 0, sizeof *n);
+    n->kind = kind;
+    n->line = line;
+    return n;
+}
+
+static EvNode *ev_name_node(const char *id, int line)
+{
+    EvNode *n = ev_node(EV_N_NAME, line);
+    n->u.name.id = id;
+    n->u.name.var_kind = EV_VAR_UNRESOLVED;
+    n->u.name.slot = -1;
+    return n;
+}
+
+typedef struct {
+    EvLexer lex;
+    const char *filename;
+} EvParser;
+
+static EvNode *ev_parse_expr(EvParser *P);
+static EvNode *ev_parse_named_expr(EvParser *P);
+static EvNode *ev_parse_star_expr(EvParser *P);
+static EvNode *ev_parse_expr_list(EvParser *P, int allow_star, int stop_at_in);
+static EvNode *ev_parse_stmt(EvParser *P);
+static EvNode *ev_parse_suite(EvParser *P);
+static void ev_parse_simple_stmts(EvParser *P, EvNodeVec *out);
+
+static void ev_expect(EvParser *P, EvTokKind k, const char *msg)
+{
+    if (P->lex.cur.kind != k) {
+        ev_syntax_err(P->filename, P->lex.cur.line, msg ? msg : "invalid syntax");
+    }
+    ev_lex_step(&P->lex);
+}
+
+static int ev_match(EvParser *P, EvTokKind k)
+{
+    if (P->lex.cur.kind == k) {
+        ev_lex_step(&P->lex);
+        return 1;
+    }
+    return 0;
+}
+
+static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
+{
+    EvParams ps;
+    memset(&ps, 0, sizeof ps);
+    ps.varargs_idx = -1;
+    ps.varkw_idx = -1;
+
+    int cap = 0;
+    int seen_star = 0;
+    int seen_dflt = 0;
+    int seen_slash = 0;
+
+    while (P->lex.cur.kind != end_tok && P->lex.cur.kind != EV_TOK_EOF) {
+        if (P->lex.cur.kind == EV_TOK_SLASH) {
+            if (seen_slash || seen_star || ps.len == 0) {
+                ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            }
+            seen_slash = 1;
+            for (int i = 0; i < ps.len; i++) ps.items[i].kind = 0;
+            ps.nposonly = ps.len;
+            ev_lex_step(&P->lex);
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+            continue;
+        }
+        if (P->lex.cur.kind == EV_TOK_STAR) {
+            if (seen_star) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            seen_star = 1;
+            ev_lex_step(&P->lex);
+            if (P->lex.cur.kind == EV_TOK_IDENT) {
+                const char *pname = P->lex.cur.text;
+                ev_lex_step(&P->lex);
+                if (allow_ann && ev_match(P, EV_TOK_COLON)) (void)ev_parse_expr(P);
+                if (ps.len == cap) {
+                    int ncap = cap ? cap * 2 : 4;
+                    EvParam *ni = (EvParam *)rt_alloc((size_t)ncap * sizeof(EvParam));
+                    if (ps.len > 0) memcpy(ni, ps.items, (size_t)ps.len * sizeof(EvParam));
+                    ps.items = ni;
+                    cap = ncap;
+                }
+                ps.varargs_idx = ps.len;
+                ps.items[ps.len].name = pname;
+                ps.items[ps.len].dflt = NULL;
+                ps.items[ps.len].kind = 2;
+                ps.len++;
+            }
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+            continue;
+        }
+        if (P->lex.cur.kind == EV_TOK_DSTAR) {
+            ev_lex_step(&P->lex);
+            if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            const char *pname = P->lex.cur.text;
+            ev_lex_step(&P->lex);
+            if (allow_ann && ev_match(P, EV_TOK_COLON)) (void)ev_parse_expr(P);
+            if (ps.len == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                EvParam *ni = (EvParam *)rt_alloc((size_t)ncap * sizeof(EvParam));
+                if (ps.len > 0) memcpy(ni, ps.items, (size_t)ps.len * sizeof(EvParam));
+                ps.items = ni;
+                cap = ncap;
+            }
+            ps.varkw_idx = ps.len;
+            ps.items[ps.len].name = pname;
+            ps.items[ps.len].dflt = NULL;
+            ps.items[ps.len].kind = 4;
+            ps.len++;
+            ev_match(P, EV_TOK_COMMA);
+            break;
+        }
+        if (P->lex.cur.kind != EV_TOK_IDENT) {
+            ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+        }
+        const char *pname = P->lex.cur.text;
+        int pline = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        if (allow_ann && ev_match(P, EV_TOK_COLON)) {
+            (void)ev_parse_expr(P);
+        }
+        EvNode *dflt = NULL;
+        if (ev_match(P, EV_TOK_ASSIGN)) {
+            dflt = ev_parse_expr(P);
+            if (!seen_star) seen_dflt = 1;
+        } else if (!seen_star && seen_dflt) {
+            ev_syntax_err(P->filename, pline, "parameter without a default follows parameter with a default");
+        }
+        if (ps.len == cap) {
+            int ncap = cap ? cap * 2 : 4;
+            EvParam *ni = (EvParam *)rt_alloc((size_t)ncap * sizeof(EvParam));
+            if (ps.len > 0) memcpy(ni, ps.items, (size_t)ps.len * sizeof(EvParam));
+            ps.items = ni;
+            cap = ncap;
+        }
+        ps.items[ps.len].name = pname;
+        ps.items[ps.len].dflt = dflt;
+        ps.items[ps.len].kind = seen_star ? 3 : 1;
+        ps.len++;
+        if (seen_star) ps.nkwonly++;
+        else ps.npos++;
+
+        if (!ev_match(P, EV_TOK_COMMA)) break;
+    }
+    /* Duplicate parameter name check */
+    for (int i = 0; i < ps.len; i++) {
+        for (int j = i + 1; j < ps.len; j++) {
+            if (strcmp(ps.items[i].name, ps.items[j].name) == 0) {
+                ev_syntax_err(P->filename, P->lex.cur.line, "duplicate argument in function definition");
+            }
+        }
+    }
+    return ps;
+}
+
+static EvNode *ev_parse_atom(EvParser *P)
+{
+    EvTok t = P->lex.cur;
+    switch (t.kind) {
+    case EV_TOK_INT:
+    case EV_TOK_FLOAT: {
+        EvNode *n = ev_node(EV_N_CONST, t.line);
+        n->u.constant = t.lit;
+        ev_lex_step(&P->lex);
+        return n;
+    }
+    case EV_TOK_STR:
+    case EV_TOK_BYTES: {
+        int is_b = (t.kind == EV_TOK_BYTES);
+        EvBuf cat;
+        ev_buf_init(&cat);
+        ev_buf_puts(&cat, t.text, t.len);
+        ev_lex_step(&P->lex);
+        int multi = 0;
+        while (P->lex.cur.kind == EV_TOK_STR || P->lex.cur.kind == EV_TOK_BYTES || P->lex.cur.kind == EV_TOK_FSTRING) {
+            if (P->lex.cur.kind == EV_TOK_FSTRING) {
+                ev_not_impl("f-strings in eval/exec are not implemented yet");
+            }
+            if ((P->lex.cur.kind == EV_TOK_BYTES) != is_b) {
+                ev_syntax_err(P->filename, P->lex.cur.line, "cannot mix bytes and nonbytes literals");
+            }
+            multi = 1;
+            ev_buf_puts(&cat, P->lex.cur.text, P->lex.cur.len);
+            ev_lex_step(&P->lex);
+        }
+        EvNode *n = ev_node(EV_N_CONST, t.line);
+        if (!multi) {
+            n->u.constant = t.lit;
+        } else {
+            const char *cp = cat.len > 0 ? ev_strndup(cat.data, cat.len) : "";
+            n->u.constant = is_b ? rt_bytes_lit(cp, (int64_t)cat.len)
+                                 : rt_val_str((rt_str){ cp, (int64_t)cat.len });
+        }
+        return n;
+    }
+    case EV_TOK_FSTRING:
+        ev_not_impl("f-strings in eval/exec are not implemented yet");
+    case EV_TOK_TRUE: {
+        EvNode *n = ev_node(EV_N_CONST, t.line);
+        n->u.constant = rt_val_bool(true);
+        ev_lex_step(&P->lex);
+        return n;
+    }
+    case EV_TOK_FALSE: {
+        EvNode *n = ev_node(EV_N_CONST, t.line);
+        n->u.constant = rt_val_bool(false);
+        ev_lex_step(&P->lex);
+        return n;
+    }
+    case EV_TOK_NONE: {
+        EvNode *n = ev_node(EV_N_CONST, t.line);
+        n->u.constant = rt_val_none();
+        ev_lex_step(&P->lex);
+        return n;
+    }
+    case EV_TOK_ELLIPSIS: {
+        EvNode *n = ev_node(EV_N_CONST, t.line);
+        n->u.constant = rt_ellipsis();
+        ev_lex_step(&P->lex);
+        return n;
+    }
+    case EV_TOK_IDENT: {
+        ev_lex_step(&P->lex);
+        return ev_name_node(t.text, t.line);
+    }
+    case EV_TOK_LPAREN: {
+        ev_lex_step(&P->lex);
+        if (ev_match(P, EV_TOK_RPAREN)) {
+            EvNode *n = ev_node(EV_N_TUPLE, t.line);
+            return n;
+        }
+        if (P->lex.cur.kind == EV_TOK_YIELD) {
+            ev_not_impl("yield/generators in eval/exec are not implemented yet");
+        }
+        EvNode *first = ev_parse_star_expr(P);
+        if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
+            ev_not_impl("generator expressions in eval/exec are not implemented yet");
+        }
+        if (P->lex.cur.kind == EV_TOK_COMMA) {
+            EvNodeVec v = { NULL, 0, 0 };
+            ev_nvec_push(&v, first);
+            while (ev_match(P, EV_TOK_COMMA)) {
+                if (P->lex.cur.kind == EV_TOK_RPAREN) break;
+                ev_nvec_push(&v, ev_parse_star_expr(P));
+            }
+            ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+            EvNode *n = ev_node(EV_N_TUPLE, t.line);
+            n->u.seq.items = v.items;
+            n->u.seq.len = v.len;
+            return n;
+        }
+        ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+        return first;
+    }
+    case EV_TOK_LBRACK: {
+        ev_lex_step(&P->lex);
+        EvNodeVec v = { NULL, 0, 0 };
+        if (P->lex.cur.kind != EV_TOK_RBRACK) {
+            EvNode *first = ev_parse_star_expr(P);
+            if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
+                ev_not_impl("comprehensions in eval/exec are not implemented yet");
+            }
+            ev_nvec_push(&v, first);
+            while (ev_match(P, EV_TOK_COMMA)) {
+                if (P->lex.cur.kind == EV_TOK_RBRACK) break;
+                ev_nvec_push(&v, ev_parse_star_expr(P));
+            }
+        }
+        ev_expect(P, EV_TOK_RBRACK, "expected ']'");
+        EvNode *n = ev_node(EV_N_LIST, t.line);
+        n->u.seq.items = v.items;
+        n->u.seq.len = v.len;
+        return n;
+    }
+    case EV_TOK_LBRACE: {
+        ev_lex_step(&P->lex);
+        if (ev_match(P, EV_TOK_RBRACE)) {
+            return ev_node(EV_N_DICT, t.line);
+        }
+        int is_dict = 0;
+        EvDictEntry *dents = NULL;
+        int dlen = 0, dcap = 0;
+        EvNodeVec sitems = { NULL, 0, 0 };
+
+        if (P->lex.cur.kind == EV_TOK_DSTAR) {
+            is_dict = 1;
+            ev_lex_step(&P->lex);
+            EvNode *v = ev_parse_expr(P);
+            dcap = 4;
+            dents = (EvDictEntry *)rt_alloc((size_t)dcap * sizeof(EvDictEntry));
+            dents[dlen].key = NULL;
+            dents[dlen].val = v;
+            dlen++;
+        } else {
+            EvNode *first = ev_parse_star_expr(P);
+            if (ev_match(P, EV_TOK_COLON)) {
+                is_dict = 1;
+                EvNode *val = ev_parse_expr(P);
+                if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
+                    ev_not_impl("comprehensions in eval/exec are not implemented yet");
+                }
+                dcap = 4;
+                dents = (EvDictEntry *)rt_alloc((size_t)dcap * sizeof(EvDictEntry));
+                dents[dlen].key = first;
+                dents[dlen].val = val;
+                dlen++;
+            } else {
+                if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
+                    ev_not_impl("comprehensions in eval/exec are not implemented yet");
+                }
+                ev_nvec_push(&sitems, first);
+            }
+        }
+
+        if (is_dict) {
+            while (ev_match(P, EV_TOK_COMMA)) {
+                if (P->lex.cur.kind == EV_TOK_RBRACE) break;
+                if (dlen == dcap) {
+                    int ncap = dcap ? dcap * 2 : 4;
+                    EvDictEntry *nd = (EvDictEntry *)rt_alloc((size_t)ncap * sizeof(EvDictEntry));
+                    if (dlen > 0) memcpy(nd, dents, (size_t)dlen * sizeof(EvDictEntry));
+                    dents = nd;
+                    dcap = ncap;
+                }
+                if (ev_match(P, EV_TOK_DSTAR)) {
+                    dents[dlen].key = NULL;
+                    dents[dlen].val = ev_parse_expr(P);
+                    dlen++;
+                } else {
+                    EvNode *k = ev_parse_expr(P);
+                    ev_expect(P, EV_TOK_COLON, "expected ':' in dict display");
+                    EvNode *v = ev_parse_expr(P);
+                    dents[dlen].key = k;
+                    dents[dlen].val = v;
+                    dlen++;
+                }
+            }
+            ev_expect(P, EV_TOK_RBRACE, "expected '}'");
+            EvNode *n = ev_node(EV_N_DICT, t.line);
+            n->u.dict.entries = dents;
+            n->u.dict.len = dlen;
+            return n;
+        } else {
+            while (ev_match(P, EV_TOK_COMMA)) {
+                if (P->lex.cur.kind == EV_TOK_RBRACE) break;
+                ev_nvec_push(&sitems, ev_parse_star_expr(P));
+            }
+            ev_expect(P, EV_TOK_RBRACE, "expected '}'");
+            EvNode *n = ev_node(EV_N_SET, t.line);
+            n->u.seq.items = sitems.items;
+            n->u.seq.len = sitems.len;
+            return n;
+        }
+    }
+    case EV_TOK_YIELD:
+        ev_not_impl("yield/generators in eval/exec are not implemented yet");
+    case EV_TOK_AWAIT:
+        ev_not_impl("async/await in eval/exec are not implemented yet");
+    default:
+        ev_syntax_err(P->filename, t.line, "invalid syntax");
+    }
+}
+
+static EvCallArg *ev_parse_call_args(EvParser *P, int *out_n)
+{
+    EvCallArg *args = NULL;
+    int len = 0, cap = 0;
+    while (P->lex.cur.kind != EV_TOK_RPAREN && P->lex.cur.kind != EV_TOK_EOF) {
+        if (len == cap) {
+            int ncap = cap ? cap * 2 : 4;
+            EvCallArg *na = (EvCallArg *)rt_alloc((size_t)ncap * sizeof(EvCallArg));
+            if (len > 0) memcpy(na, args, (size_t)len * sizeof(EvCallArg));
+            args = na;
+            cap = ncap;
+        }
+        EvCallArg *a = &args[len];
+        memset(a, 0, sizeof *a);
+        if (ev_match(P, EV_TOK_DSTAR)) {
+            a->is_dblstar = 1;
+            a->val = ev_parse_expr(P);
+        } else if (ev_match(P, EV_TOK_STAR)) {
+            a->is_star = 1;
+            a->val = ev_parse_expr(P);
+        } else if (P->lex.cur.kind == EV_TOK_IDENT && ev_lex_peek(&P->lex).kind == EV_TOK_ASSIGN) {
+            a->kw = P->lex.cur.text;
+            ev_lex_step(&P->lex);
+            ev_lex_step(&P->lex);
+            a->val = ev_parse_expr(P);
+        } else {
+            a->val = ev_parse_named_expr(P);
+            if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
+                ev_not_impl("generator expressions in eval/exec are not implemented yet");
+            }
+        }
+        len++;
+        if (!ev_match(P, EV_TOK_COMMA)) break;
+    }
+    *out_n = len;
+    return args;
+}
+
+static EvNode *ev_parse_slice_item(EvParser *P)
+{
+    int line = P->lex.cur.line;
+    EvNode *lower = NULL;
+    if (P->lex.cur.kind != EV_TOK_COLON) {
+        lower = ev_parse_named_expr(P);
+    }
+    if (!ev_match(P, EV_TOK_COLON)) {
+        return lower;
+    }
+    EvNode *upper = NULL;
+    EvNode *step = NULL;
+    if (P->lex.cur.kind != EV_TOK_COLON && P->lex.cur.kind != EV_TOK_COMMA && P->lex.cur.kind != EV_TOK_RBRACK) {
+        upper = ev_parse_expr(P);
+    }
+    if (ev_match(P, EV_TOK_COLON)) {
+        if (P->lex.cur.kind != EV_TOK_COMMA && P->lex.cur.kind != EV_TOK_RBRACK) {
+            step = ev_parse_expr(P);
+        }
+    }
+    EvNode *sl = ev_node(EV_N_SLICE, line);
+    sl->u.slice.lower = lower;
+    sl->u.slice.upper = upper;
+    sl->u.slice.step = step;
+    return sl;
+}
+
+static EvNode *ev_parse_primary(EvParser *P)
+{
+    rt_nest_enter();
+    EvNode *n = ev_parse_atom(P);
+    for (;;) {
+        int line = P->lex.cur.line;
+        if (ev_match(P, EV_TOK_DOT)) {
+            if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected attribute name");
+            EvNode *a = ev_node(EV_N_ATTR, line);
+            a->u.attr.obj = n;
+            a->u.attr.attr = P->lex.cur.text;
+            ev_lex_step(&P->lex);
+            n = a;
+        } else if (ev_match(P, EV_TOK_LPAREN)) {
+            int nargs = 0;
+            EvCallArg *args = ev_parse_call_args(P, &nargs);
+            ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+            EvNode *c = ev_node(EV_N_CALL, line);
+            c->u.call.callee = n;
+            c->u.call.args = args;
+            c->u.call.nargs = nargs;
+            n = c;
+        } else if (ev_match(P, EV_TOK_LBRACK)) {
+            EvNode *first = ev_parse_slice_item(P);
+            EvNode *idx = first;
+            if (P->lex.cur.kind == EV_TOK_COMMA) {
+                EvNodeVec v = { NULL, 0, 0 };
+                ev_nvec_push(&v, first);
+                while (ev_match(P, EV_TOK_COMMA)) {
+                    if (P->lex.cur.kind == EV_TOK_RBRACK) break;
+                    ev_nvec_push(&v, ev_parse_slice_item(P));
+                }
+                EvNode *tup = ev_node(EV_N_TUPLE, line);
+                tup->u.seq.items = v.items;
+                tup->u.seq.len = v.len;
+                idx = tup;
+            }
+            ev_expect(P, EV_TOK_RBRACK, "expected ']'");
+            EvNode *s = ev_node(EV_N_SUBSCRIPT, line);
+            s->u.sub.obj = n;
+            s->u.sub.idx = idx;
+            n = s;
+        } else {
+            break;
+        }
+    }
+    rt_nest_leave();
+    return n;
+}
+
+static EvNode *ev_parse_factor(EvParser *P);
+
+static EvNode *ev_parse_power(EvParser *P)
+{
+    EvNode *left = ev_parse_primary(P);
+    if (P->lex.cur.kind == EV_TOK_DSTAR) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *right = ev_parse_factor(P);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = EV_OP_POW;
+        n->u.op.a = left;
+        n->u.op.b = right;
+        return n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_factor(EvParser *P)
+{
+    EvTokKind k = P->lex.cur.kind;
+    if (k == EV_TOK_PLUS || k == EV_TOK_MINUS || k == EV_TOK_TILDE) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_UNARY, line);
+        n->u.op.op = (k == EV_TOK_PLUS) ? EV_OP_UPLUS : (k == EV_TOK_MINUS) ? EV_OP_UMINUS : EV_OP_INVERT;
+        n->u.op.a = ev_parse_factor(P);
+        return n;
+    }
+    return ev_parse_power(P);
+}
+
+static EvNode *ev_parse_term(EvParser *P)
+{
+    EvNode *left = ev_parse_factor(P);
+    for (;;) {
+        EvTokKind k = P->lex.cur.kind;
+        EvOp op;
+        if (k == EV_TOK_STAR) op = EV_OP_MUL;
+        else if (k == EV_TOK_AT) op = EV_OP_MATMUL;
+        else if (k == EV_TOK_SLASH) op = EV_OP_DIV;
+        else if (k == EV_TOK_DSLASH) op = EV_OP_FLOORDIV;
+        else if (k == EV_TOK_PERCENT) op = EV_OP_MOD;
+        else break;
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = op;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_factor(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_arith(EvParser *P)
+{
+    EvNode *left = ev_parse_term(P);
+    while (P->lex.cur.kind == EV_TOK_PLUS || P->lex.cur.kind == EV_TOK_MINUS) {
+        int line = P->lex.cur.line;
+        EvOp op = (P->lex.cur.kind == EV_TOK_PLUS) ? EV_OP_ADD : EV_OP_SUB;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = op;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_term(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_shift(EvParser *P)
+{
+    EvNode *left = ev_parse_arith(P);
+    while (P->lex.cur.kind == EV_TOK_LSHIFT || P->lex.cur.kind == EV_TOK_RSHIFT) {
+        int line = P->lex.cur.line;
+        EvOp op = (P->lex.cur.kind == EV_TOK_LSHIFT) ? EV_OP_LSHIFT : EV_OP_RSHIFT;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = op;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_arith(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_bitand(EvParser *P)
+{
+    EvNode *left = ev_parse_shift(P);
+    while (P->lex.cur.kind == EV_TOK_AMP) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = EV_OP_BITAND;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_shift(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_bitxor(EvParser *P)
+{
+    EvNode *left = ev_parse_bitand(P);
+    while (P->lex.cur.kind == EV_TOK_CARET) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = EV_OP_BITXOR;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_bitand(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_bitor(EvParser *P)
+{
+    EvNode *left = ev_parse_bitxor(P);
+    while (P->lex.cur.kind == EV_TOK_PIPE) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BINOP, line);
+        n->u.op.op = EV_OP_BITOR;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_bitxor(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_comparison(EvParser *P)
+{
+    EvNode *left = ev_parse_bitor(P);
+    EvOp *ops = NULL;
+    EvNode **comps = NULL;
+    int len = 0, cap = 0;
+    int line = left->line;
+
+    for (;;) {
+        EvTokKind k = P->lex.cur.kind;
+        EvOp op;
+        if (k == EV_TOK_EQ) { op = EV_OP_EQ; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_NE) { op = EV_OP_NE; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_LT) { op = EV_OP_LT; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_LE) { op = EV_OP_LE; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_GT) { op = EV_OP_GT; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_GE) { op = EV_OP_GE; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_IN) { op = EV_OP_IN; ev_lex_step(&P->lex); }
+        else if (k == EV_TOK_NOT && ev_lex_peek(&P->lex).kind == EV_TOK_IN) {
+            op = EV_OP_NOTIN;
+            ev_lex_step(&P->lex);
+            ev_lex_step(&P->lex);
+        } else if (k == EV_TOK_IS) {
+            ev_lex_step(&P->lex);
+            if (ev_match(P, EV_TOK_NOT)) op = EV_OP_ISNOT;
+            else op = EV_OP_IS;
+        } else {
+            break;
+        }
+        EvNode *rhs = ev_parse_bitor(P);
+        if (len == cap) {
+            int ncap = cap ? cap * 2 : 4;
+            EvOp *no = (EvOp *)rt_alloc_atomic((size_t)ncap * sizeof(EvOp));
+            EvNode **nc = (EvNode **)rt_alloc((size_t)ncap * sizeof(EvNode *));
+            if (len > 0) {
+                memcpy(no, ops, (size_t)len * sizeof(EvOp));
+                memcpy(nc, comps, (size_t)len * sizeof(EvNode *));
+            }
+            ops = no;
+            comps = nc;
+            cap = ncap;
+        }
+        ops[len] = op;
+        comps[len] = rhs;
+        len++;
+    }
+    if (len == 0) return left;
+    EvNode *n = ev_node(EV_N_COMPARE, line);
+    n->u.cmp.left = left;
+    n->u.cmp.ops = ops;
+    n->u.cmp.comparators = comps;
+    n->u.cmp.len = len;
+    return n;
+}
+
+static EvNode *ev_parse_not(EvParser *P)
+{
+    if (P->lex.cur.kind == EV_TOK_NOT) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_UNARY, line);
+        n->u.op.op = EV_OP_NOT;
+        n->u.op.a = ev_parse_not(P);
+        return n;
+    }
+    return ev_parse_comparison(P);
+}
+
+static EvNode *ev_parse_and(EvParser *P)
+{
+    EvNode *left = ev_parse_not(P);
+    while (P->lex.cur.kind == EV_TOK_AND) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BOOLOP, line);
+        n->u.op.op = EV_OP_AND;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_not(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_or(EvParser *P)
+{
+    EvNode *left = ev_parse_and(P);
+    while (P->lex.cur.kind == EV_TOK_OR) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_BOOLOP, line);
+        n->u.op.op = EV_OP_OR;
+        n->u.op.a = left;
+        n->u.op.b = ev_parse_and(P);
+        left = n;
+    }
+    return left;
+}
+
+static EvNode *ev_parse_expr(EvParser *P)
+{
+    if (P->lex.cur.kind == EV_TOK_LAMBDA) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvParams ps = ev_parse_params(P, EV_TOK_COLON, 0);
+        ev_expect(P, EV_TOK_COLON, "expected ':' in lambda");
+        EvNode *body = ev_parse_expr(P);
+        EvNode *n = ev_node(EV_N_LAMBDA, line);
+        n->u.func.name = "<lambda>";
+        n->u.func.params = ps;
+        n->u.func.body = body;
+        n->u.func.is_lambda = 1;
+        return n;
+    }
+    EvNode *body = ev_parse_or(P);
+    if (P->lex.cur.kind == EV_TOK_IF) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *cond = ev_parse_or(P);
+        ev_expect(P, EV_TOK_ELSE, "expected 'else' after 'if' expression");
+        EvNode *orelse = ev_parse_expr(P);
+        EvNode *n = ev_node(EV_N_IFEXP, line);
+        n->u.ifexp.cond = cond;
+        n->u.ifexp.body = body;
+        n->u.ifexp.orelse = orelse;
+        return n;
+    }
+    return body;
+}
+
+static EvNode *ev_parse_named_expr(EvParser *P)
+{
+    EvNode *e = ev_parse_expr(P);
+    if (P->lex.cur.kind == EV_TOK_WALRUS) {
+        int line = P->lex.cur.line;
+        if (e->kind != EV_N_NAME) {
+            ev_syntax_err(P->filename, line, "cannot use assignment expressions with this target");
+        }
+        ev_lex_step(&P->lex);
+        EvNode *val = ev_parse_expr(P);
+        EvNode *n = ev_node(EV_N_WALRUS, line);
+        n->u.walrus.target = e;
+        n->u.walrus.val = val;
+        return n;
+    }
+    return e;
+}
+
+static EvNode *ev_parse_star_expr(EvParser *P)
+{
+    if (P->lex.cur.kind == EV_TOK_STAR) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_STARRED, line);
+        n->u.op.a = ev_parse_bitor(P);
+        return n;
+    }
+    return ev_parse_named_expr(P);
+}
+
+static EvNode *ev_parse_expr_list(EvParser *P, int allow_star, int stop_at_in)
+{
+    int line = P->lex.cur.line;
+    EvNode *first = allow_star ? ev_parse_star_expr(P) : ev_parse_named_expr(P);
+    if (P->lex.cur.kind != EV_TOK_COMMA) return first;
+    EvNodeVec v = { NULL, 0, 0 };
+    ev_nvec_push(&v, first);
+    while (ev_match(P, EV_TOK_COMMA)) {
+        EvTokKind k = P->lex.cur.kind;
+        if (k == EV_TOK_NEWLINE || k == EV_TOK_SEMI || k == EV_TOK_EOF ||
+            k == EV_TOK_ASSIGN || k == EV_TOK_COLON || k == EV_TOK_RPAREN ||
+            k == EV_TOK_RBRACK || (stop_at_in && k == EV_TOK_IN)) {
+            break;
+        }
+        ev_nvec_push(&v, allow_star ? ev_parse_star_expr(P) : ev_parse_named_expr(P));
+    }
+    EvNode *t = ev_node(EV_N_TUPLE, line);
+    t->u.seq.items = v.items;
+    t->u.seq.len = v.len;
+    return t;
+}
+
+static EvOp ev_aug_op_of(EvTokKind k)
+{
+    switch (k) {
+    case EV_TOK_PLUSEQ:    return EV_OP_ADD;
+    case EV_TOK_MINUSEQ:   return EV_OP_SUB;
+    case EV_TOK_STAREQ:    return EV_OP_MUL;
+    case EV_TOK_DSTAREQ:   return EV_OP_POW;
+    case EV_TOK_SLASHEQ:   return EV_OP_DIV;
+    case EV_TOK_DSLASHEQ:  return EV_OP_FLOORDIV;
+    case EV_TOK_PERCENTEQ: return EV_OP_MOD;
+    case EV_TOK_ATEQ:      return EV_OP_MATMUL;
+    case EV_TOK_AMPEQ:     return EV_OP_BITAND;
+    case EV_TOK_PIPEEQ:    return EV_OP_BITOR;
+    case EV_TOK_CARETEQ:   return EV_OP_BITXOR;
+    case EV_TOK_LSHIFTEQ:  return EV_OP_LSHIFT;
+    case EV_TOK_RSHIFTEQ:  return EV_OP_RSHIFT;
+    default:               return (EvOp)0;
+    }
+}
+
+static void ev_check_assign_target(EvParser *P, EvNode *t)
+{
+    switch (t->kind) {
+    case EV_N_NAME:
+    case EV_N_ATTR:
+    case EV_N_SUBSCRIPT:
+        return;
+    case EV_N_TUPLE:
+    case EV_N_LIST: {
+        int stars = 0;
+        for (int i = 0; i < t->u.seq.len; i++) {
+            EvNode *it = t->u.seq.items[i];
+            if (it->kind == EV_N_STARRED) {
+                stars++;
+                if (stars > 1) ev_syntax_err(P->filename, it->line, "multiple starred expressions in assignment");
+                ev_check_assign_target(P, it->u.op.a);
+            } else {
+                ev_check_assign_target(P, it);
+            }
+        }
+        return;
+    }
+    default:
+        ev_syntax_err(P->filename, t->line, "cannot assign to expression here");
+    }
+}
+
+static EvNode *ev_parse_simple_stmt(EvParser *P)
+{
+    EvTok t = P->lex.cur;
+    switch (t.kind) {
+    case EV_TOK_PASS:
+        ev_lex_step(&P->lex);
+        return ev_node(EV_N_PASS, t.line);
+    case EV_TOK_BREAK:
+        ev_lex_step(&P->lex);
+        return ev_node(EV_N_BREAK, t.line);
+    case EV_TOK_CONTINUE:
+        ev_lex_step(&P->lex);
+        return ev_node(EV_N_CONTINUE, t.line);
+    case EV_TOK_RETURN: {
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_RETURN, t.line);
+        if (P->lex.cur.kind != EV_TOK_NEWLINE && P->lex.cur.kind != EV_TOK_SEMI && P->lex.cur.kind != EV_TOK_EOF) {
+            n->u.op.a = ev_parse_expr_list(P, 1, 0);
+        }
+        return n;
+    }
+    case EV_TOK_RAISE: {
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_RAISE, t.line);
+        if (P->lex.cur.kind != EV_TOK_NEWLINE && P->lex.cur.kind != EV_TOK_SEMI && P->lex.cur.kind != EV_TOK_EOF) {
+            n->u.op.a = ev_parse_expr(P);
+            if (ev_match(P, EV_TOK_FROM)) {
+                n->u.op.b = ev_parse_expr(P);
+            }
+        }
+        return n;
+    }
+    case EV_TOK_ASSERT: {
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_ASSERT, t.line);
+        n->u.op.a = ev_parse_expr(P);
+        if (ev_match(P, EV_TOK_COMMA)) {
+            n->u.op.b = ev_parse_expr(P);
+        }
+        return n;
+    }
+    case EV_TOK_DEL: {
+        ev_lex_step(&P->lex);
+        EvNodeVec targets = { NULL, 0, 0 };
+        for (;;) {
+            EvNode *tg = ev_parse_expr(P);
+            ev_check_assign_target(P, tg);
+            ev_nvec_push(&targets, tg);
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+            if (P->lex.cur.kind == EV_TOK_NEWLINE || P->lex.cur.kind == EV_TOK_SEMI || P->lex.cur.kind == EV_TOK_EOF) break;
+        }
+        EvNode *n = ev_node(EV_N_DEL, t.line);
+        n->u.seq.items = targets.items;
+        n->u.seq.len = targets.len;
+        return n;
+    }
+    case EV_TOK_GLOBAL:
+    case EV_TOK_NONLOCAL: {
+        int is_glob = (t.kind == EV_TOK_GLOBAL);
+        ev_lex_step(&P->lex);
+        const char **ns = NULL;
+        int len = 0, cap = 0;
+        for (;;) {
+            if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            if (len == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                const char **nn = (const char **)rt_alloc((size_t)ncap * sizeof(const char *));
+                if (len > 0) memcpy(nn, ns, (size_t)len * sizeof(const char *));
+                ns = nn;
+                cap = ncap;
+            }
+            ns[len++] = P->lex.cur.text;
+            ev_lex_step(&P->lex);
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+        }
+        EvNode *n = ev_node(is_glob ? EV_N_GLOBAL : EV_N_NONLOCAL, t.line);
+        n->u.names.names = ns;
+        n->u.names.len = len;
+        return n;
+    }
+    case EV_TOK_IMPORT: {
+        ev_lex_step(&P->lex);
+        EvAlias *als = NULL;
+        int len = 0, cap = 0;
+        for (;;) {
+            if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            EvBuf mod;
+            ev_buf_init(&mod);
+            const char *first_part = P->lex.cur.text;
+            ev_buf_puts(&mod, P->lex.cur.text, P->lex.cur.len);
+            ev_lex_step(&P->lex);
+            while (ev_match(P, EV_TOK_DOT)) {
+                if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+                ev_buf_putc(&mod, '.');
+                ev_buf_puts(&mod, P->lex.cur.text, P->lex.cur.len);
+                ev_lex_step(&P->lex);
+            }
+            const char *asname = NULL;
+            if (ev_match(P, EV_TOK_AS)) {
+                if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+                asname = P->lex.cur.text;
+                ev_lex_step(&P->lex);
+            }
+            if (len == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                EvAlias *na = (EvAlias *)rt_alloc((size_t)ncap * sizeof(EvAlias));
+                if (len > 0) memcpy(na, als, (size_t)len * sizeof(EvAlias));
+                als = na;
+                cap = ncap;
+            }
+            als[len].name = ev_strndup(mod.data, mod.len);
+            als[len].asname = asname;
+            als[len].bind_node = ev_name_node(asname ? asname : first_part, t.line);
+            len++;
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+        }
+        EvNode *n = ev_node(EV_N_IMPORT, t.line);
+        n->u.imp.aliases = als;
+        n->u.imp.naliases = len;
+        return n;
+    }
+    case EV_TOK_FROM: {
+        ev_lex_step(&P->lex);
+        int level = 0;
+        while (P->lex.cur.kind == EV_TOK_DOT || P->lex.cur.kind == EV_TOK_ELLIPSIS) {
+            level += (P->lex.cur.kind == EV_TOK_ELLIPSIS) ? 3 : 1;
+            ev_lex_step(&P->lex);
+        }
+        const char *mod_name = NULL;
+        if (P->lex.cur.kind == EV_TOK_IDENT) {
+            EvBuf mod;
+            ev_buf_init(&mod);
+            ev_buf_puts(&mod, P->lex.cur.text, P->lex.cur.len);
+            ev_lex_step(&P->lex);
+            while (ev_match(P, EV_TOK_DOT)) {
+                if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+                ev_buf_putc(&mod, '.');
+                ev_buf_puts(&mod, P->lex.cur.text, P->lex.cur.len);
+                ev_lex_step(&P->lex);
+            }
+            mod_name = ev_strndup(mod.data, mod.len);
+        }
+        ev_expect(P, EV_TOK_IMPORT, "expected 'import'");
+        EvNode *n = ev_node(EV_N_IMPORT_FROM, t.line);
+        n->u.imp.level = level;
+        n->u.imp.module = mod_name;
+        if (ev_match(P, EV_TOK_STAR)) {
+            n->u.imp.is_star = 1;
+            return n;
+        }
+        int paren = ev_match(P, EV_TOK_LPAREN);
+        EvAlias *als = NULL;
+        int len = 0, cap = 0;
+        for (;;) {
+            if (paren && P->lex.cur.kind == EV_TOK_RPAREN) break;
+            if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+            const char *nm = P->lex.cur.text;
+            ev_lex_step(&P->lex);
+            const char *asname = NULL;
+            if (ev_match(P, EV_TOK_AS)) {
+                if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+                asname = P->lex.cur.text;
+                ev_lex_step(&P->lex);
+            }
+            if (len == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                EvAlias *na = (EvAlias *)rt_alloc((size_t)ncap * sizeof(EvAlias));
+                if (len > 0) memcpy(na, als, (size_t)len * sizeof(EvAlias));
+                als = na;
+                cap = ncap;
+            }
+            als[len].name = nm;
+            als[len].asname = asname;
+            als[len].bind_node = ev_name_node(asname ? asname : nm, t.line);
+            len++;
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+        }
+        if (paren) ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+        n->u.imp.aliases = als;
+        n->u.imp.naliases = len;
+        return n;
+    }
+    case EV_TOK_YIELD:
+        ev_not_impl("yield/generators in eval/exec are not implemented yet");
+    default: {
+        EvNode *first = ev_parse_expr_list(P, 1, 0);
+        /* Annotated assignment: target: ann [= val] */
+        if (ev_match(P, EV_TOK_COLON)) {
+            ev_check_assign_target(P, first);
+            EvNode *ann = ev_parse_expr(P);
+            EvNode *val = NULL;
+            if (ev_match(P, EV_TOK_ASSIGN)) {
+                val = ev_parse_expr_list(P, 1, 0);
+            }
+            EvNode *n = ev_node(EV_N_ANNASSIGN, t.line);
+            n->u.ann.target = first;
+            n->u.ann.ann = ann;
+            n->u.ann.val = val;
+            return n;
+        }
+        /* Augmented assignment */
+        EvOp aug = ev_aug_op_of(P->lex.cur.kind);
+        if (aug != (EvOp)0) {
+            if (first->kind != EV_N_NAME && first->kind != EV_N_ATTR && first->kind != EV_N_SUBSCRIPT) {
+                ev_syntax_err(P->filename, t.line, "illegal expression for augmented assignment");
+            }
+            ev_lex_step(&P->lex);
+            EvNode *val = ev_parse_expr_list(P, 1, 0);
+            EvNode *n = ev_node(EV_N_AUGASSIGN, t.line);
+            n->u.aug.op = aug;
+            n->u.aug.target = first;
+            n->u.aug.val = val;
+            return n;
+        }
+        /* Chained assignment: t1 = t2 = ... = val */
+        if (P->lex.cur.kind == EV_TOK_ASSIGN) {
+            EvNodeVec targets = { NULL, 0, 0 };
+            ev_check_assign_target(P, first);
+            ev_nvec_push(&targets, first);
+            EvNode *rhs = NULL;
+            while (ev_match(P, EV_TOK_ASSIGN)) {
+                EvNode *next = ev_parse_expr_list(P, 1, 0);
+                if (P->lex.cur.kind == EV_TOK_ASSIGN) {
+                    ev_check_assign_target(P, next);
+                    ev_nvec_push(&targets, next);
+                } else {
+                    rhs = next;
+                    break;
+                }
+            }
+            EvNode *n = ev_node(EV_N_ASSIGN, t.line);
+            n->u.assign.targets = targets.items;
+            n->u.assign.ntargets = targets.len;
+            n->u.assign.val = rhs;
+            return n;
+        }
+        if (first->kind == EV_N_STARRED) {
+            ev_syntax_err(P->filename, first->line, "can't use starred expression here");
+        }
+        EvNode *n = ev_node(EV_N_EXPR_STMT, t.line);
+        n->u.op.a = first;
+        return n;
+    }
+    }
+}
+
+static void ev_parse_simple_stmts(EvParser *P, EvNodeVec *out)
+{
+    for (;;) {
+        ev_nvec_push(out, ev_parse_simple_stmt(P));
+        if (!ev_match(P, EV_TOK_SEMI)) break;
+        if (P->lex.cur.kind == EV_TOK_NEWLINE || P->lex.cur.kind == EV_TOK_EOF) break;
+    }
+    if (P->lex.cur.kind == EV_TOK_NEWLINE) {
+        ev_lex_step(&P->lex);
+    } else if (P->lex.cur.kind != EV_TOK_EOF) {
+        ev_syntax_err(P->filename, P->lex.cur.line, "invalid syntax");
+    }
+}
+
+static EvNode *ev_parse_suite(EvParser *P)
+{
+    int line = P->lex.cur.line;
+    EvNodeVec stmts = { NULL, 0, 0 };
+    if (ev_match(P, EV_TOK_NEWLINE)) {
+        ev_expect(P, EV_TOK_INDENT, "expected an indented block");
+        while (P->lex.cur.kind != EV_TOK_DEDENT && P->lex.cur.kind != EV_TOK_EOF) {
+            if (P->lex.cur.kind == EV_TOK_NEWLINE) { ev_lex_step(&P->lex); continue; }
+            EvNode *st = ev_parse_stmt(P);
+            if (st->kind == EV_N_SUITE) {
+                for (int i = 0; i < st->u.seq.len; i++) ev_nvec_push(&stmts, st->u.seq.items[i]);
+            } else {
+                ev_nvec_push(&stmts, st);
+            }
+        }
+        ev_expect(P, EV_TOK_DEDENT, "expected dedent");
+    } else {
+        ev_parse_simple_stmts(P, &stmts);
+    }
+    EvNode *s = ev_node(EV_N_SUITE, line);
+    s->u.seq.items = stmts.items;
+    s->u.seq.len = stmts.len;
+    return s;
+}
+
+static EvNode *ev_parse_funcdef(EvParser *P, EvNodeVec *decos)
+{
+    int line = P->lex.cur.line;
+    ev_expect(P, EV_TOK_DEF, "expected 'def'");
+    if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected function name");
+    const char *fname = P->lex.cur.text;
+    ev_lex_step(&P->lex);
+    ev_expect(P, EV_TOK_LPAREN, "expected '('");
+    EvParams ps = ev_parse_params(P, EV_TOK_RPAREN, 1);
+    ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+    if (ev_match(P, EV_TOK_ARROW)) {
+        (void)ev_parse_expr(P);
+    }
+    ev_expect(P, EV_TOK_COLON, "expected ':'");
+    EvNode *body = ev_parse_suite(P);
+    EvNode *n = ev_node(EV_N_FUNCDEF, line);
+    n->u.func.name = fname;
+    n->u.func.bind_node = ev_name_node(fname, line);
+    n->u.func.params = ps;
+    n->u.func.body = body;
+    n->u.func.decos = decos ? decos->items : NULL;
+    n->u.func.ndecos = decos ? decos->len : 0;
+    n->u.func.is_lambda = 0;
+    return n;
+}
+
+static EvNode *ev_parse_classdef(EvParser *P, EvNodeVec *decos)
+{
+    int line = P->lex.cur.line;
+    ev_expect(P, EV_TOK_CLASS, "expected 'class'");
+    if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected class name");
+    const char *cname = P->lex.cur.text;
+    ev_lex_step(&P->lex);
+    EvCallArg *args = NULL;
+    int nargs = 0;
+    if (ev_match(P, EV_TOK_LPAREN)) {
+        args = ev_parse_call_args(P, &nargs);
+        ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+    }
+    ev_expect(P, EV_TOK_COLON, "expected ':'");
+    EvNode *body = ev_parse_suite(P);
+    EvNode *n = ev_node(EV_N_CLASSDEF, line);
+    n->u.cls.name = cname;
+    n->u.cls.bind_node = ev_name_node(cname, line);
+    n->u.cls.args = args;
+    n->u.cls.nargs = nargs;
+    n->u.cls.body = body;
+    n->u.cls.decos = decos ? decos->items : NULL;
+    n->u.cls.ndecos = decos ? decos->len : 0;
+    return n;
+}
+
+static EvNode *ev_parse_if_tail(EvParser *P, int line)
+{
+    EvNode *test = ev_parse_named_expr(P);
+    ev_expect(P, EV_TOK_COLON, "expected ':'");
+    EvNode *body = ev_parse_suite(P);
+    EvNode *orelse = NULL;
+    if (P->lex.cur.kind == EV_TOK_ELIF) {
+        int el = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *inner = ev_parse_if_tail(P, el);
+        EvNode *su = ev_node(EV_N_SUITE, el);
+        EvNodeVec v = { NULL, 0, 0 };
+        ev_nvec_push(&v, inner);
+        su->u.seq.items = v.items;
+        su->u.seq.len = v.len;
+        orelse = su;
+    } else if (ev_match(P, EV_TOK_ELSE)) {
+        ev_expect(P, EV_TOK_COLON, "expected ':'");
+        orelse = ev_parse_suite(P);
+    }
+    EvNode *n = ev_node(EV_N_IF, line);
+    n->u.ifstmt.test = test;
+    n->u.ifstmt.body = body;
+    n->u.ifstmt.orelse = orelse;
+    return n;
+}
+
+static EvNode *ev_parse_stmt(EvParser *P)
+{
+    rt_nest_enter();
+    EvTok t = P->lex.cur;
+    EvNode *res = NULL;
+
+    /* Detect soft keyword `match <expr>:` for Step 2b */
+    if (t.kind == EV_TOK_IDENT && t.len == 5 && memcmp(t.text, "match", 5) == 0) {
+        EvTok pk = ev_lex_peek(&P->lex);
+        if (pk.kind != EV_TOK_ASSIGN && pk.kind != EV_TOK_LPAREN && pk.kind != EV_TOK_DOT &&
+            pk.kind != EV_TOK_COMMA && pk.kind != EV_TOK_COLON && pk.kind != EV_TOK_NEWLINE &&
+            pk.kind != EV_TOK_SEMI && pk.kind != EV_TOK_EOF &&
+            pk.kind != EV_TOK_PLUS && pk.kind != EV_TOK_MINUS && pk.kind != EV_TOK_STAR &&
+            pk.kind != EV_TOK_SLASH && pk.kind != EV_TOK_EQ && pk.kind != EV_TOK_NE &&
+            pk.kind != EV_TOK_LT && pk.kind != EV_TOK_GT && pk.kind != EV_TOK_LE &&
+            pk.kind != EV_TOK_GE && pk.kind != EV_TOK_LBRACK && ev_aug_op_of(pk.kind) == (EvOp)0) {
+            rt_nest_leave();
+            ev_not_impl("match statements in eval/exec are not implemented yet");
+        }
+    }
+
+    switch (t.kind) {
+    case EV_TOK_ASYNC:
+        rt_nest_leave();
+        ev_not_impl("async/await in eval/exec are not implemented yet");
+    case EV_TOK_IF:
+        ev_lex_step(&P->lex);
+        res = ev_parse_if_tail(P, t.line);
+        break;
+    case EV_TOK_WHILE: {
+        ev_lex_step(&P->lex);
+        EvNode *test = ev_parse_named_expr(P);
+        ev_expect(P, EV_TOK_COLON, "expected ':'");
+        EvNode *body = ev_parse_suite(P);
+        EvNode *orelse = NULL;
+        if (ev_match(P, EV_TOK_ELSE)) {
+            ev_expect(P, EV_TOK_COLON, "expected ':'");
+            orelse = ev_parse_suite(P);
+        }
+        res = ev_node(EV_N_WHILE, t.line);
+        res->u.ifstmt.test = test;
+        res->u.ifstmt.body = body;
+        res->u.ifstmt.orelse = orelse;
+        break;
+    }
+    case EV_TOK_FOR: {
+        ev_lex_step(&P->lex);
+        EvNode *target = ev_parse_expr_list(P, 1, 1);
+        ev_check_assign_target(P, target);
+        ev_expect(P, EV_TOK_IN, "expected 'in' in for statement");
+        EvNode *iter = ev_parse_expr_list(P, 1, 0);
+        ev_expect(P, EV_TOK_COLON, "expected ':'");
+        EvNode *body = ev_parse_suite(P);
+        EvNode *orelse = NULL;
+        if (ev_match(P, EV_TOK_ELSE)) {
+            ev_expect(P, EV_TOK_COLON, "expected ':'");
+            orelse = ev_parse_suite(P);
+        }
+        res = ev_node(EV_N_FOR, t.line);
+        res->u.forstmt.target = target;
+        res->u.forstmt.iter = iter;
+        res->u.forstmt.body = body;
+        res->u.forstmt.orelse = orelse;
+        break;
+    }
+    case EV_TOK_TRY: {
+        ev_lex_step(&P->lex);
+        ev_expect(P, EV_TOK_COLON, "expected ':'");
+        EvNode *body = ev_parse_suite(P);
+        EvHandler *hs = NULL;
+        int nh = 0, cap = 0;
+        int seen_bare = 0;
+        while (P->lex.cur.kind == EV_TOK_EXCEPT) {
+            int eline = P->lex.cur.line;
+            ev_lex_step(&P->lex);
+            if (P->lex.cur.kind == EV_TOK_STAR) {
+                rt_nest_leave();
+                ev_not_impl("except* (exception groups) in eval/exec are not implemented yet");
+            }
+            if (seen_bare) ev_syntax_err(P->filename, eline, "default 'except:' must be last");
+            EvNode *etype = NULL;
+            const char *ename = NULL;
+            EvNode *enode = NULL;
+            if (P->lex.cur.kind != EV_TOK_COLON) {
+                etype = ev_parse_expr(P);
+                if (ev_match(P, EV_TOK_AS)) {
+                    if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected identifier after 'as'");
+                    ename = P->lex.cur.text;
+                    enode = ev_name_node(ename, P->lex.cur.line);
+                    ev_lex_step(&P->lex);
+                }
+            } else {
+                seen_bare = 1;
+            }
+            ev_expect(P, EV_TOK_COLON, "expected ':'");
+            EvNode *hbody = ev_parse_suite(P);
+            if (nh == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                EvHandler *nha = (EvHandler *)rt_alloc((size_t)ncap * sizeof(EvHandler));
+                if (nh > 0) memcpy(nha, hs, (size_t)nh * sizeof(EvHandler));
+                hs = nha;
+                cap = ncap;
+            }
+            hs[nh].type = etype;
+            hs[nh].name = ename;
+            hs[nh].name_node = enode;
+            hs[nh].body = hbody;
+            nh++;
+        }
+        EvNode *orelse = NULL;
+        if (ev_match(P, EV_TOK_ELSE)) {
+            if (nh == 0) ev_syntax_err(P->filename, P->lex.cur.line, "expected 'except' or 'finally' block");
+            ev_expect(P, EV_TOK_COLON, "expected ':'");
+            orelse = ev_parse_suite(P);
+        }
+        EvNode *finalbody = NULL;
+        if (ev_match(P, EV_TOK_FINALLY)) {
+            ev_expect(P, EV_TOK_COLON, "expected ':'");
+            finalbody = ev_parse_suite(P);
+        }
+        if (nh == 0 && !finalbody) {
+            ev_syntax_err(P->filename, t.line, "expected 'except' or 'finally' block");
+        }
+        res = ev_node(EV_N_TRY, t.line);
+        res->u.trystmt.body = body;
+        res->u.trystmt.handlers = hs;
+        res->u.trystmt.nhandlers = nh;
+        res->u.trystmt.orelse = orelse;
+        res->u.trystmt.finalbody = finalbody;
+        break;
+    }
+    case EV_TOK_WITH: {
+        ev_lex_step(&P->lex);
+        EvWithItem *items = NULL;
+        int ni = 0, cap = 0;
+        /* Handle parenthesized multi-item `with (a as x, b as y):` vs `with (expr):` */
+        int paren_with = 0;
+        if (P->lex.cur.kind == EV_TOK_LPAREN) {
+            /* Save lexer state to detect `with (ctx as x, ...):` cleanly; if no `as` or `,`
+             * inside parens, parse as normal expression. We parse inside parens directly if
+             * we check whether a `)` is immediately followed by `:`. */
+            EvLexer saved = P->lex;
+            ev_lex_step(&P->lex);
+            int depth = 1;
+            int has_as_or_comma = 0;
+            while (P->lex.cur.kind != EV_TOK_EOF && depth > 0) {
+                if (P->lex.cur.kind == EV_TOK_LPAREN || P->lex.cur.kind == EV_TOK_LBRACK || P->lex.cur.kind == EV_TOK_LBRACE) depth++;
+                else if (P->lex.cur.kind == EV_TOK_RPAREN || P->lex.cur.kind == EV_TOK_RBRACK || P->lex.cur.kind == EV_TOK_RBRACE) depth--;
+                else if (depth == 1 && (P->lex.cur.kind == EV_TOK_AS || P->lex.cur.kind == EV_TOK_COMMA)) has_as_or_comma = 1;
+                ev_lex_step(&P->lex);
+            }
+            int followed_by_colon = (P->lex.cur.kind == EV_TOK_COLON);
+            P->lex = saved;
+            if (has_as_or_comma && followed_by_colon) {
+                ev_lex_step(&P->lex);
+                paren_with = 1;
+            }
+        }
+        for (;;) {
+            if (paren_with && P->lex.cur.kind == EV_TOK_RPAREN) break;
+            EvNode *ctx = ev_parse_expr(P);
+            EvNode *target = NULL;
+            if (ev_match(P, EV_TOK_AS)) {
+                target = ev_parse_expr(P);
+                ev_check_assign_target(P, target);
+            }
+            if (ni == cap) {
+                int ncap = cap ? cap * 2 : 2;
+                EvWithItem *nwi = (EvWithItem *)rt_alloc((size_t)ncap * sizeof(EvWithItem));
+                if (ni > 0) memcpy(nwi, items, (size_t)ni * sizeof(EvWithItem));
+                items = nwi;
+                cap = ncap;
+            }
+            items[ni].ctx = ctx;
+            items[ni].target = target;
+            ni++;
+            if (!ev_match(P, EV_TOK_COMMA)) break;
+        }
+        if (paren_with) ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+        ev_expect(P, EV_TOK_COLON, "expected ':'");
+        EvNode *body = ev_parse_suite(P);
+        res = ev_node(EV_N_WITH, t.line);
+        res->u.withstmt.items = items;
+        res->u.withstmt.nitems = ni;
+        res->u.withstmt.body = body;
+        break;
+    }
+    case EV_TOK_AT: {
+        EvNodeVec decos = { NULL, 0, 0 };
+        while (ev_match(P, EV_TOK_AT)) {
+            ev_nvec_push(&decos, ev_parse_named_expr(P));
+            ev_expect(P, EV_TOK_NEWLINE, "expected newline after decorator");
+        }
+        if (P->lex.cur.kind == EV_TOK_DEF) {
+            res = ev_parse_funcdef(P, &decos);
+        } else if (P->lex.cur.kind == EV_TOK_CLASS) {
+            res = ev_parse_classdef(P, &decos);
+        } else if (P->lex.cur.kind == EV_TOK_ASYNC) {
+            rt_nest_leave();
+            ev_not_impl("async/await in eval/exec are not implemented yet");
+        } else {
+            ev_syntax_err(P->filename, P->lex.cur.line, "expected 'def' or 'class' after decorator");
+        }
+        break;
+    }
+    case EV_TOK_DEF:
+        res = ev_parse_funcdef(P, NULL);
+        break;
+    case EV_TOK_CLASS:
+        res = ev_parse_classdef(P, NULL);
+        break;
+    default: {
+        EvNodeVec stmts = { NULL, 0, 0 };
+        ev_parse_simple_stmts(P, &stmts);
+        if (stmts.len == 1) {
+            res = stmts.items[0];
+        } else {
+            res = ev_node(EV_N_SUITE, t.line);
+            res->u.seq.items = stmts.items;
+            res->u.seq.len = stmts.len;
+        }
+        break;
+    }
+    }
+    rt_nest_leave();
+    return res;
+}
+
+static EvNode *ev_parse_source(const char *src, size_t len, const char *filename, int mode)
+{
+    EvParser P;
+    P.filename = filename;
+    ev_lex_init(&P.lex, src, len, filename, mode);
+
+    if (mode == EV_MODE_EVAL) {
+        if (P.lex.cur.kind == EV_TOK_EOF) {
+            ev_syntax_err(filename, 1, "invalid syntax");
+        }
+        EvNode *expr = ev_parse_expr_list(&P, 0, 0);
+        if (P.lex.cur.kind != EV_TOK_EOF) {
+            ev_syntax_err(filename, P.lex.cur.line, "invalid syntax");
+        }
+        return expr;
+    }
+
+    EvNodeVec stmts = { NULL, 0, 0 };
+    while (P.lex.cur.kind != EV_TOK_EOF) {
+        if (P.lex.cur.kind == EV_TOK_NEWLINE) {
+            ev_lex_step(&P.lex);
+            continue;
+        }
+        EvNode *st = ev_parse_stmt(&P);
+        if (st->kind == EV_N_SUITE) {
+            for (int i = 0; i < st->u.seq.len; i++) ev_nvec_push(&stmts, st->u.seq.items[i]);
+        } else {
+            ev_nvec_push(&stmts, st);
+        }
+    }
+    EvNode *mod = ev_node(EV_N_SUITE, 1);
+    mod->u.seq.items = stmts.items;
+    mod->u.seq.len = stmts.len;
+    return mod;
+}
+
+/* =========================================================================
+ * Stage 3: Scope & Symbol Analysis Pass
+ * ========================================================================= */
+
+typedef enum {
+    EV_SCOPE_MODULE = 0,
+    EV_SCOPE_FUNC = 1,
+    EV_SCOPE_CLASS = 2
+} EvScopeKind;
+
+typedef struct {
+    const char *name;
+    int from_free;  /* 0 = parent local/cell slot; 1 = parent free slot */
+    int parent_idx;
+} EvFreeSpec;
+
+struct EvScope {
+    EvScopeKind kind;
+    EvScope *parent;
+    const char *filename;
+    const char *name;
+    const char *qualname;
+
+    const char **locals;
+    uint8_t *is_cell;
+    int nlocals;
+    int cap_locals;
+
+    const char **globals;
+    int nglobals;
+    int cap_globals;
+
+    const char **nonlocals;
+    int nnonlocals;
+    int cap_nonlocals;
+
+    EvFreeSpec *frees;
+    int nfrees;
+    int cap_frees;
+
+    const char **ref_names;
+    int nref_names;
+    int cap_ref_names;
+
+    int nparams_posonly;
+    int nparams_pos;
+    int nparams_kwonly;
+    int has_varargs;
+    int has_varkw;
+    int needs_class_cell;
+    int class_cell_slot;
+};
+
+static EvScope *ev_scope_new(EvScopeKind kind, EvScope *parent, const char *filename, const char *name, const char *qualname)
+{
+    EvScope *sc = (EvScope *)rt_alloc(sizeof *sc);
+    memset(sc, 0, sizeof *sc);
+    sc->kind = kind;
+    sc->parent = parent;
+    sc->filename = filename;
+    sc->name = name;
+    sc->qualname = qualname;
+    sc->class_cell_slot = -1;
+    return sc;
+}
+
+static int ev_strlist_find(const char *const *arr, int n, const char *s)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcmp(arr[i], s) == 0) return i;
+    }
+    return -1;
+}
+
+static void ev_strlist_add(const char ***arr, int *len, int *cap, const char *s)
+{
+    if (ev_strlist_find(*arr, *len, s) >= 0) return;
+    if (*len == *cap) {
+        int ncap = *cap ? *cap * 2 : 4;
+        const char **na = (const char **)rt_alloc((size_t)ncap * sizeof(const char *));
+        if (*len > 0) memcpy(na, *arr, (size_t)(*len) * sizeof(const char *));
+        *arr = na;
+        *cap = ncap;
+    }
+    (*arr)[(*len)++] = s;
+}
+
+static int ev_scope_add_local(EvScope *sc, const char *name)
+{
+    int idx = ev_strlist_find(sc->locals, sc->nlocals, name);
+    if (idx >= 0) return idx;
+    if (sc->nlocals == sc->cap_locals) {
+        int ncap = sc->cap_locals ? sc->cap_locals * 2 : 8;
+        const char **nl = (const char **)rt_alloc((size_t)ncap * sizeof(const char *));
+        uint8_t *nc = (uint8_t *)rt_alloc_atomic((size_t)ncap);
+        memset(nc, 0, (size_t)ncap);
+        if (sc->nlocals > 0) {
+            memcpy(nl, sc->locals, (size_t)sc->nlocals * sizeof(const char *));
+            memcpy(nc, sc->is_cell, (size_t)sc->nlocals);
+        }
+        sc->locals = nl;
+        sc->is_cell = nc;
+        sc->cap_locals = ncap;
+    }
+    idx = sc->nlocals++;
+    sc->locals[idx] = name;
+    sc->is_cell[idx] = 0;
+    return idx;
+}
+
+static int ev_scope_find_free(EvScope *sc, const char *name)
+{
+    for (int i = 0; i < sc->nfrees; i++) {
+        if (strcmp(sc->frees[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+static int ev_scope_add_free(EvScope *sc, const char *name, int from_free, int parent_idx)
+{
+    int idx = ev_scope_find_free(sc, name);
+    if (idx >= 0) return idx;
+    if (sc->nfrees == sc->cap_frees) {
+        int ncap = sc->cap_frees ? sc->cap_frees * 2 : 4;
+        EvFreeSpec *nf = (EvFreeSpec *)rt_alloc((size_t)ncap * sizeof(EvFreeSpec));
+        if (sc->nfrees > 0) memcpy(nf, sc->frees, (size_t)sc->nfrees * sizeof(EvFreeSpec));
+        sc->frees = nf;
+        sc->cap_frees = ncap;
+    }
+    idx = sc->nfrees++;
+    sc->frees[idx].name = name;
+    sc->frees[idx].from_free = from_free;
+    sc->frees[idx].parent_idx = parent_idx;
+    return idx;
+}
+
+/* Recursively try to capture `name` from an enclosing function scope (skipping class scopes,
+ * except for the special `__class__` cell which lives on the class scope). */
+static int ev_scope_capture(EvScope *sc, const char *name)
+{
+    int existing = ev_scope_find_free(sc, name);
+    if (existing >= 0) return existing;
+
+    EvScope *p = sc->parent;
+    if (!p) return -1;
+
+    if (p->kind == EV_SCOPE_CLASS) {
+        if (strcmp(name, "__class__") == 0) {
+            if (!p->needs_class_cell) {
+                p->needs_class_cell = 1;
+                p->class_cell_slot = ev_scope_add_local(p, "__class__");
+                p->is_cell[p->class_cell_slot] = 1;
+            }
+            return ev_scope_add_free(sc, "__class__", 0, p->class_cell_slot);
+        }
+        /* Class body locals are invisible to nested methods; thread through parent of class */
+        int pfree = ev_scope_capture(p, name);
+        if (pfree >= 0) {
+            return ev_scope_add_free(sc, name, 1, pfree);
+        }
+        return -1;
+    }
+
+    if (p->kind == EV_SCOPE_FUNC) {
+        int lidx = ev_strlist_find(p->locals, p->nlocals, name);
+        if (lidx >= 0) {
+            p->is_cell[lidx] = 1;
+            return ev_scope_add_free(sc, name, 0, lidx);
+        }
+        if (ev_strlist_find(p->globals, p->nglobals, name) >= 0) {
+            return -1;
+        }
+        int pfree = ev_scope_capture(p, name);
+        if (pfree >= 0) {
+            return ev_scope_add_free(sc, name, 1, pfree);
+        }
+    }
+    return -1;
+}
+
+static void ev_collect_target_binds(EvScope *sc, EvNode *t)
+{
+    if (!t) return;
+    switch (t->kind) {
+    case EV_N_NAME:
+        if (sc->kind == EV_SCOPE_FUNC) ev_scope_add_local(sc, t->u.name.id);
+        break;
+    case EV_N_TUPLE:
+    case EV_N_LIST:
+        for (int i = 0; i < t->u.seq.len; i++) ev_collect_target_binds(sc, t->u.seq.items[i]);
+        break;
+    case EV_N_STARRED:
+        ev_collect_target_binds(sc, t->u.op.a);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Pass 1: collect global/nonlocal declarations and local bindings in this scope (without descending into child defs/classes) */
+static void ev_scope_collect(EvScope *sc, EvNode *n)
+{
+    if (!n) return;
+    switch (n->kind) {
+    case EV_N_SUITE:
+        for (int i = 0; i < n->u.seq.len; i++) ev_scope_collect(sc, n->u.seq.items[i]);
+        break;
+    case EV_N_EXPR_STMT:
+    case EV_N_RETURN:
+        ev_scope_collect(sc, n->u.op.a);
+        break;
+    case EV_N_RAISE:
+    case EV_N_ASSERT:
+        ev_scope_collect(sc, n->u.op.a);
+        ev_scope_collect(sc, n->u.op.b);
+        break;
+    case EV_N_ASSIGN:
+        for (int i = 0; i < n->u.assign.ntargets; i++) ev_collect_target_binds(sc, n->u.assign.targets[i]);
+        ev_scope_collect(sc, n->u.assign.val);
+        break;
+    case EV_N_AUGASSIGN:
+        ev_collect_target_binds(sc, n->u.aug.target);
+        ev_scope_collect(sc, n->u.aug.val);
+        break;
+    case EV_N_ANNASSIGN:
+        if (n->u.ann.target->kind == EV_N_NAME) ev_collect_target_binds(sc, n->u.ann.target);
+        ev_scope_collect(sc, n->u.ann.val);
+        break;
+    case EV_N_DEL:
+        for (int i = 0; i < n->u.seq.len; i++) ev_collect_target_binds(sc, n->u.seq.items[i]);
+        break;
+    case EV_N_GLOBAL:
+        for (int i = 0; i < n->u.names.len; i++) {
+            ev_strlist_add(&sc->globals, &sc->nglobals, &sc->cap_globals, n->u.names.names[i]);
+        }
+        break;
+    case EV_N_NONLOCAL:
+        if (sc->kind == EV_SCOPE_MODULE) {
+            ev_syntax_err(sc->filename, n->line, "nonlocal declaration not allowed at module level");
+        }
+        for (int i = 0; i < n->u.names.len; i++) {
+            ev_strlist_add(&sc->nonlocals, &sc->nnonlocals, &sc->cap_nonlocals, n->u.names.names[i]);
+        }
+        break;
+    case EV_N_IF:
+    case EV_N_WHILE:
+        ev_scope_collect(sc, n->u.ifstmt.test);
+        ev_scope_collect(sc, n->u.ifstmt.body);
+        ev_scope_collect(sc, n->u.ifstmt.orelse);
+        break;
+    case EV_N_FOR:
+        ev_collect_target_binds(sc, n->u.forstmt.target);
+        ev_scope_collect(sc, n->u.forstmt.iter);
+        ev_scope_collect(sc, n->u.forstmt.body);
+        ev_scope_collect(sc, n->u.forstmt.orelse);
+        break;
+    case EV_N_TRY:
+        ev_scope_collect(sc, n->u.trystmt.body);
+        for (int i = 0; i < n->u.trystmt.nhandlers; i++) {
+            ev_scope_collect(sc, n->u.trystmt.handlers[i].type);
+            if (n->u.trystmt.handlers[i].name_node) {
+                ev_collect_target_binds(sc, n->u.trystmt.handlers[i].name_node);
+            }
+            ev_scope_collect(sc, n->u.trystmt.handlers[i].body);
+        }
+        ev_scope_collect(sc, n->u.trystmt.orelse);
+        ev_scope_collect(sc, n->u.trystmt.finalbody);
+        break;
+    case EV_N_WITH:
+        for (int i = 0; i < n->u.withstmt.nitems; i++) {
+            ev_scope_collect(sc, n->u.withstmt.items[i].ctx);
+            ev_collect_target_binds(sc, n->u.withstmt.items[i].target);
+        }
+        ev_scope_collect(sc, n->u.withstmt.body);
+        break;
+    case EV_N_FUNCDEF:
+        if (sc->kind == EV_SCOPE_FUNC) ev_scope_add_local(sc, n->u.func.name);
+        for (int i = 0; i < n->u.func.ndecos; i++) ev_scope_collect(sc, n->u.func.decos[i]);
+        for (int i = 0; i < n->u.func.params.len; i++) ev_scope_collect(sc, n->u.func.params.items[i].dflt);
+        break;
+    case EV_N_CLASSDEF:
+        if (sc->kind == EV_SCOPE_FUNC) ev_scope_add_local(sc, n->u.cls.name);
+        for (int i = 0; i < n->u.cls.ndecos; i++) ev_scope_collect(sc, n->u.cls.decos[i]);
+        for (int i = 0; i < n->u.cls.nargs; i++) ev_scope_collect(sc, n->u.cls.args[i].val);
+        break;
+    case EV_N_IMPORT:
+    case EV_N_IMPORT_FROM:
+        for (int i = 0; i < n->u.imp.naliases; i++) {
+            ev_collect_target_binds(sc, n->u.imp.aliases[i].bind_node);
+        }
+        break;
+    case EV_N_WALRUS:
+        ev_collect_target_binds(sc, n->u.walrus.target);
+        ev_scope_collect(sc, n->u.walrus.val);
+        break;
+    case EV_N_UNARY:
+    case EV_N_STARRED:
+        ev_scope_collect(sc, n->u.op.a);
+        break;
+    case EV_N_BINOP:
+    case EV_N_BOOLOP:
+        ev_scope_collect(sc, n->u.op.a);
+        ev_scope_collect(sc, n->u.op.b);
+        break;
+    case EV_N_COMPARE:
+        ev_scope_collect(sc, n->u.cmp.left);
+        for (int i = 0; i < n->u.cmp.len; i++) ev_scope_collect(sc, n->u.cmp.comparators[i]);
+        break;
+    case EV_N_IFEXP:
+        ev_scope_collect(sc, n->u.ifexp.cond);
+        ev_scope_collect(sc, n->u.ifexp.body);
+        ev_scope_collect(sc, n->u.ifexp.orelse);
+        break;
+    case EV_N_LIST:
+    case EV_N_TUPLE:
+    case EV_N_SET:
+        for (int i = 0; i < n->u.seq.len; i++) ev_scope_collect(sc, n->u.seq.items[i]);
+        break;
+    case EV_N_DICT:
+        for (int i = 0; i < n->u.dict.len; i++) {
+            ev_scope_collect(sc, n->u.dict.entries[i].key);
+            ev_scope_collect(sc, n->u.dict.entries[i].val);
+        }
+        break;
+    case EV_N_ATTR:
+        ev_scope_collect(sc, n->u.attr.obj);
+        break;
+    case EV_N_SUBSCRIPT:
+        ev_scope_collect(sc, n->u.sub.obj);
+        ev_scope_collect(sc, n->u.sub.idx);
+        break;
+    case EV_N_SLICE:
+        ev_scope_collect(sc, n->u.slice.lower);
+        ev_scope_collect(sc, n->u.slice.upper);
+        ev_scope_collect(sc, n->u.slice.step);
+        break;
+    case EV_N_CALL:
+        ev_scope_collect(sc, n->u.call.callee);
+        for (int i = 0; i < n->u.call.nargs; i++) ev_scope_collect(sc, n->u.call.args[i].val);
+        break;
+    case EV_N_LAMBDA:
+        for (int i = 0; i < n->u.func.params.len; i++) ev_scope_collect(sc, n->u.func.params.items[i].dflt);
+        break;
+    default:
+        break;
+    }
+}
+
+static void ev_scope_finalize_locals(EvScope *sc, int nparams, int line)
+{
+    /* Validate global / nonlocal conflicts and remove global/nonlocal from locals[] */
+    for (int i = 0; i < sc->nnonlocals; i++) {
+        const char *nm = sc->nonlocals[i];
+        if (ev_strlist_find(sc->globals, sc->nglobals, nm) >= 0) {
+            ev_syntax_err(sc->filename, line, "name is nonlocal and global");
+        }
+        for (int p = 0; p < nparams; p++) {
+            if (strcmp(sc->locals[p], nm) == 0) {
+                ev_syntax_err(sc->filename, line, "name is parameter and nonlocal");
+            }
+        }
+    }
+    for (int i = 0; i < sc->nglobals; i++) {
+        const char *nm = sc->globals[i];
+        for (int p = 0; p < nparams; p++) {
+            if (strcmp(sc->locals[p], nm) == 0) {
+                ev_syntax_err(sc->filename, line, "name is parameter and global");
+            }
+        }
+    }
+    if (sc->kind == EV_SCOPE_FUNC && sc->nlocals > 0) {
+        int dst = 0;
+        for (int i = 0; i < sc->nlocals; i++) {
+            const char *nm = sc->locals[i];
+            if (ev_strlist_find(sc->globals, sc->nglobals, nm) >= 0 ||
+                ev_strlist_find(sc->nonlocals, sc->nnonlocals, nm) >= 0) {
+                continue;
+            }
+            sc->locals[dst] = sc->locals[i];
+            sc->is_cell[dst] = sc->is_cell[i];
+            dst++;
+        }
+        sc->nlocals = dst;
+    }
+    /* Resolve all nonlocal declarations immediately against enclosing scopes */
+    for (int i = 0; i < sc->nnonlocals; i++) {
+        const char *nm = sc->nonlocals[i];
+        if (ev_scope_capture(sc, nm) < 0) {
+            ev_syntax_err(sc->filename, line, "no binding for nonlocal found");
+        }
+    }
+}
+
+static void ev_resolve_name(EvScope *sc, EvNode *n)
+{
+    const char *id = n->u.name.id;
+    if (sc->kind == EV_SCOPE_MODULE) {
+        if (ev_strlist_find(sc->globals, sc->nglobals, id) >= 0) {
+            n->u.name.var_kind = EV_VAR_GLOBAL;
+        } else {
+            n->u.name.var_kind = EV_VAR_CLASS_NAME; /* module scope: locals/globals lookup */
+        }
+        ev_strlist_add(&sc->ref_names, &sc->nref_names, &sc->cap_ref_names, id);
+        return;
+    }
+    if (ev_strlist_find(sc->globals, sc->nglobals, id) >= 0) {
+        n->u.name.var_kind = EV_VAR_GLOBAL;
+        ev_strlist_add(&sc->ref_names, &sc->nref_names, &sc->cap_ref_names, id);
+        return;
+    }
+    if (sc->kind == EV_SCOPE_CLASS) {
+        if (ev_strlist_find(sc->nonlocals, sc->nnonlocals, id) >= 0) {
+            int fidx = ev_scope_find_free(sc, id);
+            n->u.name.var_kind = EV_VAR_FREE;
+            n->u.name.slot = fidx;
+            return;
+        }
+        /* Class body name: check class ns first, else freevar (if captured), else global/builtin */
+        int fidx = ev_scope_capture(sc, id);
+        n->u.name.var_kind = EV_VAR_CLASS_NAME;
+        n->u.name.slot = fidx; /* >= 0 if fallback freevar exists */
+        ev_strlist_add(&sc->ref_names, &sc->nref_names, &sc->cap_ref_names, id);
+        return;
+    }
+    /* EV_SCOPE_FUNC */
+    int lidx = ev_strlist_find(sc->locals, sc->nlocals, id);
+    if (lidx >= 0) {
+        n->u.name.var_kind = EV_VAR_LOCAL; /* upgraded to EV_VAR_CELL after children run if is_cell[lidx] */
+        n->u.name.slot = lidx;
+        return;
+    }
+    int fidx = ev_scope_capture(sc, id);
+    if (fidx >= 0) {
+        n->u.name.var_kind = EV_VAR_FREE;
+        n->u.name.slot = fidx;
+        return;
+    }
+    n->u.name.var_kind = EV_VAR_GLOBAL;
+    ev_strlist_add(&sc->ref_names, &sc->nref_names, &sc->cap_ref_names, id);
+}
+
+static char *ev_make_qualname(EvScope *parent, const char *child)
+{
+    if (!parent || parent->kind == EV_SCOPE_MODULE) return ev_strdup(child);
+    const char *sep = (parent->kind == EV_SCOPE_FUNC) ? ".<locals>." : ".";
+    size_t n = strlen(parent->qualname) + strlen(sep) + strlen(child);
+    char *s = (char *)rt_alloc_atomic(n + 1);
+    snprintf(s, n + 1, "%s%s%s", parent->qualname, sep, child);
+    return s;
+}
+
+static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop);
+static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n);
+
+static void ev_analyze_func_scope(EvScope *parent, EvNode *fn)
+{
+    const char *qn = ev_make_qualname(parent, fn->u.func.name);
+    EvScope *child = ev_scope_new(EV_SCOPE_FUNC, parent, parent->filename, fn->u.func.name, qn);
+    EvParams *ps = &fn->u.func.params;
+    child->nparams_posonly = ps->nposonly;
+    child->nparams_pos = ps->npos;
+    child->nparams_kwonly = ps->nkwonly;
+    child->has_varargs = (ps->varargs_idx >= 0);
+    child->has_varkw = (ps->varkw_idx >= 0);
+
+    /* Add parameters in canonical bind_sig slot order:
+     * positional (posonly + regular), kwonly, *args, **kwargs */
+    for (int i = 0; i < ps->len; i++) {
+        if (ps->items[i].kind == 0 || ps->items[i].kind == 1) ev_scope_add_local(child, ps->items[i].name);
+    }
+    for (int i = 0; i < ps->len; i++) {
+        if (ps->items[i].kind == 3) ev_scope_add_local(child, ps->items[i].name);
+    }
+    if (ps->varargs_idx >= 0) ev_scope_add_local(child, ps->items[ps->varargs_idx].name);
+    if (ps->varkw_idx >= 0) ev_scope_add_local(child, ps->items[ps->varkw_idx].name);
+    int nparams_total = child->nlocals;
+
+    ev_scope_collect(child, fn->u.func.body);
+    ev_scope_finalize_locals(child, nparams_total, fn->line);
+    ev_scope_resolve(child, fn->u.func.body, 0);
+    ev_scope_upgrade_cells(child, fn->u.func.body);
+    fn->u.func.scope = child;
+}
+
+static void ev_analyze_class_scope(EvScope *parent, EvNode *cn)
+{
+    const char *qn = ev_make_qualname(parent, cn->u.cls.name);
+    EvScope *child = ev_scope_new(EV_SCOPE_CLASS, parent, parent->filename, cn->u.cls.name, qn);
+    ev_scope_collect(child, cn->u.cls.body);
+    ev_scope_finalize_locals(child, 0, cn->line);
+    ev_scope_resolve(child, cn->u.cls.body, 0);
+    cn->u.cls.scope = child;
+}
+
+static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop)
+{
+    if (!n) return;
+    switch (n->kind) {
+    case EV_N_NAME:
+        ev_resolve_name(sc, n);
+        if (sc->kind == EV_SCOPE_FUNC && strcmp(n->u.name.id, "super") == 0) {
+            /* If inside a class method, ensure __class__ cell is captured for 0-arg super() */
+            (void)ev_scope_capture(sc, "__class__");
+        }
+        break;
+    case EV_N_SUITE:
+        for (int i = 0; i < n->u.seq.len; i++) ev_scope_resolve(sc, n->u.seq.items[i], in_loop);
+        break;
+    case EV_N_EXPR_STMT:
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        break;
+    case EV_N_BREAK:
+    case EV_N_CONTINUE:
+        if (!in_loop) {
+            ev_syntax_err(sc->filename, n->line, n->kind == EV_N_BREAK ? "'break' outside loop" : "'continue' not properly in loop");
+        }
+        break;
+    case EV_N_RETURN:
+        if (sc->kind != EV_SCOPE_FUNC) {
+            ev_syntax_err(sc->filename, n->line, "'return' outside function");
+        }
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        break;
+    case EV_N_RAISE:
+    case EV_N_ASSERT:
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        ev_scope_resolve(sc, n->u.op.b, in_loop);
+        break;
+    case EV_N_ASSIGN:
+        for (int i = 0; i < n->u.assign.ntargets; i++) ev_scope_resolve(sc, n->u.assign.targets[i], in_loop);
+        ev_scope_resolve(sc, n->u.assign.val, in_loop);
+        break;
+    case EV_N_AUGASSIGN:
+        ev_scope_resolve(sc, n->u.aug.target, in_loop);
+        ev_scope_resolve(sc, n->u.aug.val, in_loop);
+        break;
+    case EV_N_ANNASSIGN:
+        ev_scope_resolve(sc, n->u.ann.target, in_loop);
+        ev_scope_resolve(sc, n->u.ann.ann, in_loop);
+        ev_scope_resolve(sc, n->u.ann.val, in_loop);
+        break;
+    case EV_N_DEL:
+        for (int i = 0; i < n->u.seq.len; i++) ev_scope_resolve(sc, n->u.seq.items[i], in_loop);
+        break;
+    case EV_N_IF:
+        ev_scope_resolve(sc, n->u.ifstmt.test, in_loop);
+        ev_scope_resolve(sc, n->u.ifstmt.body, in_loop);
+        ev_scope_resolve(sc, n->u.ifstmt.orelse, in_loop);
+        break;
+    case EV_N_WHILE:
+        ev_scope_resolve(sc, n->u.ifstmt.test, in_loop);
+        ev_scope_resolve(sc, n->u.ifstmt.body, 1);
+        ev_scope_resolve(sc, n->u.ifstmt.orelse, in_loop);
+        break;
+    case EV_N_FOR:
+        ev_scope_resolve(sc, n->u.forstmt.target, in_loop);
+        ev_scope_resolve(sc, n->u.forstmt.iter, in_loop);
+        ev_scope_resolve(sc, n->u.forstmt.body, 1);
+        ev_scope_resolve(sc, n->u.forstmt.orelse, in_loop);
+        break;
+    case EV_N_TRY:
+        ev_scope_resolve(sc, n->u.trystmt.body, in_loop);
+        for (int i = 0; i < n->u.trystmt.nhandlers; i++) {
+            ev_scope_resolve(sc, n->u.trystmt.handlers[i].type, in_loop);
+            ev_scope_resolve(sc, n->u.trystmt.handlers[i].name_node, in_loop);
+            ev_scope_resolve(sc, n->u.trystmt.handlers[i].body, in_loop);
+        }
+        ev_scope_resolve(sc, n->u.trystmt.orelse, in_loop);
+        ev_scope_resolve(sc, n->u.trystmt.finalbody, in_loop);
+        break;
+    case EV_N_WITH:
+        for (int i = 0; i < n->u.withstmt.nitems; i++) {
+            ev_scope_resolve(sc, n->u.withstmt.items[i].ctx, in_loop);
+            ev_scope_resolve(sc, n->u.withstmt.items[i].target, in_loop);
+        }
+        ev_scope_resolve(sc, n->u.withstmt.body, in_loop);
+        break;
+    case EV_N_FUNCDEF:
+        ev_scope_resolve(sc, n->u.func.bind_node, in_loop);
+        for (int i = 0; i < n->u.func.ndecos; i++) ev_scope_resolve(sc, n->u.func.decos[i], in_loop);
+        for (int i = 0; i < n->u.func.params.len; i++) ev_scope_resolve(sc, n->u.func.params.items[i].dflt, in_loop);
+        ev_analyze_func_scope(sc, n);
+        break;
+    case EV_N_LAMBDA:
+        for (int i = 0; i < n->u.func.params.len; i++) ev_scope_resolve(sc, n->u.func.params.items[i].dflt, in_loop);
+        ev_analyze_func_scope(sc, n);
+        break;
+    case EV_N_CLASSDEF:
+        ev_scope_resolve(sc, n->u.cls.bind_node, in_loop);
+        for (int i = 0; i < n->u.cls.ndecos; i++) ev_scope_resolve(sc, n->u.cls.decos[i], in_loop);
+        for (int i = 0; i < n->u.cls.nargs; i++) ev_scope_resolve(sc, n->u.cls.args[i].val, in_loop);
+        ev_analyze_class_scope(sc, n);
+        break;
+    case EV_N_IMPORT:
+    case EV_N_IMPORT_FROM:
+        for (int i = 0; i < n->u.imp.naliases; i++) {
+            ev_scope_resolve(sc, n->u.imp.aliases[i].bind_node, in_loop);
+        }
+        break;
+    case EV_N_WALRUS:
+        ev_scope_resolve(sc, n->u.walrus.target, in_loop);
+        ev_scope_resolve(sc, n->u.walrus.val, in_loop);
+        break;
+    case EV_N_UNARY:
+    case EV_N_STARRED:
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        break;
+    case EV_N_BINOP:
+    case EV_N_BOOLOP:
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        ev_scope_resolve(sc, n->u.op.b, in_loop);
+        break;
+    case EV_N_COMPARE:
+        ev_scope_resolve(sc, n->u.cmp.left, in_loop);
+        for (int i = 0; i < n->u.cmp.len; i++) ev_scope_resolve(sc, n->u.cmp.comparators[i], in_loop);
+        break;
+    case EV_N_IFEXP:
+        ev_scope_resolve(sc, n->u.ifexp.cond, in_loop);
+        ev_scope_resolve(sc, n->u.ifexp.body, in_loop);
+        ev_scope_resolve(sc, n->u.ifexp.orelse, in_loop);
+        break;
+    case EV_N_LIST:
+    case EV_N_TUPLE:
+    case EV_N_SET:
+        for (int i = 0; i < n->u.seq.len; i++) ev_scope_resolve(sc, n->u.seq.items[i], in_loop);
+        break;
+    case EV_N_DICT:
+        for (int i = 0; i < n->u.dict.len; i++) {
+            ev_scope_resolve(sc, n->u.dict.entries[i].key, in_loop);
+            ev_scope_resolve(sc, n->u.dict.entries[i].val, in_loop);
+        }
+        break;
+    case EV_N_ATTR:
+        ev_scope_resolve(sc, n->u.attr.obj, in_loop);
+        break;
+    case EV_N_SUBSCRIPT:
+        ev_scope_resolve(sc, n->u.sub.obj, in_loop);
+        ev_scope_resolve(sc, n->u.sub.idx, in_loop);
+        break;
+    case EV_N_SLICE:
+        ev_scope_resolve(sc, n->u.slice.lower, in_loop);
+        ev_scope_resolve(sc, n->u.slice.upper, in_loop);
+        ev_scope_resolve(sc, n->u.slice.step, in_loop);
+        break;
+    case EV_N_CALL:
+        ev_scope_resolve(sc, n->u.call.callee, in_loop);
+        for (int i = 0; i < n->u.call.nargs; i++) ev_scope_resolve(sc, n->u.call.args[i].val, in_loop);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Upgrade EV_VAR_LOCAL -> EV_VAR_CELL for locals captured by nested scopes */
+static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n)
+{
+    if (!n) return;
+    switch (n->kind) {
+    case EV_N_NAME:
+        if (n->u.name.var_kind == EV_VAR_LOCAL && n->u.name.slot >= 0 && sc->is_cell[n->u.name.slot]) {
+            n->u.name.var_kind = EV_VAR_CELL;
+        }
+        break;
+    case EV_N_SUITE:
+    case EV_N_DEL:
+    case EV_N_LIST:
+    case EV_N_TUPLE:
+    case EV_N_SET:
+        for (int i = 0; i < n->u.seq.len; i++) ev_scope_upgrade_cells(sc, n->u.seq.items[i]);
+        break;
+    case EV_N_EXPR_STMT:
+    case EV_N_RETURN:
+    case EV_N_UNARY:
+    case EV_N_STARRED:
+        ev_scope_upgrade_cells(sc, n->u.op.a);
+        break;
+    case EV_N_RAISE:
+    case EV_N_ASSERT:
+    case EV_N_BINOP:
+    case EV_N_BOOLOP:
+        ev_scope_upgrade_cells(sc, n->u.op.a);
+        ev_scope_upgrade_cells(sc, n->u.op.b);
+        break;
+    case EV_N_ASSIGN:
+        for (int i = 0; i < n->u.assign.ntargets; i++) ev_scope_upgrade_cells(sc, n->u.assign.targets[i]);
+        ev_scope_upgrade_cells(sc, n->u.assign.val);
+        break;
+    case EV_N_AUGASSIGN:
+        ev_scope_upgrade_cells(sc, n->u.aug.target);
+        ev_scope_upgrade_cells(sc, n->u.aug.val);
+        break;
+    case EV_N_ANNASSIGN:
+        ev_scope_upgrade_cells(sc, n->u.ann.target);
+        ev_scope_upgrade_cells(sc, n->u.ann.ann);
+        ev_scope_upgrade_cells(sc, n->u.ann.val);
+        break;
+    case EV_N_IF:
+    case EV_N_WHILE:
+        ev_scope_upgrade_cells(sc, n->u.ifstmt.test);
+        ev_scope_upgrade_cells(sc, n->u.ifstmt.body);
+        ev_scope_upgrade_cells(sc, n->u.ifstmt.orelse);
+        break;
+    case EV_N_FOR:
+        ev_scope_upgrade_cells(sc, n->u.forstmt.target);
+        ev_scope_upgrade_cells(sc, n->u.forstmt.iter);
+        ev_scope_upgrade_cells(sc, n->u.forstmt.body);
+        ev_scope_upgrade_cells(sc, n->u.forstmt.orelse);
+        break;
+    case EV_N_TRY:
+        ev_scope_upgrade_cells(sc, n->u.trystmt.body);
+        for (int i = 0; i < n->u.trystmt.nhandlers; i++) {
+            ev_scope_upgrade_cells(sc, n->u.trystmt.handlers[i].type);
+            ev_scope_upgrade_cells(sc, n->u.trystmt.handlers[i].name_node);
+            ev_scope_upgrade_cells(sc, n->u.trystmt.handlers[i].body);
+        }
+        ev_scope_upgrade_cells(sc, n->u.trystmt.orelse);
+        ev_scope_upgrade_cells(sc, n->u.trystmt.finalbody);
+        break;
+    case EV_N_WITH:
+        for (int i = 0; i < n->u.withstmt.nitems; i++) {
+            ev_scope_upgrade_cells(sc, n->u.withstmt.items[i].ctx);
+            ev_scope_upgrade_cells(sc, n->u.withstmt.items[i].target);
+        }
+        ev_scope_upgrade_cells(sc, n->u.withstmt.body);
+        break;
+    case EV_N_FUNCDEF:
+        ev_scope_upgrade_cells(sc, n->u.func.bind_node);
+        for (int i = 0; i < n->u.func.ndecos; i++) ev_scope_upgrade_cells(sc, n->u.func.decos[i]);
+        for (int i = 0; i < n->u.func.params.len; i++) ev_scope_upgrade_cells(sc, n->u.func.params.items[i].dflt);
+        break;
+    case EV_N_LAMBDA:
+        for (int i = 0; i < n->u.func.params.len; i++) ev_scope_upgrade_cells(sc, n->u.func.params.items[i].dflt);
+        break;
+    case EV_N_CLASSDEF:
+        ev_scope_upgrade_cells(sc, n->u.cls.bind_node);
+        for (int i = 0; i < n->u.cls.ndecos; i++) ev_scope_upgrade_cells(sc, n->u.cls.decos[i]);
+        for (int i = 0; i < n->u.cls.nargs; i++) ev_scope_upgrade_cells(sc, n->u.cls.args[i].val);
+        break;
+    case EV_N_IMPORT:
+    case EV_N_IMPORT_FROM:
+        for (int i = 0; i < n->u.imp.naliases; i++) ev_scope_upgrade_cells(sc, n->u.imp.aliases[i].bind_node);
+        break;
+    case EV_N_WALRUS:
+        ev_scope_upgrade_cells(sc, n->u.walrus.target);
+        ev_scope_upgrade_cells(sc, n->u.walrus.val);
+        break;
+    case EV_N_COMPARE:
+        ev_scope_upgrade_cells(sc, n->u.cmp.left);
+        for (int i = 0; i < n->u.cmp.len; i++) ev_scope_upgrade_cells(sc, n->u.cmp.comparators[i]);
+        break;
+    case EV_N_IFEXP:
+        ev_scope_upgrade_cells(sc, n->u.ifexp.cond);
+        ev_scope_upgrade_cells(sc, n->u.ifexp.body);
+        ev_scope_upgrade_cells(sc, n->u.ifexp.orelse);
+        break;
+    case EV_N_DICT:
+        for (int i = 0; i < n->u.dict.len; i++) {
+            ev_scope_upgrade_cells(sc, n->u.dict.entries[i].key);
+            ev_scope_upgrade_cells(sc, n->u.dict.entries[i].val);
+        }
+        break;
+    case EV_N_ATTR:
+        ev_scope_upgrade_cells(sc, n->u.attr.obj);
+        break;
+    case EV_N_SUBSCRIPT:
+        ev_scope_upgrade_cells(sc, n->u.sub.obj);
+        ev_scope_upgrade_cells(sc, n->u.sub.idx);
+        break;
+    case EV_N_SLICE:
+        ev_scope_upgrade_cells(sc, n->u.slice.lower);
+        ev_scope_upgrade_cells(sc, n->u.slice.upper);
+        ev_scope_upgrade_cells(sc, n->u.slice.step);
+        break;
+    case EV_N_CALL:
+        ev_scope_upgrade_cells(sc, n->u.call.callee);
+        for (int i = 0; i < n->u.call.nargs; i++) ev_scope_upgrade_cells(sc, n->u.call.args[i].val);
+        break;
+    default:
+        break;
+    }
+}
+
+/* =========================================================================
+ * Stage 4: Evaluator directly on Canopy's rt_val Runtime
+ * ========================================================================= */
+
+enum {
+    EV_FLOW_NONE = 0,
+    EV_FLOW_RETURN = 1,
+    EV_FLOW_BREAK = 2,
+    EV_FLOW_CONTINUE = 3
+};
+
+typedef struct {
+    int flow;
+    rt_val val;
+} EvRes;
+
+static EvRes ev_res_none(void)
+{
+    EvRes r;
+    r.flow = EV_FLOW_NONE;
+    r.val = rt_val_none();
+    return r;
+}
+
+struct EvFrame {
+    EvScope *scope;
+    rt_val globals;     /* RT_T_DICT or RT_T_NONE (live Canopy rt_globals) */
+    rt_val locals;      /* RT_T_NONE (same as globals) or mapping */
+    rt_val builtins;    /* RT_T_DICT or RT_T_OBJ (module) */
+    rt_val *slots;      /* local values or cell rt_vals */
+    rt_val *frees;      /* captured cell rt_vals */
+    int mode;           /* EV_MODE_EVAL / EXEC / SINGLE */
+    EvFrame *prev;
+};
+
+static EvFrame *ev_cur_frame;
+
+typedef struct {
+    rt_obj hdr;
+    EvNode *func_node;
+    EvScope *scope;
+    rt_val globals;
+    rt_val builtins;
+    rt_val *free_cells;
+    int nfree;
+} EvFuncEnv;
+
+static rt_class ev_func_env_cls = { .name = "_eval_func_env", .ready = RT_CLS_BUILTIN };
+
+/* Proxy object for dynamic super(cls, self) inside evaluated classes */
+typedef struct {
+    rt_obj hdr;
+    rt_val cls;
+    rt_val self;
+} EvSuperObj;
+
+static rt_class ev_super_cls;
+
+static rt_val ev_super_getattr(rt_val *a, int64_t n)
+{
+    if (n != 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ev_super_cls) {
+        rt_fail("TypeError", "super.__getattr__ invalid arguments");
+    }
+    EvSuperObj *so = (EvSuperObj *)a[0].v.o;
+    const rt_name *nm = rt_name_of_val(a[1]);
+    return rt_super_attr_v(so->cls, so->self, nm);
+}
+
+static rt_val ev_make_super(rt_val cls, rt_val self)
+{
+    EvSuperObj *so = (EvSuperObj *)rt_obj_new(&ev_super_cls, sizeof *so);
+    so->cls = cls;
+    so->self = self;
+    return rt_val_obj(&so->hdr);
+}
+
+/* Map/filter lightweight iterators inside eval builtins (zero dependency on rt_core_itertools) */
+typedef struct {
+    rt_obj hdr;
+    rt_val fn;
+    rt_iter *its;
+    int nits;
+    int is_filter;
+} EvIterObj;
+
+static rt_class ev_iter_cls;
+
+static rt_val ev_iter_self(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail("TypeError", "__iter__() takes no arguments");
+    return a[0];
+}
+
+static rt_val ev_iter_next(rt_val *a, int64_t n)
+{
+    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ev_iter_cls) {
+        rt_fail("TypeError", "expected iterator");
+    }
+    EvIterObj *io = (EvIterObj *)a[0].v.o;
+    if (io->is_filter) {
+        rt_val item;
+        while (rt_iter_next(&io->its[0], &item)) {
+            rt_val keep = (io->fn.tag == RT_T_NONE) ? item : rt_val_call(io->fn, &item, 1);
+            if (rt_vtruthy(keep)) return item;
+        }
+        rt_raise_val(rt_exc_make(&rt_exc_StopIteration, 0, NULL));
+    } else {
+        rt_val *args = (rt_val *)rt_alloc((size_t)(io->nits > 0 ? io->nits : 1) * sizeof(rt_val));
+        for (int i = 0; i < io->nits; i++) {
+            if (!rt_iter_next(&io->its[i], &args[i])) {
+                rt_raise_val(rt_exc_make(&rt_exc_StopIteration, 0, NULL));
+            }
+        }
+        return rt_val_call(io->fn, args, io->nits);
+    }
+}
+
+static rt_val ev_builtins_dict_val(void);
+static rt_val ev_eval_expr(EvFrame *F, EvNode *n);
+static EvRes ev_exec_stmt(EvFrame *F, EvNode *n);
+static EvRes ev_exec_suite(EvFrame *F, EvNode *suite);
+
+/* ---- Builtins dictionary for evaluated code ---- */
+
+static rt_val ev_bi_print_impl(rt_val *a, int64_t n)
+{
+    /* sig: (*objects, sep=' ', end='\n', file=None, flush=False) */
+    rt_val sep = a[0];
+    rt_val end = a[1];
+    rt_val file = a[2];
+    rt_val flush = a[3];
+    rt_val objs = a[4]; /* tuple from *objects */
+    rt_str sep_s = RT_STR(" ");
+    rt_str end_s = RT_STR("\n");
+    if (sep.tag == RT_T_STR) sep_s = *sep.v.s;
+    else if (sep.tag != RT_T_NONE && sep.tag != RT_T_DUMMY) rt_fail("TypeError", "sep must be None or a string");
+    if (end.tag == RT_T_STR) end_s = *end.v.s;
+    else if (end.tag != RT_T_NONE && end.tag != RT_T_DUMMY) rt_fail("TypeError", "end must be None or a string");
+    if (file.tag == RT_T_DUMMY) file = rt_val_none();
+    rt_bool fl = (flush.tag != RT_T_DUMMY) ? rt_vtruthy(flush) : false;
+    rt_list *l = rt_list_new();
+    if (objs.tag == RT_T_TUPLE) {
+        for (int64_t i = 0; i < objs.v.t->len; i++) rt_list_append(l, objs.v.t->items[i]);
+    }
+    rt_print_file(l, sep_s, end_s, file, fl);
+    return rt_val_none();
+}
+
+static rt_val ev_bi_len(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "len() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_int(rt_val_len(a[0]));
+}
+
+static rt_val ev_bi_abs(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "abs() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_abs(a[0]);
+}
+
+static rt_val ev_bi_repr(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "repr() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_str(rt_val_repr(a[0]));
+}
+
+static rt_val ev_bi_ord(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "ord() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_int(rt_ord_val(a[0]));
+}
+
+static rt_val ev_bi_chr(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "chr() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag != RT_T_INT && a[0].tag != RT_T_BOOL) rt_fail("TypeError", "chr() argument must be an integer");
+    return rt_val_str(rt_chr(a[0].v.i));
+}
+
+static rt_val ev_bi_isinstance(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "isinstance expected 2 arguments, got %lld", (long long)n);
+    return rt_val_bool(rt_val_isinstance_val(a[0], a[1]));
+}
+
+static rt_val ev_bi_issubclass(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "issubclass expected 2 arguments, got %lld", (long long)n);
+    return rt_val_bool(rt_issubclass(a[0], a[1]));
+}
+
+static rt_val ev_bi_hasattr(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "hasattr expected 2 arguments, got %lld", (long long)n);
+    return rt_val_bool(rt_val_hasattr(a[0], rt_name_of_val(a[1])));
+}
+
+static rt_val ev_bi_getattr(rt_val *a, int64_t n)
+{
+    if (n == 2) return rt_val_getattr(a[0], rt_name_of_val(a[1]));
+    if (n == 3) return rt_val_getattr_default(a[0], rt_name_of_val(a[1]), a[2]);
+    rt_fail_fmt("TypeError", "getattr expected 2 or 3 arguments, got %lld", (long long)n);
+}
+
+static rt_val ev_bi_setattr(rt_val *a, int64_t n)
+{
+    if (n != 3) rt_fail_fmt("TypeError", "setattr expected 3 arguments, got %lld", (long long)n);
+    rt_val_setattr(a[0], rt_name_of_val(a[1]), a[2]);
+    return rt_val_none();
+}
+
+static rt_val ev_bi_delattr(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "delattr expected 2 arguments, got %lld", (long long)n);
+    rt_val_delattr(a[0], rt_name_of_val(a[1]));
+    return rt_val_none();
+}
+
+static rt_val ev_bi_sum(rt_val *a, int64_t n)
+{
+    /* sig: (iterable, /, start=0) */
+    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "sum() takes at most 2 arguments (%lld given)", (long long)n);
+    if (n == 1 || (a[1].tag == RT_T_INT && a[1].v.i == 0)) return rt_val_sum(a[0]);
+    if (a[1].tag == RT_T_STR) rt_fail("TypeError", "sum() can't sum strings [use ''.join(seq) instead]");
+    if (a[1].tag == RT_T_BYTES) rt_fail("TypeError", "sum() can't sum bytes [use b''.join(seq) instead]");
+    if (a[1].tag == RT_T_BYTEARRAY) rt_fail("TypeError", "sum() can't sum bytearray [use b''.join(seq) instead]");
+    rt_val acc = a[1];
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val x;
+    while (rt_iter_next(&it, &x)) acc = rt_vadd(acc, x);
+    return acc;
+}
+
+static rt_val ev_bi_sorted_impl(rt_val *a, int64_t n)
+{
+    /* sig: (iterable, /, *, key=None, reverse=False) */
+    (void)n;
+    rt_val key = (a[1].tag == RT_T_DUMMY) ? rt_val_none() : a[1];
+    rt_bool rev = (a[2].tag == RT_T_DUMMY) ? false : rt_vtruthy(a[2]);
+    return rt_sorted(a[0], key, rev);
+}
+
+static rt_val ev_bi_min_impl(rt_val *a, int64_t n)
+{
+    /* sig: (*args, key=None, default=DUMMY) */
+    (void)n;
+    rt_val key = (a[0].tag == RT_T_DUMMY) ? rt_val_none() : a[0];
+    rt_bool has_def = (a[1].tag != RT_T_DUMMY);
+    rt_val dflt = has_def ? a[1] : rt_val_none();
+    rt_tuple *args = a[2].v.t;
+    if (args->len == 0) rt_fail("TypeError", "min expected at least 1 argument, got 0");
+    if (args->len == 1) return rt_minmax_key(args->items[0], key, false, has_def, dflt);
+    if (has_def) rt_fail("TypeError", "Cannot specify a default for min() with multiple positional arguments");
+    return rt_minmax_args_key(args->len, args->items, key, false);
+}
+
+static rt_val ev_bi_max_impl(rt_val *a, int64_t n)
+{
+    (void)n;
+    rt_val key = (a[0].tag == RT_T_DUMMY) ? rt_val_none() : a[0];
+    rt_bool has_def = (a[1].tag != RT_T_DUMMY);
+    rt_val dflt = has_def ? a[1] : rt_val_none();
+    rt_tuple *args = a[2].v.t;
+    if (args->len == 0) rt_fail("TypeError", "max expected at least 1 argument, got 0");
+    if (args->len == 1) return rt_minmax_key(args->items[0], key, true, has_def, dflt);
+    if (has_def) rt_fail("TypeError", "Cannot specify a default for max() with multiple positional arguments");
+    return rt_minmax_args_key(args->len, args->items, key, true);
+}
+
+static rt_val ev_bi_any(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "any() takes exactly one argument (%lld given)", (long long)n);
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val x;
+    while (rt_iter_next(&it, &x)) if (rt_vtruthy(x)) return rt_val_bool(true);
+    return rt_val_bool(false);
+}
+
+static rt_val ev_bi_all(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "all() takes exactly one argument (%lld given)", (long long)n);
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val x;
+    while (rt_iter_next(&it, &x)) if (!rt_vtruthy(x)) return rt_val_bool(false);
+    return rt_val_bool(true);
+}
+
+static rt_val ev_bi_iter(rt_val *a, int64_t n)
+{
+    if (n == 1) return rt_iter_builtin(a[0], 0, rt_val_none());
+    if (n == 2) return rt_iter_builtin(a[0], 1, a[1]);
+    rt_fail_fmt("TypeError", "iter expected at most 2 arguments, got %lld", (long long)n);
+}
+
+static rt_val ev_bi_next(rt_val *a, int64_t n)
+{
+    if (n == 1) return rt_next_builtin(a[0], 0, rt_val_none());
+    if (n == 2) return rt_next_builtin(a[0], 1, a[1]);
+    rt_fail_fmt("TypeError", "next expected at most 2 arguments, got %lld", (long long)n);
+}
+
+static rt_val ev_bi_enumerate_impl(rt_val *a, int64_t n)
+{
+    (void)n;
+    rt_pint start = rt_range_arg(a[1]);
+    return rt_iter_wrap(rt_iter_enumerate(rt_val_iter(a[0]), start), 0);
+}
+
+static rt_val ev_bi_zip_impl(rt_val *a, int64_t n)
+{
+    /* sig: (*iterables, strict=False) */
+    (void)n;
+    rt_bool strict = (a[0].tag == RT_T_DUMMY) ? false : rt_vtruthy(a[0]);
+    rt_tuple *its_t = a[1].v.t;
+    rt_iter *subs = its_t->len > 0 ? (rt_iter *)rt_alloc((size_t)its_t->len * sizeof(rt_iter)) : NULL;
+    for (int64_t i = 0; i < its_t->len; i++) subs[i] = rt_val_iter(its_t->items[i]);
+    return rt_iter_wrap(rt_iter_zip(its_t->len, subs, strict), 1);
+}
+
+static rt_val ev_bi_reversed(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "reversed expected 1 argument, got %lld", (long long)n);
+    return rt_iter_wrap(rt_iter_reversed(a[0]), 2);
+}
+
+static rt_val ev_bi_map(rt_val *a, int64_t n)
+{
+    if (n < 2) rt_fail("TypeError", "map() must have at least two arguments.");
+    EvIterObj *io = (EvIterObj *)rt_obj_new(&ev_iter_cls, sizeof *io);
+    io->fn = a[0];
+    io->nits = (int)(n - 1);
+    io->its = (rt_iter *)rt_alloc((size_t)io->nits * sizeof(rt_iter));
+    for (int i = 0; i < io->nits; i++) io->its[i] = rt_val_iter(a[i + 1]);
+    io->is_filter = 0;
+    return rt_val_obj(&io->hdr);
+}
+
+static rt_val ev_bi_filter(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "filter expected 2 arguments, got %lld", (long long)n);
+    EvIterObj *io = (EvIterObj *)rt_obj_new(&ev_iter_cls, sizeof *io);
+    io->fn = a[0];
+    io->nits = 1;
+    io->its = (rt_iter *)rt_alloc(sizeof(rt_iter));
+    io->its[0] = rt_val_iter(a[1]);
+    io->is_filter = 1;
+    return rt_val_obj(&io->hdr);
+}
+
+static rt_val ev_bi_format(rt_val *a, int64_t n)
+{
+    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "format() takes 1 or 2 arguments (%lld given)", (long long)n);
+    rt_str spec = RT_STR("");
+    if (n == 2) {
+        if (a[1].tag != RT_T_STR) rt_fail("TypeError", "format() argument 2 must be str");
+        spec = *a[1].v.s;
+    }
+    return rt_val_str(rt_val_format(a[0], spec));
+}
+
+static rt_val ev_bi_vars(rt_val *a, int64_t n)
+{
+    if (n == 0) {
+        if (ev_cur_frame && ev_cur_frame->locals.tag == RT_T_DICT) return ev_cur_frame->locals;
+        if (ev_cur_frame && ev_cur_frame->globals.tag == RT_T_DICT) return ev_cur_frame->globals;
+        return rt_val_dict(rt_dict_new());
+    }
+    if (n == 1) return rt_val_getattr(a[0], rt_name_c("__dict__"));
+    rt_fail_fmt("TypeError", "vars expected at most 1 argument, got %lld", (long long)n);
+}
+
+static rt_val ev_bi_globals(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "globals() takes no arguments (%lld given)", (long long)n);
+    if (ev_cur_frame && ev_cur_frame->globals.tag == RT_T_DICT) return ev_cur_frame->globals;
+    return rt_val_dict(rt_dict_new());
+}
+
+static rt_val ev_bi_locals(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "locals() takes no arguments (%lld given)", (long long)n);
+    if (!ev_cur_frame) return rt_val_dict(rt_dict_new());
+    if (ev_cur_frame->scope->kind == EV_SCOPE_FUNC) {
+        rt_dict *d = rt_dict_new();
+        EvScope *sc = ev_cur_frame->scope;
+        for (int i = 0; i < sc->nlocals; i++) {
+            rt_val v = ev_cur_frame->slots[i];
+            if (sc->is_cell[i]) {
+                rt_list *cl = rt_val_as_list(v);
+                v = cl->u.v[0];
+            }
+            if (v.tag != RT_T_DUMMY) rt_dict_set(d, cstr_val(sc->locals[i]), v);
+        }
+        return rt_val_dict(d);
+    }
+    if (ev_cur_frame->locals.tag != RT_T_NONE) return ev_cur_frame->locals;
+    if (ev_cur_frame->globals.tag == RT_T_DICT) return ev_cur_frame->globals;
+    return rt_val_dict(rt_dict_new());
+}
+
+static rt_val ev_bi_super(rt_val *a, int64_t n)
+{
+    if (n == 0) {
+        if (!ev_cur_frame || ev_cur_frame->scope->kind != EV_SCOPE_FUNC) {
+            rt_fail("RuntimeError", "super(): no arguments");
+        }
+        int cidx = ev_scope_find_free(ev_cur_frame->scope, "__class__");
+        if (cidx < 0 || ev_cur_frame->scope->nlocals < 1) {
+            rt_fail("RuntimeError", "super(): __class__ cell not found");
+        }
+        rt_val cls = rt_cell_get(ev_cur_frame->frees[cidx], "__class__", 1);
+        rt_val self = ev_cur_frame->slots[0];
+        if (ev_cur_frame->scope->is_cell[0]) self = rt_cell_get(self, ev_cur_frame->scope->locals[0], 0);
+        if (self.tag == RT_T_DUMMY) rt_fail("RuntimeError", "super(): arg[0] deleted");
+        return ev_make_super(cls, self);
+    }
+    if (n == 2) {
+        return ev_make_super(a[0], a[1]);
+    }
+    rt_fail_fmt("TypeError", "super() takes 0 or 2 arguments (%lld given)", (long long)n);
+}
+
+static int ev_types_inited;
+static rt_val ev_builtins_cache;
+static rt_val ev_enum_defaults[1];
+
+static rt_val ev_code_repr(rt_val *a, int64_t n)
+{
+    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_type_code) {
+        return cstr_val("<code object>");
+    }
+    EvCode *c = (EvCode *)a[0].v.o;
+    char buf[256];
+    snprintf(buf, sizeof buf, "<code object %s at %p, file \"%s\", line %d>",
+             c->name ? c->name : "<module>", (void *)c,
+             c->filename ? c->filename : "<string>", c->firstlineno);
+    return cstr_val(buf);
+}
+
+static rt_val ev_str_tuple(const char *const *arr, int n)
+{
+    rt_tuple *t = rt_tuple_new(n);
+    for (int i = 0; i < n; i++) t->items[i] = cstr_val(arr[i]);
+    return rt_val_tuple(t);
+}
+
+static rt_val ev_code_getattr(rt_val *a, int64_t n)
+{
+    if (n != 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_type_code) {
+        rt_fail("TypeError", "code.__getattr__ invalid arguments");
+    }
+    EvCode *c = (EvCode *)a[0].v.o;
+    const rt_name *nm = rt_name_of_val(a[1]);
+    const char *s = nm->s.p;
+    if (strcmp(s, "co_filename") == 0) return cstr_val(c->filename ? c->filename : "<string>");
+    if (strcmp(s, "co_name") == 0) return cstr_val(c->name ? c->name : "<module>");
+    if (strcmp(s, "co_qualname") == 0) return cstr_val(c->qualname ? c->qualname : (c->name ? c->name : "<module>"));
+    if (strcmp(s, "co_firstlineno") == 0) return rt_val_int(c->firstlineno);
+    if (strcmp(s, "co_argcount") == 0) return rt_val_int(c->scope ? c->scope->nparams_pos : 0);
+    if (strcmp(s, "co_posonlyargcount") == 0) return rt_val_int(c->scope ? c->scope->nparams_posonly : 0);
+    if (strcmp(s, "co_kwonlyargcount") == 0) return rt_val_int(c->scope ? c->scope->nparams_kwonly : 0);
+    if (strcmp(s, "co_nlocals") == 0) return rt_val_int(c->scope ? c->scope->nlocals : 0);
+    if (strcmp(s, "co_flags") == 0) return rt_val_int(0);
+    if (strcmp(s, "co_code") == 0) return rt_bytes_lit("", 0);
+    if (strcmp(s, "co_consts") == 0) return rt_val_tuple(rt_tuple_empty());
+    if (strcmp(s, "co_varnames") == 0) {
+        return c->scope ? ev_str_tuple(c->scope->locals, c->scope->nlocals) : rt_val_tuple(rt_tuple_empty());
+    }
+    if (strcmp(s, "co_names") == 0) {
+        return c->scope ? ev_str_tuple(c->scope->ref_names, c->scope->nref_names) : rt_val_tuple(rt_tuple_empty());
+    }
+    if (strcmp(s, "co_freevars") == 0) {
+        if (!c->scope || c->scope->nfrees == 0) return rt_val_tuple(rt_tuple_empty());
+        rt_tuple *t = rt_tuple_new(c->scope->nfrees);
+        for (int i = 0; i < c->scope->nfrees; i++) t->items[i] = cstr_val(c->scope->frees[i].name);
+        return rt_val_tuple(t);
+    }
+    if (strcmp(s, "co_cellvars") == 0) {
+        if (!c->scope) return rt_val_tuple(rt_tuple_empty());
+        int cnt = 0;
+        for (int i = 0; i < c->scope->nlocals; i++) if (c->scope->is_cell[i]) cnt++;
+        rt_tuple *t = rt_tuple_new(cnt);
+        int k = 0;
+        for (int i = 0; i < c->scope->nlocals; i++) if (c->scope->is_cell[i]) t->items[k++] = cstr_val(c->scope->locals[i]);
+        return rt_val_tuple(t);
+    }
+    rt_attr_fail_obj(&rt_type_code, s);
+}
+
+static rt_slot ev_code_slots[] = { RT_SLOT("__repr__"), RT_SLOT("__getattr__") };
+static rt_slot ev_super_slots[] = { RT_SLOT("__getattr__") };
+static rt_slot ev_iter_slots[] = { RT_SLOT("__iter__"), RT_SLOT("__next__") };
+
+static void ev_init_types(void)
+{
+    if (ev_types_inited) return;
+    ev_types_inited = 1;
+
+    rt_gc_add_root(&ev_builtins_cache, sizeof ev_builtins_cache);
+    rt_gc_add_root(&ev_cur_frame, sizeof ev_cur_frame);
+    rt_gc_add_root(ev_enum_defaults, sizeof ev_enum_defaults);
+
+    /* Attach __repr__ and __getattr__ to shared rt_type_code */
+    rt_type_code.slots = ev_code_slots;
+    rt_type_code.nslots = 2;
+    rt_type_code.ready &= ~RT_CLS_READY;
+    static const char *const cnames[] = { "__repr__", "__getattr__" };
+    rt_val cfns[2];
+    cfns[0] = rt_val_func(rt_func_new(ev_code_repr, "code.__repr__", -1, 0, NULL));
+    cfns[1] = rt_val_func(rt_func_new(ev_code_getattr, "code.__getattr__", -1, 0, NULL));
+    rt_class_define(&rt_type_code, cnames, cfns, 2);
+
+    ev_super_cls.name = "super";
+    ev_super_cls.slots = ev_super_slots;
+    ev_super_cls.nslots = 1;
+    ev_super_cls.ready = RT_CLS_BUILTIN;
+    static const char *const snames[] = { "__getattr__" };
+    rt_val sfns[1];
+    sfns[0] = rt_val_func(rt_func_new(ev_super_getattr, "super.__getattr__", -1, 0, NULL));
+    rt_class_define(&ev_super_cls, snames, sfns, 1);
+
+    ev_iter_cls.name = "iterator";
+    ev_iter_cls.slots = ev_iter_slots;
+    ev_iter_cls.nslots = 2;
+    ev_iter_cls.ready = RT_CLS_BUILTIN;
+    static const char *const inames[] = { "__iter__", "__next__" };
+    rt_val ifns[2];
+    ifns[0] = rt_val_func(rt_func_new(ev_iter_self, "iterator.__iter__", -1, 0, NULL));
+    ifns[1] = rt_val_func(rt_func_new(ev_iter_next, "iterator.__next__", -1, 0, NULL));
+    rt_class_define(&ev_iter_cls, inames, ifns, 2);
+}
+
+static rt_val ev_builtins_dict_val(void)
+{
+    ev_init_types();
+    if (ev_builtins_cache.tag == RT_T_DICT) return ev_builtins_cache;
+    rt_dict *d = rt_dict_new();
+    ev_builtins_cache = rt_val_dict(d);
+
+    /* Core functions with keyword signatures */
+    static const char *const print_pn[] = { "sep", "end", "file", "flush" };
+    static const uint8_t print_kwd[] = { 1, 1, 1, 1 };
+    static const rt_sig print_sig = { 0, 4, 1, 0, print_kwd, NULL, NULL };
+    rt_dict_set(d, cstr_val("print"), rt_val_func(rt_func_new_sig(ev_bi_print_impl, "print", 0, 0, NULL, print_pn, &print_sig)));
+
+    static const char *const sorted_pn[] = { "iterable", "key", "reverse" };
+    static const uint8_t sorted_kwd[] = { 1, 1 };
+    static const rt_sig sorted_sig = { 1, 2, 0, 0, sorted_kwd, NULL, NULL };
+    rt_dict_set(d, cstr_val("sorted"), rt_val_func(rt_func_new_sig(ev_bi_sorted_impl, "sorted", 1, 0, NULL, sorted_pn, &sorted_sig)));
+
+    static const char *const mm_pn[] = { "key", "default" };
+    static const uint8_t mm_kwd[] = { 1, 1 };
+    static const rt_sig mm_sig = { 0, 2, 1, 0, mm_kwd, NULL, NULL };
+    rt_dict_set(d, cstr_val("min"), rt_val_func(rt_func_new_sig(ev_bi_min_impl, "min", 0, 0, NULL, mm_pn, &mm_sig)));
+    rt_dict_set(d, cstr_val("max"), rt_val_func(rt_func_new_sig(ev_bi_max_impl, "max", 0, 0, NULL, mm_pn, &mm_sig)));
+
+    static const char *const enum_pn[] = { "iterable", "start" };
+    ev_enum_defaults[0] = rt_val_int(0);
+    rt_dict_set(d, cstr_val("enumerate"), rt_val_func(rt_func_new_pn(ev_bi_enumerate_impl, "enumerate", 2, 1, ev_enum_defaults, enum_pn)));
+
+    static const char *const zip_pn[] = { "strict" };
+    static const uint8_t zip_kwd[] = { 1 };
+    static const rt_sig zip_sig = { 0, 1, 1, 0, zip_kwd, NULL, NULL };
+    rt_dict_set(d, cstr_val("zip"), rt_val_func(rt_func_new_sig(ev_bi_zip_impl, "zip", 0, 0, NULL, zip_pn, &zip_sig)));
+
+    /* Plain builtins */
+    rt_dict_set(d, cstr_val("len"), rt_val_func(rt_func_new(ev_bi_len, "len", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("abs"), rt_val_func(rt_func_new(ev_bi_abs, "abs", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("repr"), rt_val_func(rt_func_new(ev_bi_repr, "repr", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("ord"), rt_val_func(rt_func_new(ev_bi_ord, "ord", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("chr"), rt_val_func(rt_func_new(ev_bi_chr, "chr", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("isinstance"), rt_val_func(rt_func_new(ev_bi_isinstance, "isinstance", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("issubclass"), rt_val_func(rt_func_new(ev_bi_issubclass, "issubclass", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("hasattr"), rt_val_func(rt_func_new(ev_bi_hasattr, "hasattr", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("getattr"), rt_val_func(rt_func_new(ev_bi_getattr, "getattr", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("setattr"), rt_val_func(rt_func_new(ev_bi_setattr, "setattr", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("delattr"), rt_val_func(rt_func_new(ev_bi_delattr, "delattr", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("sum"), rt_val_func(rt_func_new(ev_bi_sum, "sum", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("any"), rt_val_func(rt_func_new(ev_bi_any, "any", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("all"), rt_val_func(rt_func_new(ev_bi_all, "all", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("iter"), rt_val_func(rt_func_new(ev_bi_iter, "iter", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("next"), rt_val_func(rt_func_new(ev_bi_next, "next", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("reversed"), rt_val_func(rt_func_new(ev_bi_reversed, "reversed", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("map"), rt_val_func(rt_func_new(ev_bi_map, "map", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("filter"), rt_val_func(rt_func_new(ev_bi_filter, "filter", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("format"), rt_val_func(rt_func_new(ev_bi_format, "format", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("vars"), rt_val_func(rt_func_new(ev_bi_vars, "vars", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("globals"), rt_val_func(rt_func_new(ev_bi_globals, "globals", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("locals"), rt_val_func(rt_func_new(ev_bi_locals, "locals", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("super"), rt_val_func(rt_func_new(ev_bi_super, "super", -1, 0, NULL)));
+
+    /* F3 builtins */
+    rt_dict_set(d, cstr_val("callable"), rt_val_func(rt_func_new(rt_f3_callable, "callable", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("hash"), rt_val_func(rt_func_new(rt_f3_hash, "hash", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("id"), rt_val_func(rt_func_new(rt_f3_id, "id", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("divmod"), rt_val_func(rt_func_new(rt_f3_divmod, "divmod", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("pow"), rt_val_func(rt_func_new(rt_f3_pow, "pow", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("round"), rt_val_func(rt_func_new(rt_f3_round, "round", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("bin"), rt_val_func(rt_func_new(rt_f3_bin, "bin", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("oct"), rt_val_func(rt_func_new(rt_f3_oct, "oct", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("hex"), rt_val_func(rt_func_new(rt_f3_hex, "hex", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("ascii"), rt_val_func(rt_func_new(rt_f3_ascii, "ascii", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("dir"), rt_val_func(rt_func_new(rt_f3_dir, "dir", -1, 0, NULL)));
+
+    /* Dynamic evaluation builtins (recursive eval/exec/compile) */
+    rt_dict_set(d, cstr_val("eval"), rt_eval_fn_val());
+    rt_dict_set(d, cstr_val("exec"), rt_exec_fn_val());
+    rt_dict_set(d, cstr_val("compile"), rt_compile_fn_val());
+    if (rt_io_open_val_hook) rt_dict_set(d, cstr_val("open"), rt_io_open_val_hook());
+
+    /* Builtin types */
+    rt_dict_set(d, cstr_val("int"), rt_val_class(&rt_type_int));
+    rt_dict_set(d, cstr_val("float"), rt_val_class(&rt_type_float));
+    rt_dict_set(d, cstr_val("bool"), rt_val_class(&rt_type_bool));
+    rt_dict_set(d, cstr_val("str"), rt_val_class(&rt_type_str));
+    rt_dict_set(d, cstr_val("list"), rt_val_class(&rt_type_list));
+    rt_dict_set(d, cstr_val("dict"), rt_val_class(&rt_type_dict));
+    rt_dict_set(d, cstr_val("tuple"), rt_val_class(&rt_type_tuple));
+    rt_dict_set(d, cstr_val("set"), rt_val_class(&rt_type_set));
+    rt_dict_set(d, cstr_val("frozenset"), rt_val_class(&rt_type_frozenset));
+    rt_dict_set(d, cstr_val("range"), rt_val_class(&rt_type_range));
+    rt_dict_set(d, cstr_val("frozendict"), rt_val_class(&rt_type_frozendict));
+    rt_dict_set(d, cstr_val("type"), rt_val_class(&rt_type_type));
+    rt_dict_set(d, cstr_val("object"), rt_val_class(&rt_type_object));
+    rt_dict_set(d, cstr_val("property"), rt_val_class(&rt_type_property));
+    rt_dict_set(d, cstr_val("classmethod"), rt_val_class(&rt_type_classmethod));
+    rt_dict_set(d, cstr_val("staticmethod"), rt_val_class(&rt_type_staticmethod));
+    rt_dict_set(d, cstr_val("complex"), rt_val_class(&rt_type_complex));
+    rt_dict_set(d, cstr_val("slice"), rt_val_class(&rt_type_slice));
+    rt_dict_set(d, cstr_val("sentinel"), rt_val_class(&rt_type_sentinel));
+    rt_dict_set(d, cstr_val("bytes"), rt_val_class(&rt_type_bytes));
+    rt_dict_set(d, cstr_val("bytearray"), rt_val_class(&rt_type_bytearray));
+    rt_dict_set(d, cstr_val("memoryview"), rt_val_class(&rt_type_memoryview));
+
+    /* Builtin exceptions */
+    rt_dict_set(d, cstr_val("BaseException"), rt_val_class(&rt_exc_BaseException));
+#define EV_BI_EXC(name, base) rt_dict_set(d, cstr_val(#name), rt_val_class(&rt_exc_##name));
+    RT_EXC_LIST(EV_BI_EXC)
+#undef EV_BI_EXC
+
+    /* Singletons */
+    rt_dict_set(d, cstr_val("Ellipsis"), rt_ellipsis());
+    rt_dict_set(d, cstr_val("NotImplemented"), rt_not_implemented());
+    rt_dict_set(d, cstr_val("True"), rt_val_bool(true));
+    rt_dict_set(d, cstr_val("False"), rt_val_bool(false));
+    rt_dict_set(d, cstr_val("None"), rt_val_none());
+
+    return ev_builtins_cache;
+}
+
+/* ---- Namespace lookup / store / delete ---- */
+
+static bool ev_mapping_try_get(rt_val map, const char *name, rt_val *out)
+{
+    rt_val key = cstr_val(name);
+    if (map.tag == RT_T_DICT) {
+        return rt_dict_lookup(map.v.d, key, out);
+    }
+    if (map.tag == RT_T_OBJ) {
+        return rt_cls_ns_try(map, name, out);
+    }
+    return false;
+}
+
+static bool ev_global_try_get(EvFrame *F, const char *name, rt_val *out)
+{
+    if (F->globals.tag == RT_T_NONE) {
+        rt_str s = { name, (int64_t)strlen(name) };
+        if (rt_globals_has(s)) {
+            *out = rt_globals_get(s);
+            return true;
+        }
+        if (strcmp(name, "__name__") == 0) { *out = cstr_val("__main__"); return true; }
+        if (strcmp(name, "__package__") == 0) { *out = rt_val_none(); return true; }
+        if (strcmp(name, "__spec__") == 0) { *out = rt_val_none(); return true; }
+        return false;
+    }
+    return ev_mapping_try_get(F->globals, name, out);
+}
+
+static bool ev_builtin_try_get(EvFrame *F, const char *name, rt_val *out)
+{
+    rt_val b = F->builtins;
+    if (F->globals.tag == RT_T_DICT) {
+        rt_val gb;
+        if (rt_dict_lookup(F->globals.v.d, cstr_val("__builtins__"), &gb)) {
+            b = gb;
+        }
+    }
+    if (b.tag == RT_T_DICT) {
+        return rt_dict_lookup(b.v.d, cstr_val(name), out);
+    }
+    if (b.tag == RT_T_OBJ) {
+        const rt_name *nm = rt_name_c(name);
+        if (rt_val_hasattr(b, nm)) {
+            *out = rt_val_getattr(b, nm);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+static rt_val ev_load_name(EvFrame *F, EvNode *n)
+{
+    const char *id = n->u.name.id;
+    switch (n->u.name.var_kind) {
+    case EV_VAR_LOCAL: {
+        rt_val v = F->slots[n->u.name.slot];
+        if (v.tag == RT_T_DUMMY) {
+            rt_fail_fmt("UnboundLocalError", "cannot access local variable '%s' where it is not associated with a value", id);
+        }
+        return v;
+    }
+    case EV_VAR_CELL:
+        return rt_cell_get(F->slots[n->u.name.slot], id, 0);
+    case EV_VAR_FREE:
+        return rt_cell_get(F->frees[n->u.name.slot], id, 1);
+    case EV_VAR_GLOBAL: {
+        rt_val out;
+        if (ev_global_try_get(F, id, &out)) return out;
+        if (ev_builtin_try_get(F, id, &out)) return out;
+        rt_fail_fmt("NameError", "name '%s' is not defined", id);
+    }
+    case EV_VAR_CLASS_NAME:
+    default: {
+        rt_val out;
+        if (F->locals.tag != RT_T_NONE && ev_mapping_try_get(F->locals, id, &out)) return out;
+        if (F->scope->kind == EV_SCOPE_CLASS && n->u.name.slot >= 0) {
+            /* Freevar captured from enclosing function scope */
+            return rt_cell_get(F->frees[n->u.name.slot], id, 1);
+        }
+        if (ev_global_try_get(F, id, &out)) return out;
+        if (ev_builtin_try_get(F, id, &out)) return out;
+        rt_fail_fmt("NameError", "name '%s' is not defined", id);
+    }
+    }
+}
+
+static void ev_store_name(EvFrame *F, EvNode *n, rt_val val)
+{
+    const char *id = n->u.name.id;
+    switch (n->u.name.var_kind) {
+    case EV_VAR_LOCAL:
+        F->slots[n->u.name.slot] = val;
+        return;
+    case EV_VAR_CELL:
+        (void)rt_cell_set(F->slots[n->u.name.slot], val);
+        return;
+    case EV_VAR_FREE:
+        (void)rt_cell_set(F->frees[n->u.name.slot], val);
+        return;
+    case EV_VAR_GLOBAL:
+        if (F->globals.tag == RT_T_NONE) {
+            rt_globals_set((rt_str){ id, (int64_t)strlen(id) }, val);
+        } else {
+            rt_val_setitem(F->globals, cstr_val(id), val);
+        }
+        return;
+    case EV_VAR_CLASS_NAME:
+    default:
+        if (F->locals.tag != RT_T_NONE) {
+            rt_val_setitem(F->locals, cstr_val(id), val);
+        } else if (F->globals.tag == RT_T_NONE) {
+            rt_globals_set((rt_str){ id, (int64_t)strlen(id) }, val);
+        } else {
+            rt_val_setitem(F->globals, cstr_val(id), val);
+        }
+        return;
+    }
+}
+
+static void ev_del_name(EvFrame *F, EvNode *n)
+{
+    const char *id = n->u.name.id;
+    switch (n->u.name.var_kind) {
+    case EV_VAR_LOCAL:
+        if (F->slots[n->u.name.slot].tag == RT_T_DUMMY) {
+            rt_fail_fmt("UnboundLocalError", "cannot access local variable '%s' where it is not associated with a value", id);
+        }
+        F->slots[n->u.name.slot] = ev_val_dummy();
+        return;
+    case EV_VAR_CELL:
+        (void)rt_cell_del(F->slots[n->u.name.slot], id, 0);
+        return;
+    case EV_VAR_FREE:
+        (void)rt_cell_del(F->frees[n->u.name.slot], id, 1);
+        return;
+    case EV_VAR_GLOBAL:
+        if (F->globals.tag == RT_T_NONE) {
+            rt_str s = { id, (int64_t)strlen(id) };
+            if (!rt_globals_has(s)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
+            rt_globals_del(s);
+        } else {
+            rt_val key = cstr_val(id);
+            if (F->globals.tag == RT_T_DICT) {
+                if (!rt_dict_has(F->globals.v.d, key)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
+                rt_dict_delete(F->globals.v.d, key);
+            } else {
+                rt_val_delitem(F->globals, key);
+            }
+        }
+        return;
+    case EV_VAR_CLASS_NAME:
+    default: {
+        rt_val target_map = (F->locals.tag != RT_T_NONE) ? F->locals : F->globals;
+        if (target_map.tag == RT_T_NONE) {
+            rt_str s = { id, (int64_t)strlen(id) };
+            if (!rt_globals_has(s)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
+            rt_globals_del(s);
+        } else if (target_map.tag == RT_T_DICT) {
+            rt_val key = cstr_val(id);
+            if (!rt_dict_has(target_map.v.d, key)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
+            rt_dict_delete(target_map.v.d, key);
+        } else {
+            rt_val_delitem(target_map, cstr_val(id));
+        }
+        return;
+    }
+    }
+}
+
+/* ---- Assignment & deletion targets ---- */
+
+static rt_val ev_eval_slice_obj(EvFrame *F, EvNode *sl)
+{
+    rt_val lo = sl->u.slice.lower ? ev_eval_expr(F, sl->u.slice.lower) : rt_val_none();
+    rt_val up = sl->u.slice.upper ? ev_eval_expr(F, sl->u.slice.upper) : rt_val_none();
+    rt_val st = sl->u.slice.step ? ev_eval_expr(F, sl->u.slice.step) : rt_val_none();
+    rt_val args[3] = { lo, up, st };
+    return rt_val_call(rt_val_class(&rt_type_slice), args, 3);
+}
+
+static rt_val ev_eval_index(EvFrame *F, EvNode *idx)
+{
+    if (idx->kind == EV_N_SLICE) return ev_eval_slice_obj(F, idx);
+    if (idx->kind == EV_N_TUPLE) {
+        rt_tuple *t = rt_tuple_new(idx->u.seq.len);
+        for (int i = 0; i < idx->u.seq.len; i++) {
+            t->items[i] = ev_eval_index(F, idx->u.seq.items[i]);
+        }
+        return rt_val_tuple(t);
+    }
+    return ev_eval_expr(F, idx);
+}
+
+static void ev_assign_target(EvFrame *F, EvNode *t, rt_val val)
+{
+    switch (t->kind) {
+    case EV_N_NAME:
+        ev_store_name(F, t, val);
+        return;
+    case EV_N_ATTR: {
+        rt_val obj = ev_eval_expr(F, t->u.attr.obj);
+        rt_val_setattr(obj, rt_name_c(t->u.attr.attr), val);
+        return;
+    }
+    case EV_N_SUBSCRIPT: {
+        rt_val obj = ev_eval_expr(F, t->u.sub.obj);
+        if (t->u.sub.idx->kind == EV_N_SLICE) {
+            EvNode *sl = t->u.sub.idx;
+            rt_val lo = sl->u.slice.lower ? ev_eval_expr(F, sl->u.slice.lower) : rt_val_none();
+            rt_val up = sl->u.slice.upper ? ev_eval_expr(F, sl->u.slice.upper) : rt_val_none();
+            rt_val st = sl->u.slice.step ? ev_eval_expr(F, sl->u.slice.step) : rt_val_none();
+            rt_val_setslice(obj, lo, up, st, val);
+        } else {
+            rt_val idx = ev_eval_index(F, t->u.sub.idx);
+            rt_val_setitem(obj, idx, val);
+        }
+        return;
+    }
+    case EV_N_TUPLE:
+    case EV_N_LIST: {
+        int n = t->u.seq.len;
+        int star = -1;
+        for (int i = 0; i < n; i++) {
+            if (t->u.seq.items[i]->kind == EV_N_STARRED) { star = i; break; }
+        }
+        rt_list *unpacked = rt_unpack(val, n, star);
+        for (int i = 0; i < n; i++) {
+            EvNode *it = t->u.seq.items[i];
+            if (it->kind == EV_N_STARRED) it = it->u.op.a;
+            ev_assign_target(F, it, rt_list_item(unpacked, i));
+        }
+        return;
+    }
+    default:
+        rt_fail("SyntaxError", "cannot assign to expression");
+    }
+}
+
+static void ev_del_target(EvFrame *F, EvNode *t)
+{
+    switch (t->kind) {
+    case EV_N_NAME:
+        ev_del_name(F, t);
+        return;
+    case EV_N_ATTR: {
+        rt_val obj = ev_eval_expr(F, t->u.attr.obj);
+        rt_val_delattr(obj, rt_name_c(t->u.attr.attr));
+        return;
+    }
+    case EV_N_SUBSCRIPT: {
+        rt_val obj = ev_eval_expr(F, t->u.sub.obj);
+        if (t->u.sub.idx->kind == EV_N_SLICE) {
+            EvNode *sl = t->u.sub.idx;
+            rt_val lo = sl->u.slice.lower ? ev_eval_expr(F, sl->u.slice.lower) : rt_val_none();
+            rt_val up = sl->u.slice.upper ? ev_eval_expr(F, sl->u.slice.upper) : rt_val_none();
+            rt_val st = sl->u.slice.step ? ev_eval_expr(F, sl->u.slice.step) : rt_val_none();
+            rt_val_delslice(obj, lo, up, st);
+        } else {
+            rt_val idx = ev_eval_index(F, t->u.sub.idx);
+            rt_val_delitem(obj, idx);
+        }
+        return;
+    }
+    case EV_N_TUPLE:
+    case EV_N_LIST:
+        for (int i = 0; i < t->u.seq.len; i++) ev_del_target(F, t->u.seq.items[i]);
+        return;
+    default:
+        rt_fail("SyntaxError", "cannot delete expression");
+    }
+}
+
+/* ---- Operators ---- */
+
+static rt_val ev_apply_binop(EvOp op, rt_val a, rt_val b)
+{
+    switch (op) {
+    case EV_OP_ADD:      return rt_vadd(a, b);
+    case EV_OP_SUB:      return rt_vsub(a, b);
+    case EV_OP_MUL:      return rt_vmul(a, b);
+    case EV_OP_DIV:      return rt_val_truediv(a, b);
+    case EV_OP_FLOORDIV: return rt_vfloordiv(a, b);
+    case EV_OP_MOD:      return rt_vmod(a, b);
+    case EV_OP_POW:      return rt_val_pow(a, b);
+    case EV_OP_LSHIFT:   return rt_val_shl(a, b);
+    case EV_OP_RSHIFT:   return rt_val_shr(a, b);
+    case EV_OP_BITAND:   return rt_vand(a, b);
+    case EV_OP_BITOR:    return rt_vor(a, b);
+    case EV_OP_BITXOR:   return rt_vxor(a, b);
+    case EV_OP_MATMUL:   return rt_val_matmul(a, b);
+    default:             rt_fail("RuntimeError", "unknown binary operator");
+    }
+}
+
+static const char *ev_iop_dunder(EvOp op)
+{
+    switch (op) {
+    case EV_OP_ADD:      return "__iadd__";
+    case EV_OP_SUB:      return "__isub__";
+    case EV_OP_MUL:      return "__imul__";
+    case EV_OP_DIV:      return "__itruediv__";
+    case EV_OP_FLOORDIV: return "__ifloordiv__";
+    case EV_OP_MOD:      return "__imod__";
+    case EV_OP_POW:      return "__ipow__";
+    case EV_OP_LSHIFT:   return "__ilshift__";
+    case EV_OP_RSHIFT:   return "__irshift__";
+    case EV_OP_BITAND:   return "__iand__";
+    case EV_OP_BITOR:    return "__ior__";
+    case EV_OP_BITXOR:   return "__ixor__";
+    case EV_OP_MATMUL:   return "__imatmul__";
+    default:             return NULL;
+    }
+}
+
+static rt_val ev_apply_augop(EvOp op, rt_val lhs, rt_val rhs)
+{
+    if (lhs.tag == RT_T_LIST && op == EV_OP_ADD) {
+        rt_list_extend(lhs.v.l, rhs);
+        return lhs;
+    }
+    if (lhs.tag == RT_T_LIST && op == EV_OP_MUL) {
+        rt_list *r = rt_list_repeat(lhs.v.l, rt_val_count(rhs));
+        lhs.v.l->len = 0;
+        rt_list_extend(lhs.v.l, rt_val_list(r));
+        return lhs;
+    }
+    if (lhs.tag == RT_T_DICT && op == EV_OP_BITOR) {
+        return rt_val_dict_ior(lhs, rhs);
+    }
+    if (lhs.tag == RT_T_OBJ) {
+        const char *im = ev_iop_dunder(op);
+        rt_val out;
+        if (im && rt_obj_special(lhs, im, &rhs, 1, &out) && !rt_is_not_impl_obj(out)) {
+            return out;
+        }
+    }
+    rt_aug_set(lhs, rhs);
+    rt_val res;
+    switch (op) {
+    case EV_OP_BITOR:  res = rt_val_ior(lhs, rhs); break;
+    case EV_OP_BITAND: res = rt_val_iand(lhs, rhs); break;
+    case EV_OP_SUB:    res = rt_val_isub(lhs, rhs); break;
+    case EV_OP_BITXOR: res = rt_val_ixor(lhs, rhs); break;
+    case EV_OP_MATMUL: res = rt_val_imatmul(lhs, rhs); break;
+    case EV_OP_ADD:    res = rt_vappend(lhs, rhs); break;
+    default:           res = ev_apply_binop(op, lhs, rhs); break;
+    }
+    rt_aug_clear();
+    return res;
+}
+
+static rt_bool ev_apply_cmp(EvOp op, rt_val a, rt_val b)
+{
+    switch (op) {
+    case EV_OP_EQ:    return rt_veq(a, b);
+    case EV_OP_NE:    return rt_vne(a, b);
+    case EV_OP_LT:    return rt_vlt(a, b);
+    case EV_OP_LE:    return rt_vle(a, b);
+    case EV_OP_GT:    return rt_vgt(a, b);
+    case EV_OP_GE:    return rt_vge(a, b);
+    case EV_OP_IN:    return rt_val_contains(b, a);
+    case EV_OP_NOTIN: return !rt_val_contains(b, a);
+    case EV_OP_IS:    return rt_val_is(a, b);
+    case EV_OP_ISNOT: return !rt_val_is(a, b);
+    default:          return false;
+    }
+}
+
+/* ---- Call evaluation ---- */
+
+static rt_val ev_eval_call(EvFrame *F, rt_val callee, EvCallArg *args, int nargs)
+{
+    int needs_ex = 0;
+    for (int i = 0; i < nargs; i++) {
+        if (args[i].kw || args[i].is_star || args[i].is_dblstar) { needs_ex = 1; break; }
+    }
+    if (!needs_ex) {
+        if (nargs == 0) return rt_val_call(callee, NULL, 0);
+        rt_val *vals = (rt_val *)rt_alloc((size_t)nargs * sizeof(rt_val));
+        for (int i = 0; i < nargs; i++) vals[i] = ev_eval_expr(F, args[i].val);
+        return rt_val_call(callee, vals, nargs);
+    }
+    rt_list *pos = rt_list_new();
+    rt_dict *kw = NULL;
+    for (int i = 0; i < nargs; i++) {
+        if (args[i].kw) {
+            if (!kw) kw = rt_dict_new();
+            rt_val v = ev_eval_expr(F, args[i].val);
+            rt_kwargs_set_c(kw, args[i].kw, v, callee);
+        } else if (args[i].is_dblstar) {
+            if (!kw) kw = rt_dict_new();
+            rt_val v = ev_eval_expr(F, args[i].val);
+            rt_kwargs_merge(kw, v, callee);
+        } else if (args[i].is_star) {
+            rt_val v = ev_eval_expr(F, args[i].val);
+            rt_star_extend(pos, v);
+        } else {
+            rt_val v = ev_eval_expr(F, args[i].val);
+            rt_list_append(pos, v);
+        }
+    }
+    return rt_call_ex(callee, pos, kw);
+}
+
+/* ---- Functions & Closures -> Real Canopy rt_func ---- */
+
+static rt_val ev_func_trampoline(rt_val *args, int64_t nargs)
+{
+    rt_enter();
+    EvFuncEnv *fenv = (EvFuncEnv *)args[0].v.o;
+    EvScope *sc = fenv->scope;
+
+    EvFrame frame;
+    memset(&frame, 0, sizeof frame);
+    frame.scope = sc;
+    frame.globals = fenv->globals;
+    frame.locals = rt_val_none();
+    frame.builtins = fenv->builtins;
+    frame.frees = fenv->free_cells;
+    frame.mode = EV_MODE_EXEC;
+    frame.prev = ev_cur_frame;
+
+    if (sc->nlocals > 0) {
+        frame.slots = (rt_val *)rt_alloc((size_t)sc->nlocals * sizeof(rt_val));
+        for (int i = 0; i < sc->nlocals; i++) {
+            frame.slots[i] = sc->is_cell[i] ? rt_cell_new() : ev_val_dummy();
+        }
+    }
+
+    int64_t nbound = nargs - 1;
+    for (int64_t i = 0; i < nbound && i < sc->nlocals; i++) {
+        if (sc->is_cell[i]) {
+            (void)rt_cell_set(frame.slots[i], args[i + 1]);
+        } else {
+            frame.slots[i] = args[i + 1];
+        }
+    }
+
+    EvFrame *saved_frame = ev_cur_frame;
+    ev_cur_frame = &frame;
+
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val ret;
+        if (fenv->func_node->u.func.is_lambda) {
+            ret = ev_eval_expr(&frame, fenv->func_node->u.func.body);
+        } else {
+            EvRes r = ev_exec_suite(&frame, fenv->func_node->u.func.body);
+            ret = (r.flow == EV_FLOW_RETURN) ? r.val : rt_val_none();
+        }
+        rt_try_pop(&t);
+        ev_cur_frame = saved_frame;
+        rt_leave();
+        return ret;
+    } else {
+        rt_val exc = rt_try_caught(&t);
+        ev_cur_frame = saved_frame;
+        rt_leave();
+        rt_raise_again(exc);
+    }
+}
+
+static rt_val ev_make_func(EvFrame *F, EvNode *fn)
+{
+    EvParams *ps = &fn->u.func.params;
+    EvScope *sc = fn->u.func.scope;
+
+    /* Evaluate positional and keyword-only defaults at function creation time */
+    int npos_dflt = 0;
+    for (int i = 0; i < ps->len; i++) {
+        if ((ps->items[i].kind == 0 || ps->items[i].kind == 1) && ps->items[i].dflt) npos_dflt++;
+    }
+    rt_val *pos_dflts = npos_dflt > 0 ? (rt_val *)rt_alloc((size_t)npos_dflt * sizeof(rt_val)) : NULL;
+    int pi = 0;
+    for (int i = 0; i < ps->len; i++) {
+        if ((ps->items[i].kind == 0 || ps->items[i].kind == 1) && ps->items[i].dflt) {
+            pos_dflts[pi++] = ev_eval_expr(F, ps->items[i].dflt);
+        }
+    }
+
+    int nnamed = ps->npos + ps->nkwonly;
+    const char **pnames = nnamed > 0 ? (const char **)rt_alloc((size_t)nnamed * sizeof(const char *)) : NULL;
+    int ni = 0;
+    for (int i = 0; i < ps->len; i++) {
+        if (ps->items[i].kind == 0 || ps->items[i].kind == 1) pnames[ni++] = ps->items[i].name;
+    }
+    for (int i = 0; i < ps->len; i++) {
+        if (ps->items[i].kind == 3) pnames[ni++] = ps->items[i].name;
+    }
+
+    int need_sig = (ps->nposonly > 0 || ps->nkwonly > 0 || ps->varargs_idx >= 0 || ps->varkw_idx >= 0);
+    rt_sig *sig = NULL;
+    if (need_sig) {
+        sig = (rt_sig *)rt_alloc(sizeof *sig);
+        memset(sig, 0, sizeof *sig);
+        sig->nposonly = ps->nposonly;
+        sig->nkwonly = ps->nkwonly;
+        sig->varargs = (ps->varargs_idx >= 0) ? 1 : 0;
+        sig->varkw = (ps->varkw_idx >= 0) ? 1 : 0;
+        if (ps->nkwonly > 0) {
+            uint8_t *kwhas = (uint8_t *)rt_alloc_atomic((size_t)ps->nkwonly);
+            rt_val *kwvals = (rt_val *)rt_alloc((size_t)ps->nkwonly * sizeof(rt_val));
+            int ki = 0;
+            for (int i = 0; i < ps->len; i++) {
+                if (ps->items[i].kind == 3) {
+                    if (ps->items[i].dflt) {
+                        kwhas[ki] = 2;
+                        kwvals[ki] = ev_eval_expr(F, ps->items[i].dflt);
+                    } else {
+                        kwhas[ki] = 0;
+                        kwvals[ki] = ev_val_dummy();
+                    }
+                    ki++;
+                }
+            }
+            sig->kwhasdef = kwhas;
+            sig->kwvals = kwvals;
+        }
+    }
+
+    /* Capture closure cells from enclosing frame */
+    EvFuncEnv *fenv = (EvFuncEnv *)rt_obj_new(&ev_func_env_cls, sizeof *fenv);
+    fenv->func_node = fn;
+    fenv->scope = sc;
+    fenv->globals = F->globals;
+    fenv->builtins = F->builtins;
+    fenv->nfree = sc->nfrees;
+    if (sc->nfrees > 0) {
+        fenv->free_cells = (rt_val *)rt_alloc((size_t)sc->nfrees * sizeof(rt_val));
+        for (int i = 0; i < sc->nfrees; i++) {
+            EvFreeSpec fs = sc->frees[i];
+            fenv->free_cells[i] = fs.from_free ? F->frees[fs.parent_idx] : F->slots[fs.parent_idx];
+        }
+    }
+
+    rt_func *f = sig
+        ? rt_func_new_sig(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames, sig)
+        : rt_func_new_pn(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames);
+    f->env = rt_val_obj(&fenv->hdr);
+    f->has_env = 1;
+    return rt_val_func(f);
+}
+
+/* ---- Expression evaluator ---- */
+
+static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
+{
+    switch (n->kind) {
+    case EV_N_CONST:
+        return n->u.constant;
+    case EV_N_NAME:
+        return ev_load_name(F, n);
+    case EV_N_LIST: {
+        rt_list *l = rt_list_new();
+        for (int i = 0; i < n->u.seq.len; i++) {
+            EvNode *it = n->u.seq.items[i];
+            if (it->kind == EV_N_STARRED) {
+                rt_list_extend(l, ev_eval_expr(F, it->u.op.a));
+            } else {
+                rt_list_append(l, ev_eval_expr(F, it));
+            }
+        }
+        return rt_val_list(l);
+    }
+    case EV_N_TUPLE: {
+        int has_star = 0;
+        for (int i = 0; i < n->u.seq.len; i++) {
+            if (n->u.seq.items[i]->kind == EV_N_STARRED) { has_star = 1; break; }
+        }
+        if (!has_star) {
+            if (n->u.seq.len == 0) return rt_val_tuple(rt_tuple_empty());
+            rt_tuple *t = rt_tuple_new(n->u.seq.len);
+            for (int i = 0; i < n->u.seq.len; i++) t->items[i] = ev_eval_expr(F, n->u.seq.items[i]);
+            return rt_val_tuple(t);
+        }
+        rt_list *l = rt_list_new();
+        for (int i = 0; i < n->u.seq.len; i++) {
+            EvNode *it = n->u.seq.items[i];
+            if (it->kind == EV_N_STARRED) rt_list_extend(l, ev_eval_expr(F, it->u.op.a));
+            else rt_list_append(l, ev_eval_expr(F, it));
+        }
+        return rt_val_tuple(rt_tuple_from_list(l));
+    }
+    case EV_N_SET: {
+        rt_val s = rt_set_empty(0);
+        for (int i = 0; i < n->u.seq.len; i++) {
+            EvNode *it = n->u.seq.items[i];
+            if (it->kind == EV_N_STARRED) {
+                rt_iter iter = rt_val_iter(ev_eval_expr(F, it->u.op.a));
+                rt_val v;
+                while (rt_iter_next(&iter, &v)) rt_set_add(s.v.st, v);
+            } else {
+                rt_set_add(s.v.st, ev_eval_expr(F, it));
+            }
+        }
+        return s;
+    }
+    case EV_N_DICT: {
+        rt_dict *d = rt_dict_new();
+        for (int i = 0; i < n->u.dict.len; i++) {
+            EvDictEntry e = n->u.dict.entries[i];
+            if (!e.key) {
+                rt_dict_update_map(d, ev_eval_expr(F, e.val));
+            } else {
+                rt_val k = ev_eval_expr(F, e.key);
+                rt_val v = ev_eval_expr(F, e.val);
+                rt_dict_set(d, k, v);
+            }
+        }
+        return rt_val_dict(d);
+    }
+    case EV_N_UNARY: {
+        rt_val v = ev_eval_expr(F, n->u.op.a);
+        switch (n->u.op.op) {
+        case EV_OP_UPLUS:  return rt_val_pos(v);
+        case EV_OP_UMINUS: return rt_val_neg(v);
+        case EV_OP_INVERT: return rt_val_invert(v);
+        case EV_OP_NOT:    return rt_val_bool(!rt_vtruthy(v));
+        default:           rt_fail("RuntimeError", "unknown unary operator");
+        }
+    }
+    case EV_N_BINOP: {
+        rt_val a = ev_eval_expr(F, n->u.op.a);
+        rt_val b = ev_eval_expr(F, n->u.op.b);
+        return ev_apply_binop(n->u.op.op, a, b);
+    }
+    case EV_N_BOOLOP: {
+        rt_val a = ev_eval_expr(F, n->u.op.a);
+        if (n->u.op.op == EV_OP_AND) return rt_vtruthy(a) ? ev_eval_expr(F, n->u.op.b) : a;
+        return rt_vtruthy(a) ? a : ev_eval_expr(F, n->u.op.b);
+    }
+    case EV_N_COMPARE: {
+        rt_val lhs = ev_eval_expr(F, n->u.cmp.left);
+        for (int i = 0; i < n->u.cmp.len; i++) {
+            rt_val rhs = ev_eval_expr(F, n->u.cmp.comparators[i]);
+            if (!ev_apply_cmp(n->u.cmp.ops[i], lhs, rhs)) return rt_val_bool(false);
+            lhs = rhs;
+        }
+        return rt_val_bool(true);
+    }
+    case EV_N_IFEXP:
+        return rt_vtruthy(ev_eval_expr(F, n->u.ifexp.cond))
+            ? ev_eval_expr(F, n->u.ifexp.body)
+            : ev_eval_expr(F, n->u.ifexp.orelse);
+    case EV_N_WALRUS: {
+        rt_val v = ev_eval_expr(F, n->u.walrus.val);
+        ev_store_name(F, n->u.walrus.target, v);
+        return v;
+    }
+    case EV_N_ATTR: {
+        rt_val obj = ev_eval_expr(F, n->u.attr.obj);
+        return rt_val_getattr(obj, rt_name_c(n->u.attr.attr));
+    }
+    case EV_N_SUBSCRIPT: {
+        rt_val obj = ev_eval_expr(F, n->u.sub.obj);
+        if (n->u.sub.idx->kind == EV_N_SLICE) {
+            EvNode *sl = n->u.sub.idx;
+            rt_val lo = sl->u.slice.lower ? ev_eval_expr(F, sl->u.slice.lower) : rt_val_none();
+            rt_val up = sl->u.slice.upper ? ev_eval_expr(F, sl->u.slice.upper) : rt_val_none();
+            rt_val st = sl->u.slice.step ? ev_eval_expr(F, sl->u.slice.step) : rt_val_none();
+            return rt_val_slice(obj, lo, up, st);
+        }
+        rt_val idx = ev_eval_index(F, n->u.sub.idx);
+        return rt_val_getitem(obj, idx);
+    }
+    case EV_N_CALL: {
+        rt_val callee = ev_eval_expr(F, n->u.call.callee);
+        return ev_eval_call(F, callee, n->u.call.args, n->u.call.nargs);
+    }
+    case EV_N_LAMBDA:
+        return ev_make_func(F, n);
+    default:
+        rt_fail("RuntimeError", "unexpected AST node in expression");
+    }
+}
+
+/* ---- Statement helpers: import, class, with, try ---- */
+
+static rt_val ev_import_module(const char *name)
+{
+    rt_dict *mods = rt_sys_modules();
+    rt_val key = cstr_val(name);
+    rt_val m;
+    if (rt_dict_lookup(mods, key, &m)) return m;
+    if (rt_native_module_exists(name)) return rt_native_module(name);
+    rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
+}
+
+static EvRes ev_exec_with_step(EvFrame *F, EvWithItem *items, int idx, int nitems, EvNode *body)
+{
+    if (idx >= nitems) return ev_exec_suite(F, body);
+
+    rt_val mgr = ev_eval_expr(F, items[idx].ctx);
+    rt_val entered = rt_with_enter(mgr);
+
+    EvRes res = ev_res_none();
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        if (items[idx].target) ev_assign_target(F, items[idx].target, entered);
+        res = ev_exec_with_step(F, items, idx + 1, nitems, body);
+        rt_try_pop(&t);
+    } else {
+        rt_val exc = rt_try_caught(&t);
+        if (!rt_with_exit(mgr, exc)) rt_raise_again(exc);
+        return ev_res_none();
+    }
+    (void)rt_with_exit_none(mgr);
+    return res;
+}
+
+static EvRes ev_exec_try_core(EvFrame *F, EvNode *n)
+{
+    EvRes res = ev_res_none();
+    int raised = 0;
+    rt_val exc = rt_val_none();
+
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        res = ev_exec_suite(F, n->u.trystmt.body);
+        rt_try_pop(&t);
+    } else {
+        exc = rt_try_caught(&t);
+        raised = 1;
+    }
+
+    if (!raised) {
+        if (res.flow == EV_FLOW_NONE && n->u.trystmt.orelse) {
+            return ev_exec_suite(F, n->u.trystmt.orelse);
+        }
+        return res;
+    }
+
+    for (int i = 0; i < n->u.trystmt.nhandlers; i++) {
+        EvHandler *h = &n->u.trystmt.handlers[i];
+        int matched = 1;
+        if (h->type) {
+            rt_val spec = ev_eval_expr(F, h->type);
+            matched = rt_exc_match_val(exc, spec) ? 1 : 0;
+        }
+        if (!matched) continue;
+
+        rt_handler_enter(exc);
+        if (h->name_node) ev_store_name(F, h->name_node, exc);
+
+        EvRes hres = ev_res_none();
+        rt_try ht;
+        rt_try_push(&ht);
+        if (RT_SETJMP(ht.jb) == 0) {
+            hres = ev_exec_suite(F, h->body);
+            rt_try_pop(&ht);
+        } else {
+            rt_val hexc = rt_try_caught(&ht);
+            if (h->name_node) {
+                rt_try dt;
+                rt_try_push(&dt);
+                if (RT_SETJMP(dt.jb) == 0) {
+                    ev_del_name(F, h->name_node);
+                    rt_try_pop(&dt);
+                } else {
+                    (void)rt_try_caught(&dt);
+                }
+            }
+            rt_handler_exit(&t);
+            rt_raise_again(hexc);
+        }
+        if (h->name_node) {
+            rt_try dt;
+            rt_try_push(&dt);
+            if (RT_SETJMP(dt.jb) == 0) {
+                ev_del_name(F, h->name_node);
+                rt_try_pop(&dt);
+            } else {
+                (void)rt_try_caught(&dt);
+            }
+        }
+        rt_handler_exit(&t);
+        return hres;
+    }
+
+    rt_raise_again(exc);
+}
+
+static void ev_exec_classdef(EvFrame *F, EvNode *n)
+{
+    int nd = n->u.cls.ndecos;
+    rt_val *decos = nd > 0 ? (rt_val *)rt_alloc((size_t)nd * sizeof(rt_val)) : NULL;
+    for (int i = 0; i < nd; i++) decos[i] = ev_eval_expr(F, n->u.cls.decos[i]);
+
+    rt_list *bases_l = rt_list_new();
+    rt_dict *kw = NULL;
+    for (int i = 0; i < n->u.cls.nargs; i++) {
+        EvCallArg a = n->u.cls.args[i];
+        if (a.kw) {
+            if (!kw) kw = rt_dict_new();
+            rt_val v = ev_eval_expr(F, a.val);
+            rt_dict_set(kw, cstr_val(a.kw), v);
+        } else if (a.is_dblstar) {
+            if (!kw) kw = rt_dict_new();
+            rt_val v = ev_eval_expr(F, a.val);
+            rt_dict_update_map(kw, v);
+        } else if (a.is_star) {
+            rt_list_extend(bases_l, ev_eval_expr(F, a.val));
+        } else {
+            rt_list_append(bases_l, ev_eval_expr(F, a.val));
+        }
+    }
+
+    rt_val meta = rt_val_class(&rt_type_type);
+    const char **kn = NULL;
+    rt_val *kv = NULL;
+    int64_t nkw = 0;
+    if (kw && kw->len > 0) {
+        rt_val mkey = cstr_val("metaclass");
+        if (rt_dict_lookup(kw, mkey, &meta)) {
+            rt_dict_delete(kw, mkey);
+        }
+        if (kw->len > 0) {
+            kn = (const char **)rt_alloc((size_t)kw->len * sizeof(const char *));
+            kv = (rt_val *)rt_alloc((size_t)kw->len * sizeof(rt_val));
+            for (int64_t i = 0; i < kw->nent; i++) {
+                if (kw->ent[i].key.tag == RT_T_DUMMY) continue;
+                if (kw->ent[i].key.tag != RT_T_STR) rt_fail("TypeError", "keywords must be strings");
+                kn[nkw] = kw->ent[i].key.v.s->p;
+                kv[nkw] = kw->ent[i].value;
+                nkw++;
+            }
+        }
+    }
+
+    rt_val name_v = cstr_val(n->u.cls.name);
+    rt_val bases_v = rt_val_tuple(rt_tuple_from_list(bases_l));
+    rt_val prep = rt_cls_prepare(meta, name_v, bases_v, kn, kv, nkw);
+    rt_val win_meta = prep.v.t->items[0];
+    rt_val ns = prep.v.t->items[1];
+
+    /* Populate __module__ and __qualname__ in class namespace */
+    rt_val mod_name = cstr_val("__main__");
+    (void)ev_global_try_get(F, "__name__", &mod_name);
+    rt_val_setitem(ns, cstr_val("__module__"), mod_name);
+    rt_val_setitem(ns, cstr_val("__qualname__"), cstr_val(n->u.cls.scope->qualname));
+
+    EvScope *csc = n->u.cls.scope;
+    EvFrame cframe;
+    memset(&cframe, 0, sizeof cframe);
+    cframe.scope = csc;
+    cframe.globals = F->globals;
+    cframe.locals = ns;
+    cframe.builtins = F->builtins;
+    cframe.mode = EV_MODE_EXEC;
+    cframe.prev = ev_cur_frame;
+    if (csc->nlocals > 0) {
+        cframe.slots = (rt_val *)rt_alloc((size_t)csc->nlocals * sizeof(rt_val));
+        for (int i = 0; i < csc->nlocals; i++) {
+            cframe.slots[i] = csc->is_cell[i] ? rt_cell_new() : ev_val_dummy();
+        }
+    }
+    if (csc->nfrees > 0) {
+        cframe.frees = (rt_val *)rt_alloc((size_t)csc->nfrees * sizeof(rt_val));
+        for (int i = 0; i < csc->nfrees; i++) {
+            EvFreeSpec fs = csc->frees[i];
+            cframe.frees[i] = fs.from_free ? F->frees[fs.parent_idx] : F->slots[fs.parent_idx];
+        }
+    }
+
+    EvFrame *saved = ev_cur_frame;
+    ev_cur_frame = &cframe;
+    rt_try ct;
+    rt_try_push(&ct);
+    if (RT_SETJMP(ct.jb) == 0) {
+        (void)ev_exec_suite(&cframe, n->u.cls.body);
+        rt_try_pop(&ct);
+        ev_cur_frame = saved;
+    } else {
+        rt_val exc = rt_try_caught(&ct);
+        ev_cur_frame = saved;
+        rt_raise_again(exc);
+    }
+
+    rt_list *cpos = rt_list_new();
+    rt_list_append(cpos, name_v);
+    rt_list_append(cpos, bases_v);
+    rt_list_append(cpos, ns);
+    rt_val cls = rt_call_ex(win_meta, cpos, (kw && kw->len > 0) ? kw : NULL);
+
+    if (csc->needs_class_cell && csc->class_cell_slot >= 0) {
+        (void)rt_cell_set(cframe.slots[csc->class_cell_slot], cls);
+    }
+
+    for (int i = nd - 1; i >= 0; i--) {
+        cls = rt_val_call(decos[i], &cls, 1);
+    }
+    ev_store_name(F, n->u.cls.bind_node, cls);
+}
+
+static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
+{
+    switch (n->kind) {
+    case EV_N_PASS:
+    case EV_N_GLOBAL:
+    case EV_N_NONLOCAL:
+        return ev_res_none();
+    case EV_N_BREAK: {
+        EvRes r = { EV_FLOW_BREAK, rt_val_none() };
+        return r;
+    }
+    case EV_N_CONTINUE: {
+        EvRes r = { EV_FLOW_CONTINUE, rt_val_none() };
+        return r;
+    }
+    case EV_N_RETURN: {
+        EvRes r;
+        r.flow = EV_FLOW_RETURN;
+        r.val = n->u.op.a ? ev_eval_expr(F, n->u.op.a) : rt_val_none();
+        return r;
+    }
+    case EV_N_EXPR_STMT: {
+        rt_val v = ev_eval_expr(F, n->u.op.a);
+        if (F->mode == EV_MODE_SINGLE && F->scope->kind == EV_SCOPE_MODULE && v.tag != RT_T_NONE) {
+            rt_write(rt_val_repr(v));
+            rt_write(RT_STR("\n"));
+        }
+        return ev_res_none();
+    }
+    case EV_N_ASSIGN: {
+        rt_val v = ev_eval_expr(F, n->u.assign.val);
+        for (int i = 0; i < n->u.assign.ntargets; i++) {
+            ev_assign_target(F, n->u.assign.targets[i], v);
+        }
+        return ev_res_none();
+    }
+    case EV_N_AUGASSIGN: {
+        EvNode *t = n->u.aug.target;
+        if (t->kind == EV_N_NAME) {
+            rt_val lhs = ev_load_name(F, t);
+            rt_val rhs = ev_eval_expr(F, n->u.aug.val);
+            ev_store_name(F, t, ev_apply_augop(n->u.aug.op, lhs, rhs));
+        } else if (t->kind == EV_N_ATTR) {
+            rt_val obj = ev_eval_expr(F, t->u.attr.obj);
+            const rt_name *nm = rt_name_c(t->u.attr.attr);
+            rt_val lhs = rt_val_getattr(obj, nm);
+            rt_val rhs = ev_eval_expr(F, n->u.aug.val);
+            rt_val_setattr(obj, nm, ev_apply_augop(n->u.aug.op, lhs, rhs));
+        } else if (t->kind == EV_N_SUBSCRIPT) {
+            rt_val obj = ev_eval_expr(F, t->u.sub.obj);
+            if (t->u.sub.idx->kind == EV_N_SLICE) {
+                EvNode *sl = t->u.sub.idx;
+                rt_val lo = sl->u.slice.lower ? ev_eval_expr(F, sl->u.slice.lower) : rt_val_none();
+                rt_val up = sl->u.slice.upper ? ev_eval_expr(F, sl->u.slice.upper) : rt_val_none();
+                rt_val st = sl->u.slice.step ? ev_eval_expr(F, sl->u.slice.step) : rt_val_none();
+                rt_val lhs = rt_val_slice(obj, lo, up, st);
+                rt_val rhs = ev_eval_expr(F, n->u.aug.val);
+                rt_val_setslice(obj, lo, up, st, ev_apply_augop(n->u.aug.op, lhs, rhs));
+            } else {
+                rt_val idx = ev_eval_index(F, t->u.sub.idx);
+                rt_val lhs = rt_val_getitem(obj, idx);
+                rt_val rhs = ev_eval_expr(F, n->u.aug.val);
+                rt_val_setitem(obj, idx, ev_apply_augop(n->u.aug.op, lhs, rhs));
+            }
+        }
+        return ev_res_none();
+    }
+    case EV_N_ANNASSIGN: {
+        if (n->u.ann.val) {
+            rt_val v = ev_eval_expr(F, n->u.ann.val);
+            ev_assign_target(F, n->u.ann.target, v);
+        }
+        if (F->scope->kind != EV_SCOPE_FUNC && n->u.ann.target->kind == EV_N_NAME) {
+            rt_val ann = ev_eval_expr(F, n->u.ann.ann);
+            rt_val target_map = (F->locals.tag != RT_T_NONE) ? F->locals : F->globals;
+            if (target_map.tag == RT_T_DICT || target_map.tag == RT_T_OBJ) {
+                rt_val anns;
+                if (!ev_mapping_try_get(target_map, "__annotations__", &anns) || anns.tag != RT_T_DICT) {
+                    anns = rt_val_dict(rt_dict_new());
+                    rt_val_setitem(target_map, cstr_val("__annotations__"), anns);
+                }
+                rt_dict_set(anns.v.d, cstr_val(n->u.ann.target->u.name.id), ann);
+            }
+        }
+        return ev_res_none();
+    }
+    case EV_N_DEL:
+        for (int i = 0; i < n->u.seq.len; i++) ev_del_target(F, n->u.seq.items[i]);
+        return ev_res_none();
+    case EV_N_RAISE:
+        if (!n->u.op.a) rt_reraise();
+        if (n->u.op.b) {
+            rt_val e = ev_eval_expr(F, n->u.op.a);
+            rt_val c = ev_eval_expr(F, n->u.op.b);
+            rt_raise_from(e, c);
+        } else {
+            rt_val e = ev_eval_expr(F, n->u.op.a);
+            rt_raise_val(e);
+        }
+    case EV_N_ASSERT: {
+        rt_val test = ev_eval_expr(F, n->u.op.a);
+        if (!rt_vtruthy(test)) {
+            if (n->u.op.b) {
+                rt_val msg = ev_eval_expr(F, n->u.op.b);
+                rt_raise_val(rt_exc_make(&rt_exc_AssertionError, 1, &msg));
+            }
+            rt_assert_fail();
+        }
+        return ev_res_none();
+    }
+    case EV_N_IF:
+        if (rt_vtruthy(ev_eval_expr(F, n->u.ifstmt.test))) {
+            return ev_exec_suite(F, n->u.ifstmt.body);
+        } else if (n->u.ifstmt.orelse) {
+            return ev_exec_suite(F, n->u.ifstmt.orelse);
+        }
+        return ev_res_none();
+    case EV_N_WHILE: {
+        int broke = 0;
+        while (rt_vtruthy(ev_eval_expr(F, n->u.ifstmt.test))) {
+            EvRes r = ev_exec_suite(F, n->u.ifstmt.body);
+            if (r.flow == EV_FLOW_BREAK) { broke = 1; break; }
+            if (r.flow == EV_FLOW_CONTINUE) continue;
+            if (r.flow == EV_FLOW_RETURN) return r;
+        }
+        if (!broke && n->u.ifstmt.orelse) return ev_exec_suite(F, n->u.ifstmt.orelse);
+        return ev_res_none();
+    }
+    case EV_N_FOR: {
+        rt_iter it = rt_val_iter(ev_eval_expr(F, n->u.forstmt.iter));
+        rt_val item;
+        int broke = 0;
+        while (rt_iter_next(&it, &item)) {
+            ev_assign_target(F, n->u.forstmt.target, item);
+            EvRes r = ev_exec_suite(F, n->u.forstmt.body);
+            if (r.flow == EV_FLOW_BREAK) { broke = 1; break; }
+            if (r.flow == EV_FLOW_CONTINUE) continue;
+            if (r.flow == EV_FLOW_RETURN) return r;
+        }
+        if (!broke && n->u.forstmt.orelse) return ev_exec_suite(F, n->u.forstmt.orelse);
+        return ev_res_none();
+    }
+    case EV_N_TRY: {
+        if (!n->u.trystmt.finalbody) return ev_exec_try_core(F, n);
+        EvRes res = ev_res_none();
+        int has_exc = 0;
+        rt_val exc = rt_val_none();
+        rt_try ft;
+        rt_try_push(&ft);
+        if (RT_SETJMP(ft.jb) == 0) {
+            res = ev_exec_try_core(F, n);
+            rt_try_pop(&ft);
+        } else {
+            exc = rt_try_caught(&ft);
+            has_exc = 1;
+        }
+        EvRes fres = ev_exec_suite(F, n->u.trystmt.finalbody);
+        if (fres.flow != EV_FLOW_NONE) return fres;
+        if (has_exc) rt_raise_again(exc);
+        return res;
+    }
+    case EV_N_WITH:
+        return ev_exec_with_step(F, n->u.withstmt.items, 0, n->u.withstmt.nitems, n->u.withstmt.body);
+    case EV_N_FUNCDEF: {
+        int nd = n->u.func.ndecos;
+        rt_val *decos = nd > 0 ? (rt_val *)rt_alloc((size_t)nd * sizeof(rt_val)) : NULL;
+        for (int i = 0; i < nd; i++) decos[i] = ev_eval_expr(F, n->u.func.decos[i]);
+        rt_val fnv = ev_make_func(F, n);
+        for (int i = nd - 1; i >= 0; i--) {
+            fnv = rt_val_call(decos[i], &fnv, 1);
+        }
+        ev_store_name(F, n->u.func.bind_node, fnv);
+        return ev_res_none();
+    }
+    case EV_N_CLASSDEF:
+        ev_exec_classdef(F, n);
+        return ev_res_none();
+    case EV_N_IMPORT: {
+        for (int i = 0; i < n->u.imp.naliases; i++) {
+            EvAlias a = n->u.imp.aliases[i];
+            rt_val mod = ev_import_module(a.name);
+            if (!a.asname) {
+                const char *dot = strchr(a.name, '.');
+                if (dot) {
+                    mod = ev_import_module(ev_strndup(a.name, (size_t)(dot - a.name)));
+                }
+            }
+            ev_store_name(F, a.bind_node, mod);
+        }
+        return ev_res_none();
+    }
+    case EV_N_IMPORT_FROM: {
+        if (n->u.imp.level > 0 || !n->u.imp.module) {
+            rt_fail("ImportError", "attempted relative import with no known parent package");
+        }
+        rt_val mod = ev_import_module(n->u.imp.module);
+        if (n->u.imp.is_star) {
+            rt_val d = rt_val_getattr(mod, rt_name_c("__dict__"));
+            if (d.tag == RT_T_DICT) {
+                rt_dict *dd = d.v.d;
+                for (int64_t i = 0; i < dd->nent; i++) {
+                    if (dd->ent[i].key.tag != RT_T_STR) continue;
+                    rt_str k = *dd->ent[i].key.v.s;
+                    if (k.len > 0 && k.p[0] == '_') continue;
+                    EvNode tmp;
+                    memset(&tmp, 0, sizeof tmp);
+                    tmp.kind = EV_N_NAME;
+                    tmp.u.name.id = ev_strndup(k.p, (size_t)k.len);
+                    tmp.u.name.var_kind = EV_VAR_CLASS_NAME;
+                    ev_store_name(F, &tmp, dd->ent[i].value);
+                }
+            }
+            return ev_res_none();
+        }
+        for (int i = 0; i < n->u.imp.naliases; i++) {
+            EvAlias a = n->u.imp.aliases[i];
+            const rt_name *nm = rt_name_c(a.name);
+            if (!rt_val_hasattr(mod, nm)) {
+                rt_fail_fmt("ImportError", "cannot import name '%s' from '%s'", a.name, n->u.imp.module);
+            }
+            ev_store_name(F, a.bind_node, rt_val_getattr(mod, nm));
+        }
+        return ev_res_none();
+    }
+    case EV_N_SUITE:
+        return ev_exec_suite(F, n);
+    default:
+        rt_fail("RuntimeError", "unexpected AST node in statement");
+    }
+}
+
+static EvRes ev_exec_suite(EvFrame *F, EvNode *suite)
+{
+    if (!suite) return ev_res_none();
+    if (suite->kind != EV_N_SUITE) return ev_exec_stmt(F, suite);
+    for (int i = 0; i < suite->u.seq.len; i++) {
+        EvRes r = ev_exec_stmt(F, suite->u.seq.items[i]);
+        if (r.flow != EV_FLOW_NONE) return r;
+    }
+    return ev_res_none();
+}
+
+/* =========================================================================
+ * Stage 5: compile() / eval() / exec() Public Entry Points & Hooks
+ * ========================================================================= */
+
+static void ev_extract_source(rt_val src, const char *fn_name, const char **out_p, size_t *out_len)
+{
+    const char *p = NULL;
+    size_t len = 0;
+    if (src.tag == RT_T_STR) {
+        p = src.v.s->p;
+        len = (size_t)src.v.s->len;
+    } else if (src.tag == RT_T_BYTES || src.tag == RT_T_BYTEARRAY) {
+        p = (const char *)src.v.by->p;
+        len = (size_t)src.v.by->len;
+        /* Strip UTF-8 BOM if present */
+        if (len >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
+            p += 3;
+            len -= 3;
+        }
+    } else {
+        rt_fail_fmt("TypeError", "%s() arg 1 must be a string, bytes or code object", fn_name);
+    }
+    if (len > 0 && memchr(p, '\0', len) != NULL) {
+        rt_fail("SyntaxError", "source code string cannot contain null bytes");
+    }
+    *out_p = p;
+    *out_len = len;
+}
+
+static EvCode *ev_compile_internal(const char *src, size_t len, const char *filename, int mode)
+{
+    ev_init_types();
+    EvNode *root = ev_parse_source(src, len, filename, mode);
+    EvScope *mod_scope = ev_scope_new(EV_SCOPE_MODULE, NULL, filename, "<module>", "<module>");
+    ev_scope_collect(mod_scope, root);
+    ev_scope_finalize_locals(mod_scope, 0, 1);
+    ev_scope_resolve(mod_scope, root, 0);
+
+    EvCode *code = (EvCode *)rt_obj_new(&rt_type_code, sizeof *code);
+    code->filename = ev_strdup(filename);
+    code->name = "<module>";
+    code->qualname = "<module>";
+    code->mode = mode;
+    code->firstlineno = 1;
+    code->root = root;
+    code->scope = mod_scope;
+    return code;
+}
+
+static rt_val ev_run_code(EvCode *code, rt_val globals, rt_val locals, int want_value)
+{
+    ev_init_types();
+    rt_val bi = ev_builtins_dict_val();
+    if (globals.tag == RT_T_DICT) {
+        if (!rt_dict_has(globals.v.d, cstr_val("__builtins__"))) {
+            rt_dict_set(globals.v.d, cstr_val("__builtins__"), bi);
+        }
+    }
+
+    EvFrame frame;
+    memset(&frame, 0, sizeof frame);
+    frame.scope = code->scope;
+    frame.globals = globals;
+    frame.locals = locals;
+    frame.builtins = bi;
+    frame.mode = code->mode;
+    frame.prev = ev_cur_frame;
+
+    EvFrame *saved = ev_cur_frame;
+    ev_cur_frame = &frame;
+
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_val res = rt_val_none();
+        if (code->mode == EV_MODE_EVAL) {
+            rt_val v = ev_eval_expr(&frame, code->root);
+            if (want_value) res = v;
+        } else {
+            (void)ev_exec_suite(&frame, code->root);
+        }
+        rt_try_pop(&t);
+        ev_cur_frame = saved;
+        return res;
+    } else {
+        rt_val exc = rt_try_caught(&t);
+        ev_cur_frame = saved;
+        rt_raise_again(exc);
+    }
+}
+
+static void ev_check_globals_locals(const char *fn_name, rt_val *globals, rt_val *locals)
+{
+    if (globals->tag == RT_T_DUMMY) *globals = rt_val_none();
+    if (locals->tag == RT_T_DUMMY) *locals = rt_val_none();
+    if (globals->tag != RT_T_NONE && globals->tag != RT_T_DICT) {
+        if (strcmp(fn_name, "eval") == 0) {
+            rt_fail("TypeError", "globals must be a real dict; try eval(expr, {}, mapping)");
+        }
+        rt_fail_fmt("TypeError", "exec() globals must be a dict or a frozendict, not %s", tag_name(*globals));
+    }
+    if (locals->tag != RT_T_NONE && locals->tag != RT_T_DICT && locals->tag != RT_T_OBJ) {
+        rt_fail_fmt("TypeError", "locals must be a mapping or None, not %s", tag_name(*locals));
+    }
+}
+
+static rt_val ev_eval_impl(rt_val *a, int64_t n)
+{
+    (void)n;
+    ev_init_types();
+    rt_val src = a[0];
+    rt_val globals = a[1];
+    rt_val locals = a[2];
+    ev_check_globals_locals("eval", &globals, &locals);
+
+    EvCode *code = NULL;
+    if (src.tag == RT_T_OBJ && src.v.o->cls == &rt_type_code) {
+        code = (EvCode *)src.v.o;
+    } else {
+        const char *p = NULL;
+        size_t len = 0;
+        ev_extract_source(src, "eval", &p, &len);
+        /* CPython strips leading spaces/tabs before parsing in eval() */
+        while (len > 0 && (*p == ' ' || *p == '\t')) { p++; len--; }
+        code = ev_compile_internal(p, len, "<string>", EV_MODE_EVAL);
+    }
+    return ev_run_code(code, globals, locals, 1);
+}
+
+static rt_val ev_exec_impl(rt_val *a, int64_t n)
+{
+    (void)n;
+    ev_init_types();
+    /* sig: (source, globals=None, locals=None, *, closure=None) */
+    rt_val src = a[0];
+    rt_val globals = a[1];
+    rt_val locals = a[2];
+    rt_val closure = a[3];
+    ev_check_globals_locals("exec", &globals, &locals);
+    if (closure.tag != RT_T_NONE && closure.tag != RT_T_DUMMY) {
+        if (src.tag != RT_T_OBJ || src.v.o->cls != &rt_type_code) {
+            rt_fail("TypeError", "cannot use a closure with this code object");
+        }
+        rt_fail("TypeError", "cannot use a closure with this code object");
+    }
+
+    EvCode *code = NULL;
+    if (src.tag == RT_T_OBJ && src.v.o->cls == &rt_type_code) {
+        code = (EvCode *)src.v.o;
+    } else {
+        const char *p = NULL;
+        size_t len = 0;
+        ev_extract_source(src, "exec", &p, &len);
+        code = ev_compile_internal(p, len, "<string>", EV_MODE_EXEC);
+    }
+    (void)ev_run_code(code, globals, locals, 0);
+    return rt_val_none();
+}
+
+static rt_val ev_compile_impl(rt_val *a, int64_t n)
+{
+    (void)n;
+    ev_init_types();
+    /* sig: (source, filename, mode, flags=0, dont_inherit=False, optimize=-1) */
+    rt_val src = a[0];
+    rt_val fn_v = a[1];
+    rt_val mode_v = a[2];
+    rt_val flags_v = a[3];
+    rt_val dont_v = a[4];
+    rt_val opt_v = a[5];
+
+    const char *p = NULL;
+    size_t len = 0;
+    ev_extract_source(src, "compile", &p, &len);
+
+    const char *filename = "<string>";
+    if (fn_v.tag == RT_T_STR) {
+        filename = ev_strndup(fn_v.v.s->p, (size_t)fn_v.v.s->len);
+    } else if (fn_v.tag == RT_T_BYTES) {
+        filename = ev_strndup((const char *)fn_v.v.by->p, (size_t)fn_v.v.by->len);
+    } else {
+        rt_fail_fmt("TypeError", "compile() argument 'filename' must be str or bytes, not %s", tag_name(fn_v));
+    }
+
+    if (mode_v.tag != RT_T_STR) {
+        rt_fail_fmt("TypeError", "compile() argument 'mode' must be str, not %s", tag_name(mode_v));
+    }
+    int mode = EV_MODE_EXEC;
+    if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "eval", 4) == 0) mode = EV_MODE_EVAL;
+    else if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "exec", 4) == 0) mode = EV_MODE_EXEC;
+    else if (mode_v.v.s->len == 6 && memcmp(mode_v.v.s->p, "single", 6) == 0) mode = EV_MODE_SINGLE;
+    else rt_fail("ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
+
+    if (flags_v.tag != RT_T_INT && flags_v.tag != RT_T_BOOL) {
+        rt_fail("TypeError", "compile() argument 'flags' must be int");
+    }
+    (void)dont_v;
+    if (opt_v.tag != RT_T_INT && opt_v.tag != RT_T_BOOL) {
+        rt_fail("TypeError", "compile() argument 'optimize' must be int");
+    }
+    if (opt_v.v.i < -1 || opt_v.v.i > 2) {
+        rt_fail("ValueError", "compile(): invalid optimize value");
+    }
+    if (mode == EV_MODE_EVAL) {
+        while (len > 0 && (*p == ' ' || *p == '\t')) { p++; len--; }
+    }
+    EvCode *code = ev_compile_internal(p, len, filename, mode);
+    return rt_val_obj(&code->hdr);
+}
+
+static const char *const ev_eval_pnames[] = { "source", "globals", "locals" };
+static rt_val ev_eval_defaults[2];
+static rt_func evf_eval = {
+    .fn = ev_eval_impl,
+    .name = "eval",
+    .nparams = 3,
+    .ndefaults = 2,
+    .defaults = ev_eval_defaults,
+    .pnames = ev_eval_pnames
+};
+
+static const char *const ev_exec_pnames[] = { "source", "globals", "locals", "closure" };
+static rt_val ev_exec_defaults[2];
+static const uint8_t ev_exec_kwhas[] = { 1 };
+static const rt_sig ev_exec_sig = { 0, 1, 0, 0, ev_exec_kwhas, NULL, NULL };
+static rt_func evf_exec = {
+    .fn = ev_exec_impl,
+    .name = "exec",
+    .nparams = 3,
+    .ndefaults = 2,
+    .defaults = ev_exec_defaults,
+    .pnames = ev_exec_pnames,
+    .sig = &ev_exec_sig
+};
+
+static const char *const ev_compile_pnames[] = { "source", "filename", "mode", "flags", "dont_inherit", "optimize" };
+static rt_val ev_compile_defaults[3];
+static rt_func evf_compile = {
+    .fn = ev_compile_impl,
+    .name = "compile",
+    .nparams = 6,
+    .ndefaults = 3,
+    .defaults = ev_compile_defaults,
+    .pnames = ev_compile_pnames
+};
+
+static int ev_fns_inited;
+static void ev_init_fns(void)
+{
+    if (ev_fns_inited) return;
+    ev_fns_inited = 1;
+    ev_init_types();
+    ev_eval_defaults[0] = rt_val_none();
+    ev_eval_defaults[1] = rt_val_none();
+    ev_exec_defaults[0] = rt_val_none();
+    ev_exec_defaults[1] = rt_val_none();
+    ev_compile_defaults[0] = rt_val_int(0);
+    ev_compile_defaults[1] = rt_val_bool(false);
+    ev_compile_defaults[2] = rt_val_int(-1);
+}
+
+rt_val rt_eval_fn_val(void)
+{
+    ev_init_fns();
+    return rt_val_func(&evf_eval);
+}
+
+rt_val rt_exec_fn_val(void)
+{
+    ev_init_fns();
+    return rt_val_func(&evf_exec);
+}
+
+rt_val rt_compile_fn_val(void)
+{
+    ev_init_fns();
+    return rt_val_func(&evf_compile);
+}
+
+void rt_reg_mod__eval(void)
+{
+    ev_init_fns();
+    rt_eval_val_hook = rt_eval_fn_val;
+    rt_exec_val_hook = rt_exec_fn_val;
+    rt_compile_val_hook = rt_compile_fn_val;
+}
