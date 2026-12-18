@@ -1143,9 +1143,101 @@ ld_assigns_name :: proc(stmts: []u32, nm: u32) -> bool {
 	return false
 }
 
+// Is `name` imported from `typing` as `TYPE_CHECKING` (and never reassigned in module `mi`)?
+ld_is_type_checking_name :: proc(mi: int, name: u32) -> bool {
+	imported := false
+	for s in list_get(nodes[ld_modules[mi].root].a) {
+		sn := nodes[s]
+		#partial switch sn.kind {
+		case .Import_From:
+			if sn.b == 0 && sn.a != 0 && intern_get(sn.a) == "typing" && sn.d == 0 {
+				names := list_get(sn.c)
+				for i := 0; i + 1 < len(names); i += 2 {
+					bound := names[i + 1] if names[i + 1] != 0 else names[i]
+					if bound == name && intern_get(names[i]) == "TYPE_CHECKING" {
+						imported = true
+					}
+				}
+			}
+		case .Assign:
+			if nodes[sn.a].kind == .Name && nodes[sn.a].a == name {
+				return false
+			}
+		}
+	}
+	return imported
+}
+
+// Is `name` imported via `import typing [as name]` (and never reassigned in module `mi`)?
+ld_is_typing_mod_name :: proc(mi: int, name: u32) -> bool {
+	imported := false
+	for s in list_get(nodes[ld_modules[mi].root].a) {
+		sn := nodes[s]
+		#partial switch sn.kind {
+		case .Import:
+			words := list_get(sn.a)
+			for i := 0; i + 1 < len(words); i += 2 {
+				bound := words[i + 1] if words[i + 1] != 0 else words[i]
+				if bound == name && intern_get(words[i]) == "typing" {
+					imported = true
+				}
+			}
+		case .Assign:
+			if nodes[sn.a].kind == .Name && nodes[sn.a].a == name {
+				return false
+			}
+		}
+	}
+	return imported
+}
+
+// Fold `if TYPE_CHECKING:` / `if typing.TYPE_CHECKING:` / `if not TYPE_CHECKING:` / `if TYPE_CHECKING and ...:`.
+// Returns 1 (always False at runtime), 2 (always True), or 0 (unknown).
+ld_type_checking_guard :: proc(mi: int, cond: u32) -> int {
+	if cond == 0 {
+		return 0
+	}
+	nd := nodes[cond]
+	#partial switch nd.kind {
+	case .Name:
+		if ld_is_type_checking_name(mi, nd.a) {
+			return 1
+		}
+	case .Attribute:
+		if intern_get(nd.b) == "TYPE_CHECKING" && nodes[nd.a].kind == .Name && ld_is_typing_mod_name(mi, nodes[nd.a].a) {
+			return 1
+		}
+	case .Unary:
+		if nd.op == .Not {
+			inner := ld_type_checking_guard(mi, nd.a)
+			if inner == 1 {
+				return 2
+			}
+			if inner == 2 {
+				return 1
+			}
+		}
+	case .Bool_Op:
+		if nd.op == .And {
+			for v in list_get(nd.a) {
+				if ld_type_checking_guard(mi, v) == 1 {
+					return 1
+				}
+			}
+		}
+	}
+	return 0
+}
+
 // 1: `__name__ == "__main__"` (false in every module but the main file), 2: `__name__ != "__main__"` (true), 0: anything else
 ld_main_guard :: proc(mi: int, cond: u32) -> int {
-	if mi == 0 || cond == 0 {
+	if cond == 0 {
+		return 0
+	}
+	if tcg := ld_type_checking_guard(mi, cond); tcg != 0 {
+		return tcg
+	}
+	if mi == 0 {
 		return 0
 	}
 	nd := nodes[cond]
