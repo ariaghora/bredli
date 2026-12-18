@@ -1130,6 +1130,8 @@ rt_bool rt_gen_yield_from(rt_iter *it, int mode, rt_val sent, rt_val *out);   /*
 rt_val rt_iter_builtin(rt_val x, int has_sentinel, rt_val sentinel);   /* iter(x), iter(callable, sentinel) */
 rt_val rt_iter_wrap(rt_iter it, int kind);                             /* enumerate / zip / reversed as a value (kind 0, 1, 2) */
 rt_val rt_zip_val(void);                                               /* zip(*iterables, strict=False) as a callable value */
+rt_val rt_min_val(void);                                               /* min(*args, key=None, default=...) as a callable value */
+rt_val rt_max_val(void);                                               /* max(*args, key=None, default=...) as a callable value */
 rt_val rt_with_enter(rt_val mgr);                                      /* with: mgr.__enter__() (TypeError when the protocol is missing) */
 rt_val rt_match_args(rt_val cls, rt_val npos);                         /* match class pattern: validate & return cls.__match_args__ (None for self-match builtins) */
 rt_val rt_interp(rt_val value, rt_val expr, rt_val conv, rt_val spec); /* PEP 750 t-string Interpolation (runtime/rt_tstr.inc) */

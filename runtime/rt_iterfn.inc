@@ -289,3 +289,36 @@ rt_val rt_key_builtin(const char *name)
     if (strcmp(name, "repr") == 0) return rt_val_func(&key_repr_fn);
     return rt_val_func(&key_bool_fn);
 }
+
+static rt_val rt_minmax_call(rt_val *a, int64_t n, rt_bool is_max)
+{
+    /* rt_sig: nparams=0, nkwonly=2 (key, default), varargs=1 (*args) -> a[0]=key, a[1]=default, a[2]=args tuple */
+    (void)n;
+    const char *fn = is_max ? "max" : "min";
+    rt_val key = (a[0].tag != RT_T_DUMMY) ? a[0] : rt_val_none();
+    rt_bool has_default = (a[1].tag != RT_T_DUMMY);
+    rt_val dflt = has_default ? a[1] : rt_val_none();
+    rt_tuple *args = a[2].v.t;
+    if (args->len == 0) rt_fail_fmt("TypeError", "%s expected at least 1 argument, got 0", fn);
+    if (args->len == 1) return rt_minmax_key(args->items[0], key, is_max, has_default, dflt);
+    if (has_default) rt_fail_fmt("TypeError", "Cannot specify a default for %s() with multiple positional arguments", fn);
+    return rt_minmax_args_key(args->len, args->items, key, is_max);
+}
+
+static rt_val rt_min_call(rt_val *a, int64_t n) { return rt_minmax_call(a, n, false); }
+static rt_val rt_max_call(rt_val *a, int64_t n) { return rt_minmax_call(a, n, true); }
+
+static const char *const rt_minmax_pnames[] = { "key", "default" };
+static const uint8_t rt_minmax_kwhasdef[] = { 1, 1 };
+static const rt_sig rt_minmax_sig = { .nposonly = 0, .nkwonly = 2, .varargs = 1, .varkw = 0, .kwhasdef = rt_minmax_kwhasdef };
+static rt_func rt_min_fn = {
+    .fn = rt_min_call, .name = "min", .nparams = 0, .ndefaults = 0, .defaults = NULL,
+    .pnames = rt_minmax_pnames, .sig = &rt_minmax_sig,
+};
+static rt_func rt_max_fn = {
+    .fn = rt_max_call, .name = "max", .nparams = 0, .ndefaults = 0, .defaults = NULL,
+    .pnames = rt_minmax_pnames, .sig = &rt_minmax_sig,
+};
+
+rt_val rt_min_val(void) { return rt_val_func(&rt_min_fn); }
+rt_val rt_max_val(void) { return rt_val_func(&rt_max_fn); }

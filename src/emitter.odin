@@ -1604,6 +1604,12 @@ em_lower_name_plain :: proc(n: Node) -> string {
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Zip {
 		return em_temp(TY_VALUE, "rt_zip_val()")
 	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Min {
+		return em_temp(TY_VALUE, "rt_min_val()")
+	}
+	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Max {
+		return em_temp(TY_VALUE, "rt_max_val()")
+	}
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Misc_Fn {
 		mname := intern_get(n.a)
 		return em_temp(TY_VALUE, fmt.tprintf("rt_val_func(rt_func_new(rt_f3_%s, %s, -1, 0, NULL))", mname, emf_c_lit(mname)))
