@@ -693,6 +693,7 @@ static void gc_collect_internal(int scan_stack, int run_finalizers)
     /* Phase 1: mark from stack/registers and static/runtime roots */
     if (scan_stack && rt_gc_stack_base) {
         jmp_buf regs;
+        memset(&regs, 0, sizeof regs);
         if (setjmp(regs) != 0) { gc_collecting = 0; return; }
         gc_scan_stack_fn(rt_gc_stack_base);
     }

@@ -428,8 +428,11 @@ static _Noreturn void arg_count_fail(const rt_func *fn, int64_t nargs)
 static rt_val invoke_func(const rt_func *fn, rt_val *args, int64_t nargs)
 {
     if (!(fn->has_env & 1)) return fn->fn(args, nargs);
-    rt_val stack[8];
-    rt_val *buf = nargs < 8 ? stack : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+    if (nargs == 0) {
+        rt_val env = fn->env;
+        return fn->fn(&env, 1);
+    }
+    rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
     buf[0] = fn->env;
     for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
     return fn->fn(buf, nargs + 1);
@@ -535,8 +538,8 @@ rt_val rt_cell_set(rt_val cell, rt_val v)
 
 rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs)     /* fn(self, *args) */
 {
-    rt_val stack[8];
-    rt_val *buf = nargs < 8 ? stack : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+    if (nargs == 0) return rt_val_call(fn, &self, 1);
+    rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
     buf[0] = self;
     for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
     return rt_val_call(fn, buf, nargs + 1);
