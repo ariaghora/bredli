@@ -48,3 +48,4 @@
 #include "rt_core_struct.c"
 #include "rt_core__typing.c"
 #include "rt_core_tokenize.c"
+#include "rt_core_unicodedata.c"

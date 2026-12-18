@@ -1091,6 +1091,7 @@ void rt_reg_mod__imp(void);
 void rt_reg_mod__typing(void);
 void rt_reg_mod__struct(void);
 void rt_reg_mod__tokenize(void);
+void rt_reg_mod_unicodedata(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with

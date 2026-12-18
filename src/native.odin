@@ -244,6 +244,20 @@ NATIVE_MODULES := [?]Native_Module {
 		name = "_tokenize",
 		exports = []string{"TokenizerIter"},
 	},
+	{
+		name = "unicodedata",
+		exports = []string{
+			"lookup", "name", "decimal", "digit", "numeric",
+			"category", "bidirectional", "combining", "east_asian_width", "mirrored",
+			"decomposition", "normalize", "is_normalized",
+			"unidata_version", "UCD", "ucd_3_2_0",
+		},
+		methods = []string{
+			"lookup", "name", "decimal", "digit", "numeric",
+			"category", "bidirectional", "combining", "east_asian_width", "mirrored",
+			"decomposition", "normalize", "is_normalized", "unidata_version",
+		},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.

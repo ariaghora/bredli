@@ -102,6 +102,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_struct", "rt_core_struct.c", {"rt_core_struct.c", "rt_core_struct.inc"}},
 	{"rt_core__typing", "rt_core__typing.c", {"rt_core__typing.c", "rt_core__typing.inc"}},
 	{"rt_core_tokenize", "rt_core_tokenize.c", {"rt_core_tokenize.c", "rt_core_tokenize.inc"}},
+	{"rt_core_unicodedata", "rt_core_unicodedata.c", {"rt_core_unicodedata.c", "rt_core_unicodedata.inc", "unicodedata_tables.h"}},
 }
 
 // $CANOPY_CACHE_DIR, else the user's cache folder of the platform plus `canopy`:
