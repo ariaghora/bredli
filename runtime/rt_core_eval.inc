@@ -8877,6 +8877,7 @@ typedef struct {
     int ip;
     int in_subiter;
     int has_subiter_iter;
+    int suspended_at_yield;
     rt_val entry_handled;
     rt_val *stack;
     int sp, stack_cap;
@@ -9175,7 +9176,8 @@ static void ev_bc_do_unwind_jump(EvGenObj *G, int target_ip, int target_depth, i
 static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
 {
     EvBC *bc = G->bc;
-    if (G->ip > 0 && !G->in_subiter) {
+    if (G->suspended_at_yield) {
+        G->suspended_at_yield = 0;
         int m = *mode_io;
         rt_val s = *sent_io;
         *mode_io = RT_GEN_SEND;
@@ -9664,9 +9666,11 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
             rt_assert_fail();
         case EV_OP_YIELD:
             *out = ev_gen_pop(G);
+            G->suspended_at_yield = 1;
             return 1;
         case EV_OP_YIELD_AGEN:
             *out = rt_agen_wrap(ev_gen_pop(G));
+            G->suspended_at_yield = 1;
             return 1;
         case EV_OP_START_YIELD_FROM:
             ev_gen_push_iter(G, rt_val_iter(ev_gen_pop(G)));
