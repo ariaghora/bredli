@@ -678,7 +678,22 @@ p_decode_body :: proc(b: ^strings.Builder, body: string, base: u32, raw: bool) {
 		case 'U':
 			i = p_hex_escape(b, body, i, 8, 'U', epos)
 		case 'N':
-			p_fail(epos, "named unicode escapes are not supported (\\N{...} is a named escape)")
+			if i >= len(body) || body[i] != '{' {
+				p_fail(epos, "(unicode error) 'unicodeescape' codec can't decode bytes: malformed \\N character escape")
+			}
+			i += 1
+			nstart := i
+			for i < len(body) && body[i] != '}' && body[i] != '\n' && body[i] != '\r' {
+				i += 1
+			}
+			if i >= len(body) || body[i] != '}' || i == nstart {
+				p_fail(epos, "(unicode error) 'unicodeescape' codec can't decode bytes: malformed \\N character escape")
+			}
+			uname := body[nstart:i]
+			i += 1
+			if !unicode_name_write(b, uname) {
+				p_failf(epos, "(unicode error) 'unicodeescape' codec can't decode bytes: unknown Unicode character name '%s'", uname)
+			}
 		case:
 			// an unknown escape keeps its backslash, the next character is copied normally
 			strings.write_byte(b, '\\')
