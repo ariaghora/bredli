@@ -1137,6 +1137,114 @@ def test_multi_third_party_ext_reject(ctx: Ctx) -> Result:
     return Result("multi", name, "pass")
 
 
+def test_multi_third_party_mpmath_patterns(ctx: Ctx) -> Result:
+    """Self-contained third-party package patterns exercised by real scientific libraries (mpmath):
+    unmangled decorated __name__, mod.__dict__/sys.modules[__name__]/globals(), dynamic module attrs,
+    math functions as values (including 1- & 2-arg math.log), version_info guards, function-local
+    builtins alias rebinding, function-level C-extension deferral, round(*args), and sibling cycles."""
+    name = "multi/third-party-mpmath-patterns"
+    wd = ctx.work / "multi_third_party_mpmath_patterns"
+    ext = wd / "ext"
+    pkg = ext / "sci_pkg"
+    pkg.mkdir(parents=True)
+    ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+    (ext / f"fake_np{ext_suffix}").write_bytes(b"not a real shared object\n")
+    (pkg / "__init__.py").write_text(
+        "from . import core, helper\n"
+        "core.injected = 'ok'\n"
+        "RESULT = core.run_all()\n",
+        encoding="utf-8",
+    )
+    (pkg / "helper.py").write_text(
+        "def bump(x):\n"
+        "    from .core import SCALE\n"
+        "    return x * SCALE\n",
+        encoding="utf-8",
+    )
+    (pkg / "core.py").write_text(
+        "import math\n"
+        "import sys\n"
+        "from . import helper\n"
+        "\n"
+        "SCALE = 3\n"
+        "REGISTRY = {}\n"
+        "\n"
+        "if sys.version_info[0] < 3:\n"
+        "    python3 = False\n"
+        "else:\n"
+        "    python3 = True\n"
+        "\n"
+        "if not python3:\n"
+        "    DEAD_VAL = nonexistent_py2_builtin(1)\n"
+        "\n"
+        "try:\n"
+        "    _intern = intern\n"
+        "except NameError:\n"
+        "    _intern = sys.intern\n"
+        "\n"
+        "def register(fn):\n"
+        "    REGISTRY[fn.__name__] = fn\n"
+        "    return fn\n"
+        "\n"
+        "@register\n"
+        "def compute(x, type=2):\n"
+        "    return x ** 0.5 + type\n"
+        "\n"
+        "def check_builtins_rebind(flag):\n"
+        "    import builtins as m\n"
+        "    if flag:\n"
+        "        m = {'len': len}\n"
+        "        return m['len']([1, 2, 3])\n"
+        "    return m.len([1, 2])\n"
+        "\n"
+        "def optional_np():\n"
+        "    import fake_np\n"
+        "    return fake_np.zeros(2)\n"
+        "\n"
+        "def run_all():\n"
+        "    log_fn = math.log\n"
+        "    sinh_fn = math.sinh\n"
+        "    me = sys.modules[__name__]\n"
+        "    g = globals()\n"
+        "    args = (3.14159, 2)\n"
+        "    try:\n"
+        "        optional_np()\n"
+        "        np_res = 'loaded'\n"
+        "    except ImportError:\n"
+        "        np_res = 'deferred'\n"
+        "    return (\n"
+        "        sorted(REGISTRY.keys()),\n"
+        "        round(REGISTRY['compute'](9.0), 6),\n"
+        "        round(log_fn(8.0, 2.0), 6),\n"
+        "        round(log_fn(1.0), 6),\n"
+        "        round(sinh_fn(0.0), 6),\n"
+        "        round(*args),\n"
+        "        me.__dict__['injected'],\n"
+        "        g['SCALE'],\n"
+        "        bool(me.__file__.endswith('core.py')),\n"
+        "        _intern('abc'),\n"
+        "        check_builtins_rebind(False),\n"
+        "        check_builtins_rebind(True),\n"
+        "        helper.bump(7),\n"
+        "        np_res,\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text("import sci_pkg\nprint(sci_pkg.RESULT)\n", encoding="utf-8")
+    exp = sh(["env", "-u", "VIRTUAL_ENV", f"PYTHONPATH={ext}", "PYTHONHASHSEED=0",
+              ctx.python, "-X", "utf8", "-B", str(script)], ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    got, err = _canopy_build_and_run(ctx, script, wd / "run", canopy_flags=["--path", str(ext)])
+    if got is None:
+        return Result("multi", name, "fail", err)
+    rep = compare_runs(exp, got)
+    return Result("multi", name, "fail" if rep else "pass", rep)
+
+
 def read_run_headers(path: Path) -> RunHeaders:
     """Leading comment block headers for warning tests:
         # warning: <line>: <substring>   (repeatable; exact set must match, in any order)
@@ -1699,6 +1807,7 @@ def main() -> int:
         jobs.append(("multi", "multi/third-party-c-fallback", (lambda: test_multi_third_party_c_fallback(ctx))))
         jobs.append(("multi", "multi/third-party-ext-fallback", (lambda: test_multi_third_party_ext_fallback(ctx))))
         jobs.append(("multi", "multi/third-party-ext-reject", (lambda: test_multi_third_party_ext_reject(ctx))))
+        jobs.append(("multi", "multi/third-party-mpmath-patterns", (lambda: test_multi_third_party_mpmath_patterns(ctx))))
     if "warnings" in wanted:
         jobs += [("warnings", f"warnings/{f.name}", (lambda f=f: test_warnings(ctx, f))) for f in warn_files]
         if warn_files:
