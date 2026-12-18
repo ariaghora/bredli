@@ -2527,7 +2527,36 @@ static EvNode *ev_parse_stmt(EvParser *P)
     }
     case EV_TOK_FOR: {
         ev_lex_step(&P->lex);
-        EvNode *target = ev_parse_expr_list(P, 1, 1);
+        int tline = P->lex.cur.line;
+        EvNode *first = NULL;
+        if (P->lex.cur.kind == EV_TOK_STAR) {
+            int sl = P->lex.cur.line;
+            ev_lex_step(&P->lex);
+            first = ev_node(EV_N_STARRED, sl);
+            first->u.op.a = ev_parse_primary(P);
+        } else {
+            first = ev_parse_primary(P);
+        }
+        EvNode *target = first;
+        if (P->lex.cur.kind == EV_TOK_COMMA) {
+            EvNodeVec tv = { NULL, 0, 0 };
+            ev_nvec_push(&tv, first);
+            while (ev_match(P, EV_TOK_COMMA)) {
+                if (P->lex.cur.kind == EV_TOK_IN) break;
+                if (P->lex.cur.kind == EV_TOK_STAR) {
+                    int sl = P->lex.cur.line;
+                    ev_lex_step(&P->lex);
+                    EvNode *sn = ev_node(EV_N_STARRED, sl);
+                    sn->u.op.a = ev_parse_primary(P);
+                    ev_nvec_push(&tv, sn);
+                } else {
+                    ev_nvec_push(&tv, ev_parse_primary(P));
+                }
+            }
+            target = ev_node(EV_N_TUPLE, tline);
+            target->u.seq.items = tv.items;
+            target->u.seq.len = tv.len;
+        }
         ev_check_assign_target(P, target);
         ev_expect(P, EV_TOK_IN, "expected 'in' in for statement");
         EvNode *iter = ev_parse_expr_list(P, 1, 0);
@@ -5533,19 +5562,21 @@ static rt_val ev_compile_impl(rt_val *a, int64_t n)
 
 static const char *const ev_eval_pnames[] = { "source", "globals", "locals" };
 static rt_val ev_eval_defaults[2];
+static const rt_sig ev_eval_sig = { 1, 0, 0, 0, NULL, NULL, NULL };
 static rt_func evf_eval = {
     .fn = ev_eval_impl,
     .name = "eval",
     .nparams = 3,
     .ndefaults = 2,
     .defaults = ev_eval_defaults,
-    .pnames = ev_eval_pnames
+    .pnames = ev_eval_pnames,
+    .sig = &ev_eval_sig
 };
 
 static const char *const ev_exec_pnames[] = { "source", "globals", "locals", "closure" };
 static rt_val ev_exec_defaults[2];
 static const uint8_t ev_exec_kwhas[] = { 1 };
-static const rt_sig ev_exec_sig = { 0, 1, 0, 0, ev_exec_kwhas, NULL, NULL };
+static const rt_sig ev_exec_sig = { 1, 1, 0, 0, ev_exec_kwhas, NULL, NULL };
 static rt_func evf_exec = {
     .fn = ev_exec_impl,
     .name = "exec",
