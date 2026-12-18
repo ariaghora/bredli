@@ -1736,10 +1736,74 @@ static rt_func by_f_bytes_fromhex = { .fn = f_bytes_fromhex, .name = "fromhex", 
 static rt_func by_f_bytearray_fromhex = { .fn = f_bytearray_fromhex, .name = "fromhex", .nparams = -1 };
 static rt_func by_f_maketrans = { .fn = f_bytes_maketrans, .name = "maketrans", .nparams = -1 };
 
+static int flt_isspace(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
+static int flt_isxdigit(unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+static int flt_tolower(unsigned char c) { return (c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c; }
+
+static rt_val f_float_fromhex(rt_val *args, int64_t nargs)
+{
+    by_argc("fromhex", nargs, 1, 1);
+    if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "fromhex() argument must be str, not %s", tag_name(args[0]));
+    const unsigned char *p = (const unsigned char *)args[0].v.s->p;
+    int64_t n = args[0].v.s->len, i = 0;
+    while (i < n && flt_isspace(p[i])) i++;
+    while (n > i && flt_isspace(p[n - 1])) n--;
+    if (i >= n) rt_fail("ValueError", "invalid hexadecimal floating-point string");
+    int neg = 0;
+    if (p[i] == '+' || p[i] == '-') { neg = (p[i] == '-'); i++; }
+    int64_t rem = n - i;
+    if (rem == 3 && flt_tolower(p[i]) == 'n' && flt_tolower(p[i + 1]) == 'a' && flt_tolower(p[i + 2]) == 'n') {
+        return rt_val_float(NAN);
+    }
+    if ((rem == 3 && flt_tolower(p[i]) == 'i' && flt_tolower(p[i + 1]) == 'n' && flt_tolower(p[i + 2]) == 'f') ||
+        (rem == 8 && flt_tolower(p[i]) == 'i' && flt_tolower(p[i + 1]) == 'n' && flt_tolower(p[i + 2]) == 'f' &&
+         flt_tolower(p[i + 3]) == 'i' && flt_tolower(p[i + 4]) == 'n' && flt_tolower(p[i + 5]) == 'i' &&
+         flt_tolower(p[i + 6]) == 't' && flt_tolower(p[i + 7]) == 'y')) {
+        return rt_val_float(neg ? -INFINITY : INFINITY);
+    }
+    if (i + 1 < n && p[i] == '0' && (p[i + 1] == 'x' || p[i + 1] == 'X')) i += 2;
+    int64_t mstart = i, digits = 0, dots = 0;
+    while (i < n && (flt_isxdigit(p[i]) || p[i] == '.')) {
+        if (p[i] == '.') dots++;
+        else digits++;
+        i++;
+    }
+    if (digits == 0 || dots > 1) rt_fail("ValueError", "invalid hexadecimal floating-point string");
+    int64_t mend = i;
+    int has_exp = 0;
+    if (i < n && (p[i] == 'p' || p[i] == 'P')) {
+        has_exp = 1;
+        i++;
+        if (i < n && (p[i] == '+' || p[i] == '-')) i++;
+        int64_t edigits = 0;
+        while (i < n && p[i] >= '0' && p[i] <= '9') { edigits++; i++; }
+        if (edigits == 0) rt_fail("ValueError", "invalid hexadecimal floating-point string");
+    }
+    if (i != n) rt_fail("ValueError", "invalid hexadecimal floating-point string");
+    int64_t body_len = n - mstart;
+    char *buf = rt_alloc((size_t)(body_len + 8));
+    int64_t k = 0;
+    if (neg) buf[k++] = '-';
+    buf[k++] = '0'; buf[k++] = 'x';
+    memcpy(buf + k, p + mstart, (size_t)body_len);
+    k += body_len;
+    if (!has_exp) { buf[k++] = 'p'; buf[k++] = '0'; }
+    buf[k] = '\0';
+    (void)mend;
+    errno = 0;
+    char *end = NULL;
+    double r = strtod(buf, &end);
+    if (end != buf + k) rt_fail("ValueError", "invalid hexadecimal floating-point string");
+    if (errno == ERANGE && isinf(r)) rt_fail("OverflowError", "hexadecimal value too large to represent as a float");
+    return rt_val_float(r);
+}
+static rt_func by_f_float_fromhex = { .fn = f_float_fromhex, .name = "fromhex", .nparams = -1 };
+
 bool rt_builtin_class_attr(rt_class *c, const rt_name *n, rt_val *out)
 {
     const char *nm = n->s.p;
     if (c == &rt_type_int && strcmp(nm, "from_bytes") == 0) { *out = rt_val_func(&by_f_int_from_bytes); return true; }
+    if (c == &rt_type_float && strcmp(nm, "fromhex") == 0) { *out = rt_val_func(&by_f_float_fromhex); return true; }
     if (c == &rt_type_bytes && strcmp(nm, "fromhex") == 0) { *out = rt_val_func(&by_f_bytes_fromhex); return true; }
     if (c == &rt_type_bytearray && strcmp(nm, "fromhex") == 0) { *out = rt_val_func(&by_f_bytearray_fromhex); return true; }
     if ((c == &rt_type_bytes || c == &rt_type_bytearray) && strcmp(nm, "maketrans") == 0) { *out = rt_val_func(&by_f_maketrans); return true; }
