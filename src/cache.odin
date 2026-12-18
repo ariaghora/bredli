@@ -65,6 +65,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_val", "rt_val.c", {"rt_val.c", "rt_val.inc"}},
 	{"rt_set", "rt_set.c", {"rt_set.c", "rt_set.inc"}},
 	{"rt_bytes", "rt_bytes.c", {"rt_bytes.c", "rt_bytes.inc"}},
+	{"rt_complex", "rt_complex.c", {"rt_complex.c", "rt_complex.inc"}},
 	{"rt_meth", "rt_meth.c", {"rt_meth.c", "rt_dunder.inc", "rt_meth.inc"}},
 	{"rt_obj", "rt_obj.c", {"rt_obj.c", "rt_attrnames.inc", "rt_obj.inc", "rt_sig.inc", "rt_descr.inc", "rt_suggest.inc", "rt_dirnames.inc"}},
 	{"rt_cls", "rt_cls.c", {"rt_cls.c", "rt_payload.inc", "rt_cls.inc"}},

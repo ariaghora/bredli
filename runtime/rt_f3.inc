@@ -125,6 +125,7 @@ rt_val rt_f3_pow(rt_val *a, int64_t n)
         if (rt_obj_special(x, "__pow__", args, 2, &out) && !rt_is_not_impl_obj(out)) return out;
     }
     if (!(f3_int(x) && f3_int(y) && f3_int(z))) {
+        if (x.tag == RT_T_COMPLEX || y.tag == RT_T_COMPLEX || z.tag == RT_T_COMPLEX) rt_fail("ValueError", "complex modulo");
         bool num_x = f3_int(x) || x.tag == RT_T_FLOAT, num_y = f3_int(y) || y.tag == RT_T_FLOAT, num_z = f3_int(z) || z.tag == RT_T_FLOAT;
         if (num_x && num_y && num_z) rt_fail("TypeError", "pow() 3rd argument not allowed unless all arguments are integers");
         rt_fail_fmt("TypeError", "unsupported operand type(s) for ** or pow(): '%s', '%s', '%s'", tag_name(x), tag_name(y), tag_name(z));

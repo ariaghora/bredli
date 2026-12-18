@@ -123,6 +123,7 @@ const char *tag_name(rt_val v)
     case RT_T_BYTES: return "bytes";
     case RT_T_BYTEARRAY: return "bytearray";
     case RT_T_MEMVIEW: return "memoryview";
+    case RT_T_COMPLEX: return "complex";
     default: return "object";
     }
 }
@@ -281,6 +282,8 @@ static rt_val obj_iadd_val(rt_val a, rt_val b)
 rt_bool rt_val_eq(rt_val a, rt_val b)
 {
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_cmp(a, b) == 0;
+    if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
+        return rt_complex_ops->eq(a, b);
     if (a.tag != b.tag || ((RT_EQ_RARE >> a.tag) & 1u)) {      /* the rare cases: different tags, instances (their __eq__), views */
         if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ) {
             rt_val r = obj_cmp_val("__eq__", "__eq__", a, b);
@@ -457,6 +460,7 @@ rt_bool rt_val_truthy(rt_val a)
     switch (a.tag) {
     case RT_T_INT: case RT_T_BOOL: return a.v.i != 0;
     case RT_T_FLOAT: return a.v.f != 0.0;
+    case RT_T_COMPLEX: return a.v.cx->re != 0.0 || a.v.cx->im != 0.0;
     case RT_T_NONE: return false;
     case RT_T_STR: return a.v.s->len != 0;
     case RT_T_LIST: return a.v.l->len != 0;
@@ -550,6 +554,8 @@ static _Noreturn void concat_error(const char *what, rt_val b)
 rt_val rt_val_add(rt_val a, rt_val b)
 {
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_add(a, b);
+    if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
+        return rt_complex_ops->add(a, b);
     OBJ_BINOP("__add__", "__radd__");
     if (a.tag == RT_T_STR) { if (b.tag != RT_T_STR) concat_error("str", b); return rt_val_str(rt_str_concat(*a.v.s, *b.v.s)); }
     if (a.tag == RT_T_LIST) { if (b.tag != RT_T_LIST) concat_error("list", b); return rt_val_list(rt_list_concat(a.v.l, b.v.l)); }
@@ -572,6 +578,8 @@ rt_val rt_val_append(rt_val a, rt_val b)
 rt_val rt_val_sub(rt_val a, rt_val b)
 {
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_sub(a, b);
+    if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
+        return rt_complex_ops->sub(a, b);
     if (a.tag == RT_T_SET && b.tag == RT_T_SET) return rt_set_ops->binop('-', a, b);
     OBJ_BINOP("__sub__", "__rsub__");
     VIEW_BINOP('-', true);
@@ -588,6 +596,8 @@ static rt_val repeat_seq(rt_val seq, rt_int n)
 rt_val rt_val_mul(rt_val a, rt_val b)
 {
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_mul(a, b);
+    if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
+        return rt_complex_ops->mul(a, b);
     OBJ_BINOP("__mul__", "__rmul__");
     if (RT_BYTES_P(a)) {
         if (!IS_INTLIKE(b)) rt_fail_fmt("TypeError", "can't multiply sequence by non-int of type '%s'", tag_name(b));
@@ -611,6 +621,8 @@ rt_val rt_val_mul(rt_val a, rt_val b)
 rt_val rt_val_truediv(rt_val a, rt_val b)
 {
     if (IS_NUM(a) && IS_NUM(b)) return rt_val_float(rt_num_truediv(a, b));
+    if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
+        return rt_complex_ops->truediv(a, b);
     OBJ_BINOP("__truediv__", "__rtruediv__");
     unsupported_op("/", a, b);
 }
@@ -644,6 +656,8 @@ rt_val rt_val_pow(rt_val a, rt_val b)
         }
         return rt_num_pow(a, b);
     }
+    if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
+        return rt_complex_ops->pow(a, b);
     OBJ_BINOP("__pow__", "__rpow__");
     unsupported_op("** or pow()", a, b);
 }
@@ -730,13 +744,14 @@ static _Noreturn void bad_unary(const char *op, rt_val a)
     rt_fail_fmt("TypeError", "bad operand type for unary %s: '%s'", op, tag_name(a));
 }
 
-rt_val rt_val_neg(rt_val a) { if (IS_NUM(a)) return rt_num_neg(a); OBJ_UNARY("__neg__"); bad_unary("-", a); }
-rt_val rt_val_pos(rt_val a) { if (a.tag == RT_T_BOOL) return rt_val_int(a.v.i); if (IS_NUM(a)) return a; OBJ_UNARY("__pos__"); bad_unary("+", a); }
+rt_val rt_val_neg(rt_val a) { if (IS_NUM(a)) return rt_num_neg(a); if (a.tag == RT_T_COMPLEX) return rt_complex_ops->neg(a.v.cx); OBJ_UNARY("__neg__"); bad_unary("-", a); }
+rt_val rt_val_pos(rt_val a) { if (a.tag == RT_T_BOOL) return rt_val_int(a.v.i); if (IS_NUM(a)) return a; if (a.tag == RT_T_COMPLEX) return rt_complex_ops->pos(a.v.cx); OBJ_UNARY("__pos__"); bad_unary("+", a); }
 rt_val rt_val_invert(rt_val a) { if (IS_INTLIKE(a)) return a.tag == RT_T_BIG ? rt_big_invert(a) : rt_val_int(~a.v.i); OBJ_UNARY("__invert__"); bad_unary("~", a); }
 
 rt_val rt_val_abs(rt_val a)
 {
     if (IS_NUM(a)) return rt_num_abs(a);
+    if (a.tag == RT_T_COMPLEX) return rt_complex_ops->abs_val(a.v.cx);
     OBJ_UNARY("__abs__");
     rt_fail_fmt("TypeError", "bad operand type for abs(): '%s'", tag_name(a));
 }
@@ -924,7 +939,7 @@ static int64_t slice_unpack_list(rt_list *l, rt_val a, rt_val b, rt_val c, int64
 /* a private copy of the items of v (so that `x[a:b] = x` is safe) */
 static rt_list *slice_source(rt_val v)
 {
-    if (v.tag == RT_T_NONE || v.tag == RT_T_FLOAT || IS_INTLIKE(v))
+    if (v.tag == RT_T_NONE || v.tag == RT_T_FLOAT || v.tag == RT_T_COMPLEX || IS_INTLIKE(v))
         rt_fail("TypeError", "must assign iterable to extended slice");   /* CPython 3.15 words it so for every slice step */
     rt_list *tmp = rt_list_new();
     rt_list_extend(tmp, v);
@@ -1195,6 +1210,7 @@ static void repr_val(rt_val v)
         sb_putc('>');
         return;
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: rt_bytes_ops->repr_sb(v); return;
+    case RT_T_COMPLEX: rt_complex_ops->repr_sb(v.v.cx); return;
     default: sb_puts("<?>"); return;
     case RT_T_SET: {
         const rt_set *so = v.v.st;
@@ -1537,6 +1553,7 @@ rt_val rt_val_call_method(rt_val recv, const char *name, rt_val *args, int64_t n
     case RT_T_TUPLE: known = tuple_methods; break;
     case RT_T_SET: return rt_set_ops->call_method(recv, name, args, nargs);
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: return rt_bytes_ops->call_method(recv, name, args, nargs);
+    case RT_T_COMPLEX: return rt_complex_ops->call_method(recv, name, args, nargs);
     default: break;
     }
     {

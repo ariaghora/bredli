@@ -10,7 +10,7 @@
  * str, int, float, bytes, frozenset) is made by the `__new__` of the builtin, with the arguments of the call (cls_alloc). docs/DESIGN.md "Classes
  * that derive from a builtin type". */
 
-enum { PLK_NONE, PLK_LIST, PLK_DICT, PLK_SET, PLK_FROZENSET, PLK_TUPLE, PLK_STR, PLK_INT, PLK_FLOAT, PLK_BYTES, PLK_BYTEARRAY };
+enum { PLK_NONE, PLK_LIST, PLK_DICT, PLK_SET, PLK_FROZENSET, PLK_TUPLE, PLK_STR, PLK_INT, PLK_FLOAT, PLK_COMPLEX, PLK_BYTES, PLK_BYTEARRAY };
 
 /* which builtin type with a payload is the class m (0: none) */
 static int pl_kind(const rt_class *m)
@@ -24,6 +24,7 @@ static int pl_kind(const rt_class *m)
     if (m == &rt_type_str) return PLK_STR;
     if (m == &rt_type_int) return PLK_INT;
     if (m == &rt_type_float) return PLK_FLOAT;
+    if (m == &rt_type_complex) return PLK_COMPLEX;
     if (m == &rt_type_bytes) return PLK_BYTES;
     if (m == &rt_type_bytearray) return PLK_BYTEARRAY;
     return PLK_NONE;
@@ -40,7 +41,7 @@ static int pl_base_kind(rt_class *c)
     return PLK_NONE;
 }
 
-static bool pl_immutable(int kind) { return kind == PLK_FROZENSET || kind == PLK_TUPLE || kind == PLK_STR || kind == PLK_INT || kind == PLK_FLOAT || kind == PLK_BYTES; }
+static bool pl_immutable(int kind) { return kind == PLK_FROZENSET || kind == PLK_TUPLE || kind == PLK_STR || kind == PLK_INT || kind == PLK_FLOAT || kind == PLK_COMPLEX || kind == PLK_BYTES; }
 
 static rt_class *pl_class(int kind)
 {
@@ -53,6 +54,7 @@ static rt_class *pl_class(int kind)
     case PLK_STR: return &rt_type_str;
     case PLK_INT: return &rt_type_int;
     case PLK_FLOAT: return &rt_type_float;
+    case PLK_COMPLEX: return &rt_type_complex;
     case PLK_BYTES: return &rt_type_bytes;
     default: return &rt_type_bytearray;
     }
@@ -70,6 +72,7 @@ static rt_val pl_default(int kind)
     case PLK_STR: return cstr_val("");
     case PLK_INT: return rt_val_int(0);
     case PLK_FLOAT: return rt_val_float(0.0);
+    case PLK_COMPLEX: return rt_val_none();
     case PLK_BYTES: return rt_bytes_from("", 0);
     default: return rt_bytearray_from("", 0);
     }
@@ -170,6 +173,7 @@ static uint64_t pl_mask(int kind)
     case PLK_STR: return PM(len) | PM(getitem) | PM(contains) | PM(iter) | PM_CMP | PM(hash) | PM(repr) | PM(str) | PM(add) | PM(radd) | PM(mul) | PM(rmul) | PM(mod) | PM(format);
     case PLK_INT: return PM_NUM | PM(index) | PM(invert) | PM(and) | PM(rand) | PM(or) | PM(ror) | PM(xor) | PM(rxor) | PM(lshift) | PM(rlshift) | PM(rshift) | PM(rrshift);
     case PLK_FLOAT: return PM_NUM;
+    case PLK_COMPLEX: return PM(add) | PM(radd) | PM(sub) | PM(rsub) | PM(mul) | PM(rmul) | PM(truediv) | PM(rtruediv) | PM(pow) | PM(rpow) | PM(neg) | PM(pos) | PM(abs) | PM(eq) | PM(ne) | PM(hash) | PM(repr) | PM(bool) | PM(format);
     case PLK_BYTES: return PM(len) | PM(getitem) | PM(contains) | PM(iter) | PM_CMP | PM(hash) | PM(repr) | PM(add) | PM(radd) | PM(mul) | PM(rmul) | PM(mod);
     case PLK_BYTEARRAY: return PM(len) | PM(getitem) | PM(setitem) | PM(delitem) | PM(contains) | PM(iter) | PM_CMP | PM(hash) | PM(repr) | PM(add) | PM(radd) | PM(mul) | PM(rmul) | PM(mod);
     default: return 0;
@@ -196,6 +200,7 @@ static bool pl_has_method(int kind, const char *name)
     case PLK_FROZENSET: return name_in(name, fset_m);
     case PLK_BYTES: return name_in(name, bytes_m);
     case PLK_BYTEARRAY: return name_in(name, bytes_m) || name_in(name, bytearray_m);
+    case PLK_COMPLEX: return strcmp(name, "conjugate") == 0;
     default: break;
     }
     if (!pl_samples_made[kind]) {
@@ -237,6 +242,7 @@ static rt_func pl_new_funcs[PLK_BYTEARRAY + 1] = {
     { cls_native_new, "str.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL },
     { cls_native_new, "int.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL },
     { cls_native_new, "float.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL },
+    { cls_native_new, "complex.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL },
     { cls_native_new, "bytes.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL },
     { cls_native_new, "bytearray.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL },
 };

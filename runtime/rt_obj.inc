@@ -1259,6 +1259,7 @@ rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, 
             if (rt_cls_ops->construct_hook(c, args, nargs, kn, kv, nkw, &made)) return made;
         }
         if (c->is_exc && !rt_exc_inited) rt_exc_init();
+        if (c == &rt_type_complex) return rt_complex_construct_kw(args, nargs, kn, kv, nkw);
         bool has_init = !c->construct && mro_method(c, init_name, &init_fn);
         if (!has_init) rt_fail_fmt("TypeError", "%s() takes no arguments", c->name);
         rt_val self = c->is_exc ? exc_new_instance(c, args, nargs) : rt_cls_ops ? rt_cls_ops->alloc(c, args, nargs) : rt_val_obj(rt_obj_new(c, c->size));
@@ -1441,8 +1442,7 @@ static rt_val type_construct_frozendict(rt_val *a, int64_t n)
 }
 rt_class rt_type_frozendict = { .name = "frozendict", .construct = type_construct_frozendict, .ready = RT_CLS_BUILTIN };
 static rt_val type_construct_complex(rt_val *a, int64_t n) {
-    (void)a; (void)n;
-    rt_fail("NotImplementedError", "complex values are not supported: canopy has no complex type");
+    return rt_complex_construct(a, n);
 }
 rt_class rt_type_complex = { .name = "complex", .construct = type_construct_complex, .ready = RT_CLS_BUILTIN };
 static rt_val type_construct_super(rt_val *a, int64_t n) {
@@ -1500,6 +1500,7 @@ rt_val rt_val_type(rt_val v)
     switch (v.tag) {
     case RT_T_INT: return rt_val_class(&rt_type_int);
     case RT_T_FLOAT: return rt_val_class(&rt_type_float);
+    case RT_T_COMPLEX: return rt_val_class(&rt_type_complex);
     case RT_T_BOOL: return rt_val_class(&rt_type_bool);
     case RT_T_NONE: return rt_val_class(&rt_type_NoneType);
     case RT_T_STR: return rt_val_class(&rt_type_str);
@@ -1557,6 +1558,7 @@ rt_bool rt_val_is(rt_val a, rt_val b)
     case RT_T_FUNC: return a.v.fn == b.v.fn;
     case RT_T_RANGE: return a.v.r == b.v.r;
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: return a.v.by == b.v.by;
+    case RT_T_COMPLEX: return a.v.cx == b.v.cx;
     case RT_T_VIEW: return a.v.w == b.v.w;
     case RT_T_BOUND: return a.v.m == b.v.m;
     default: return false;
@@ -1775,6 +1777,7 @@ static int an_index(rt_val v)
     switch (v.tag) {
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return AN_INT;
     case RT_T_FLOAT: return AN_FLOAT;
+    case RT_T_COMPLEX: return AN_COMPLEX;
     case RT_T_STR: return AN_STR;
     case RT_T_BYTES: return AN_BYTES;
     case RT_T_BYTEARRAY: return AN_BYTEARRAY;

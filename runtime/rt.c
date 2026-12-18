@@ -11,6 +11,7 @@
 #include "rt_val.c"
 #include "rt_set.c"
 #include "rt_bytes.c"
+#include "rt_complex.c"
 #include "rt_meth.c"
 #include "rt_obj.c"
 #include "rt_cls.c"

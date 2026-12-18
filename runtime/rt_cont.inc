@@ -446,6 +446,9 @@ int64_t val_hash(rt_val v, const char **bad)          /* *bad = type name of an 
         memcpy(&u, &f, sizeof u);
         return mix64(u ^ 0x5bd1e995u);
     }
+    case RT_T_COMPLEX:
+        if (v.v.cx->im == 0.0) return val_hash(rt_val_float(v.v.cx->re), bad);
+        return mix64((uint64_t)rt_complex_ops->py_hash(v.v.cx));
     case RT_T_NONE: return 0x3243F6A8885A308DLL;
     case RT_T_STR: {
         uint64_t h = 1469598103934665603ULL;

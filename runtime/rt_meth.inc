@@ -8,6 +8,7 @@
 
 static const char *const int_known[] = { "as_integer_ratio", "bit_count", "bit_length", "conjugate", "denominator", "from_bytes", "imag", "is_integer", "numerator", "real", "to_bytes", NULL };
 static const char *const float_known[] = { "as_integer_ratio", "conjugate", "from_number", "fromhex", "hex", "imag", "is_integer", "real", NULL };
+static const char *const complex_known[] = { "conjugate", "from_number", "imag", "real", NULL };
 static const char *const range_known[] = { "count", "index", "start", "step", "stop", NULL };      /* a range is never a value of an accepted program */
 static const char *const view_known[] = { "isdisjoint", "mapping", NULL };
 
@@ -21,6 +22,7 @@ static const char *const str_impl[] = {
     "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
 static const char *const int_impl[] = { "as_integer_ratio", "bit_count", "bit_length", "conjugate", "is_integer", NULL };
 static const char *const float_impl[] = { "as_integer_ratio", "conjugate", "is_integer", NULL };
+static const char *const complex_impl[] = { "conjugate", NULL };
 
 /* every name CPython has on the type (no dunders) */
 const char *const *known_methods(rt_val v)
@@ -32,6 +34,7 @@ const char *const *known_methods(rt_val v)
     case RT_T_TUPLE: return tuple_methods;
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return int_known;
     case RT_T_FLOAT: return float_known;
+    case RT_T_COMPLEX: return complex_known;
     case RT_T_RANGE: return range_known;
     case RT_T_VIEW: return view_known;
     default: return NULL;
@@ -64,6 +67,7 @@ static const char *const *impl_methods(rt_val v)
     case RT_T_BYTEARRAY: return bytearray_impl;
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return int_impl;
     case RT_T_FLOAT: return float_impl;
+    case RT_T_COMPLEX: return complex_impl;
     default: return NULL;
     }
 }
@@ -82,6 +86,10 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
     case RT_T_FLOAT:
         if (IS("real")) { *out = recv; return true; }
         if (IS("imag")) { *out = rt_val_float(0.0); return true; }
+        return false;
+    case RT_T_COMPLEX:
+        if (IS("real")) { *out = rt_val_float(recv.v.cx->re); return true; }
+        if (IS("imag")) { *out = rt_val_float(recv.v.cx->im); return true; }
         return false;
     case RT_T_RANGE: {                                     /* range.start, .stop, .step: an int of any size (a bound beyond int64 is in big[]) */
         const rt_range *rg = recv.v.r;

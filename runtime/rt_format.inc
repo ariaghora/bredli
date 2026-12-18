@@ -18,7 +18,7 @@
 typedef struct {
     uint32_t fill, align, sign, type;
     int64_t width, precision;            /* -1: not given */
-    bool alternate, no_neg_0, four;      /* four: `_` in b o x X groups by four digits */
+    bool alternate, no_neg_0, four, zero_pad, no_dot0;   /* four: `_` in b o x X groups by four digits; zero_pad: leading '0' flag; no_dot0: omit .0 (complex) */
     char thousands, frac;                /* 0, ',' or '_': grouping of the integer part, of the fractional part */
 } fs_spec;
 
@@ -97,6 +97,7 @@ static void fs_parse(rt_str spec, uint32_t def_type, uint32_t def_align, const c
     if (pos < n && s[pos] == '#') { f->alternate = true; pos++; }
     if (!fill_given && pos < n && s[pos] == '0') {
         f->fill = '0';
+        f->zero_pad = true;
         if (!align_given && def_align == '>') f->align = '=';
         pos++;
     }
@@ -366,7 +367,7 @@ static void fs_format_float(double x, const fs_spec *f)
     int type = (int)f->type;
     bool add0 = false, pct = false;
     int64_t dprec = 6;
-    if (type == 0) { add0 = true; type = 'r'; dprec = 0; }
+    if (type == 0) { add0 = !f->no_dot0; type = 'r'; dprec = 0; }
     if (type == 'n') type = 'g';
     if (type == '%') { type = 'f'; x *= 100; pct = true; }
     int64_t prec = f->precision;
@@ -410,6 +411,53 @@ static void fs_format_float(double x, const fs_spec *f)
     fs_write_number(f, sign_char, NULL, 0, t, i, has_dec, rp, rem_len, rem_len);
     free(rem2);
     free(buf);
+}
+
+static rt_str fs_format_complex(const rt_complex *z, rt_str spec)
+{
+    fs_spec f;
+    fs_parse(spec, 0, '>', "complex", &f);
+    switch (f.type) {
+    case 0: case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'n':
+        break;
+    default:
+        fs_unknown_type(f.type, "complex");
+    }
+    if (f.zero_pad) rt_fail("ValueError", "Zero padding is not allowed in complex format specifier");
+    if (f.align == '=') rt_fail("ValueError", "'=' alignment flag is not allowed in complex format specifier");
+
+    bool skip_re = false, add_parens = false;
+    if (f.type == 0) {
+        if (z->re == 0.0 && !signbit(z->re)) skip_re = true;
+        else add_parens = true;
+    }
+    fs_spec fre = f;
+    fre.width = -1;
+    fre.align = '>';
+    fre.no_dot0 = true;
+    fs_spec fim = fre;
+    if (!skip_re) fim.sign = '+';
+
+    size_t body_mark = g_sb.len;
+    if (add_parens) sb_putc('(');
+    if (!skip_re) fs_format_float(z->re, &fre);
+    fs_format_float(z->im, &fim);
+    sb_putc('j');
+    if (add_parens) sb_putc(')');
+    rt_str body = sb_take(body_mark);
+
+    int64_t blen = body.len;
+    if (f.width <= blen) return body;
+    if (f.width > FMT_MAX_FILL) rt_fail("MemoryError", "");
+    int64_t pad = f.width - blen, lp = 0;
+    if (f.align == '>') lp = pad;
+    else if (f.align == '^') lp = pad / 2;
+    int64_t rp = pad - lp;
+    size_t out_mark = g_sb.len;
+    fs_put_fill(f.fill, lp);
+    sb_put(body.p, (size_t)body.len);
+    fs_put_fill(f.fill, rp);
+    return sb_take(out_mark);
 }
 
 static void fs_format_int(rt_val val, const fs_spec *f)
@@ -719,6 +767,9 @@ rt_str rt_val_format(rt_val v, rt_str spec)
         return fs_int_dispatch(v, spec, "bool");
     case RT_T_FLOAT:
         return rt_fmt_float(v.v.f, spec);
+    case RT_T_COMPLEX:
+        if (spec.len == 0) return rt_val_to_str(v);
+        return fs_format_complex(v.v.cx, spec);
     case RT_T_STR:
         return rt_fmt_str(*v.v.s, spec);
     case RT_T_OBJ: {

@@ -128,6 +128,7 @@ int64_t py_hash(rt_val v, const char **bad)
     case RT_T_INT: return int_py_hash(v.v.i);
     case RT_T_BOOL: return v.v.i ? 1 : 0;
     case RT_T_FLOAT: return float_py_hash(v.v.f);
+    case RT_T_COMPLEX: return rt_complex_ops->py_hash(v.v.cx);
     case RT_T_NONE: return 4238894112LL;
     case RT_T_BIG: return rt_big_hash(v);
     case RT_T_STR: return str_py_hash(*v.v.s);

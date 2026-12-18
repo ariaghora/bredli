@@ -502,16 +502,22 @@ static EvTok ev_lex_number(EvLexer *L, int line, int col)
         if (exp_cnt == 0 || prev_us) ev_syntax_err(L->filename, line, "invalid decimal literal");
     }
 
+    int is_imag = 0;
     if (ev_lex_ch(L) == 'j' || ev_lex_ch(L) == 'J') {
         ev_lex_adv(L);
-        ev_not_impl("complex literals are not supported in eval/exec");
+        is_imag = 1;
     }
 
     if (ev_is_ident_start((unsigned char)ev_lex_ch(L))) {
         ev_syntax_err(L->filename, line, "invalid decimal literal");
     }
 
-    if (!is_float) {
+    if (is_imag) {
+        tok.kind = EV_TOK_FLOAT;
+        char *endp = NULL;
+        double dv = strtod(digits.data, &endp);
+        tok.lit = rt_val_complex(0.0, dv);
+    } else if (!is_float) {
         if (starts_zero && digits.len > 1 && saw_nonzero) {
             ev_syntax_err(L->filename, line, "leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers");
         }
