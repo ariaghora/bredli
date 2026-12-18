@@ -697,6 +697,26 @@ static rt_val type_mro_fn(rt_val *a, int64_t n)
 }
 static rt_func type_fn_mro = { .fn = type_mro_fn, .name = "type.mro", .nparams = -1 };
 
+static rt_val dict_fromkeys_fn(rt_val *a, int64_t n)
+{
+    if (n < 2) rt_fail("TypeError", "fromkeys expected at least 1 argument, got 0");
+    if (n > 3) rt_fail_fmt("TypeError", "fromkeys expected at most 2 arguments, got %lld", (long long)(n - 1));
+    rt_val val = n == 3 ? a[2] : rt_val_none();
+    if (a[0].tag == RT_T_CLASS && a[0].v.c == &rt_type_dict) {
+        rt_dict *d = rt_dict_new();
+        rt_iter it = rt_val_iter(a[1]);
+        rt_val k;
+        while (rt_iter_next(&it, &k)) rt_dict_set(d, k, val);
+        return rt_val_dict(d);
+    }
+    rt_val d = rt_val_call(a[0], NULL, 0);
+    rt_iter it = rt_val_iter(a[1]);
+    rt_val k;
+    while (rt_iter_next(&it, &k)) rt_val_setitem(d, k, val);
+    return d;
+}
+static rt_func dict_fn_fromkeys = { .fn = dict_fromkeys_fn, .name = "dict.fromkeys", .nparams = -1 };
+
 bool class_find(rt_class *c, const rt_name *n, rt_val *out)
 {
     class_ready(c);
@@ -708,6 +728,7 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
         const ntab_ent *e = ntab_find((const ntab *)m->extra, n);
         if (e) { *out = e->v; return true; }
         if (rt_builtin_class_attr(m, n, out)) return true;   /* int.from_bytes, bytes.fromhex: class methods, which take no instance first */
+        if (m == &rt_type_dict && is_name(n, "fromkeys")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&dict_fn_fromkeys)); return true; }
         if (rt_cls_ops && rt_cls_ops->pl_member(m, n, out)) return true;
     }
     if (rt_builtin_class_attr(c, n, out)) return true;
