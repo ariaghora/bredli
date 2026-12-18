@@ -53,7 +53,7 @@ print("enc_latin1:", tok_raw("# café\ncafé = 1\n".encode("latin-1"), encoding=
 
 # 3. readline terminating with StopIteration vs empty string
 it_lines = iter(["a = 1\n", "b = 2\n"])
-print("stop_iter:", list(_tokenize.TokenizerIter(it_lines.__next__, extra_tokens=True)))
+print("stop_iter:", list(_tokenize.TokenizerIter(lambda: next(it_lines), extra_tokens=True)))
 
 # 4. _tokenize error cases (type, msg, lineno, offset)
 err_cases = [
