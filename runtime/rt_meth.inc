@@ -114,7 +114,7 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
         if (IS("itemsize")) { *out = rt_val_int(isz); return true; }
         if (IS("ndim")) { *out = rt_val_int(1); return true; }
         if (IS("format")) { *out = rt_val_str(make_str(&fc, 1)); return true; }
-        if (IS("contiguous") || IS("c_contiguous") || IS("f_contiguous")) { *out = rt_val_bool(mv->len <= 1 || mv->stride == isz); return true; }
+        if (IS("contiguous") || IS("c_contiguous") || IS("f_contiguous")) { *out = rt_val_bool(mv->len == 1 || mv->stride == isz); return true; }
         if (IS("shape") || IS("strides")) {
             rt_val dim = rt_val_int(IS("shape") ? mv->len : mv->stride);
             *out = rt_val_tuple(rt_tuple_from(1, &dim));
