@@ -51,9 +51,9 @@ static bool cls_unusable_base(rt_class *b)
 
 /* The descriptors that type.__new__ puts in the namespace of a class: `__dict__` and `__weakref__` (getset_descriptor) and one member_descriptor
  * for each name of `__slots__`. They print as CPython's do, and obj_find does not take them for attributes of an instance (cls_is_desc). */
-static rt_slot cls_getset_slots[] = { RT_SLOT("__repr__") };
+static rt_slot cls_getset_slots[] = { RT_SLOT("__repr__"), RT_SLOT("__get__") };
 static rt_slot cls_member_slots[] = { RT_SLOT("__repr__") };
-static rt_class cls_getset_cls = { .name = "getset_descriptor", .slots = cls_getset_slots, .nslots = 1 };
+static rt_class cls_getset_cls = { .name = "getset_descriptor", .slots = cls_getset_slots, .nslots = 2 };
 static rt_class cls_member_cls = { .name = "member_descriptor", .slots = cls_member_slots, .nslots = 1 };
 
 static rt_val cls_desc_repr(rt_val *a, int64_t n)
@@ -63,16 +63,48 @@ static rt_val cls_desc_repr(rt_val *a, int64_t n)
     return t;
 }
 
+static rt_val cls_getset_get(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__get__' requires a 'getset_descriptor' object");
+    if (n < 2 || a[1].tag == RT_T_NONE) return a[0];
+    rt_val fn;
+    if (rt_obj_extra_get(a[0].v.o, cls_nm("__canopy_get__"), &fn)) {
+        return rt_val_call(fn, &a[1], 1);
+    }
+    rt_fail("AttributeError", "unreadable attribute");
+}
+
+static rt_val cls_type_get_annotations(rt_val *a, int64_t n)
+{
+    extern int rt_class_is_builtin(rt_class *c);
+    if (n < 1 || a[0].tag != RT_T_CLASS) {
+        rt_fail("TypeError", "descriptor '__annotations__' for 'type' objects doesn't apply to this object");
+    }
+    rt_class *c = a[0].v.c;
+    const rt_name *an = cls_nm("__annotations__");
+    const ntab_ent *e = ntab_find((const ntab *)c->extra, an);
+    if (e) return e->v;
+    if (rt_class_is_builtin(c)) {
+        rt_fail_fmt("AttributeError", "type object '%s' has no attribute '__annotations__'", c->name);
+    }
+    rt_val d = rt_val_dict(rt_dict_new());
+    ntab_put((ntab **)&c->extra, an, d);
+    return d;
+}
+
 static rt_val cls_desc_new(rt_class *k, const char *text)
 {
     static int done;
     if (!done) {
         done = 1;
-        static const char *const names[] = { "__repr__" };
-        rt_val f1 = rt_val_func(rt_func_new(cls_desc_repr, "getset_descriptor.__repr__", 1, 0, NULL));
-        rt_val f2 = rt_val_func(rt_func_new(cls_desc_repr, "member_descriptor.__repr__", 1, 0, NULL));
-        rt_class_define(&cls_getset_cls, names, &f1, 1);
-        rt_class_define(&cls_member_cls, names, &f2, 1);
+        static const char *const gnames[] = { "__repr__", "__get__" };
+        static const char *const mnames[] = { "__repr__" };
+        rt_val gf[2];
+        gf[0] = rt_val_func(rt_func_new(cls_desc_repr, "getset_descriptor.__repr__", 1, 0, NULL));
+        gf[1] = rt_val_func(rt_func_new(cls_getset_get, "getset_descriptor.__get__", -1, 0, NULL));
+        rt_val mf = rt_val_func(rt_func_new(cls_desc_repr, "member_descriptor.__repr__", 1, 0, NULL));
+        rt_class_define(&cls_getset_cls, gnames, gf, 2);
+        rt_class_define(&cls_member_cls, mnames, &mf, 1);
     }
     rt_obj *o = rt_obj_new(k, sizeof *o);
     ntab_put((ntab **)&o->extra, cls_nm("__canopy_text__"), cstr_val(text));
@@ -548,6 +580,12 @@ rt_val cls_dict_snapshot(rt_class *c)
         }
     }
     for (int64_t i = 0; i < n; i++) rt_dict_set(d, rt_val_str(order[i]->name->s), order[i]->v);
+    if (c == &rt_type_type && !ntab_find(t, cls_nm("__annotations__"))) {
+        rt_val ad = cls_desc_new(&cls_getset_cls, "<attribute '__annotations__' of 'type' objects>");
+        ntab_put((ntab **)&ad.v.o->extra, cls_nm("__canopy_get__"),
+                 rt_val_func(rt_func_new(cls_type_get_annotations, "type.__annotations__", 1, 0, NULL)));
+        rt_dict_set(d, cstr_val("__annotations__"), ad);
+    }
     if (!ntab_find(t, n_doc)) rt_dict_set(d, rt_val_str(n_doc->s), rt_val_none());
     return dv;
 }
