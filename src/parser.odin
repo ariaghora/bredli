@@ -122,6 +122,7 @@ p_cur_class: u32 // interned name of the class whose body is being parsed (0 out
 p_used_super: bool // a zero-argument super() was parsed in the class body being parsed (Class_Def.f = 1: the class is a hierarchy class)
 
 p_cur_self: u32 // interned name of the first parameter of the method being parsed (0 outside a method)
+p_cls_fn_depth: int // nesting depth of def/lambda scopes inside the current class (0 in class body, 1 in direct method, >=2 in nested closure)
 
 p_loops:   int // nesting of loops inside the current def (or module level)
 
@@ -755,6 +756,15 @@ p_parse_lambda :: proc() -> u32 {
 	}
 	p_advance()
 	p_in_lambda += 1
+	saved_self := p_cur_self
+	saved_cls_fn := p_cls_fn_depth
+	if p_cur_class != 0 {
+		p_cls_fn_depth += 1
+		p_cur_self = 0
+		if len(list_get(params)) > 0 {
+			p_cur_self = list_get(params)[0]
+		}
+	}
 	saved_gen := p_gen
 	saved_nested := p_gen_nested
 	p_gen = false
@@ -765,6 +775,8 @@ p_parse_lambda :: proc() -> u32 {
 	is_nested := p_gen_nested
 	p_gen = saved_gen
 	p_gen_nested = saved_nested
+	p_cur_self = saved_self
+	p_cls_fn_depth = saved_cls_fn
 	p_in_lambda -= 1
 	inner_defs := p_unhoist_lambdas(hoist_before, -1, -1)
 	if is_gen || len(inner_defs) > 0 {
@@ -1941,7 +1953,7 @@ p_check_target :: proc(e: u32, aug: bool = false) {
 	case .Name, .Subscript:
 		return
 	case .Attribute:
-		if !aug && p_cur_self != 0 && nodes[n.a].kind == .Name && nodes[n.a].a == p_cur_self {
+		if !aug && p_cur_self != 0 && p_cls_fn_depth == 1 && nodes[n.a].kind == .Name && nodes[n.a].a == p_cur_self {
 			append(&p_static_attrs, n.b)
 		}
 		return
@@ -2587,9 +2599,13 @@ p_parse_def :: proc() -> u32 {
 	p_in_func = true
 	p_loops = 0
 	saved_self := p_cur_self
+	saved_cls_fn := p_cls_fn_depth
 	p_cur_self = 0
-	if ((p_in_class && !was_func) || (p_rt_cls != 0 && p_depth == p_rt_depth)) && len(list_get(params)) > 0 {
-		p_cur_self = list_get(params)[0]
+	if p_cur_class != 0 {
+		p_cls_fn_depth += 1
+		if len(list_get(params)) > 0 {
+			p_cur_self = list_get(params)[0]
+		}
 	}
 	saved_gen := p_gen
 	p_gen = false
@@ -2604,6 +2620,7 @@ p_parse_def :: proc() -> u32 {
 	p_gen_nested = saved_nested
 	p_in_async = saved_async
 	p_cur_self = saved_self
+	p_cls_fn_depth = saved_cls_fn
 	p_in_func = was_func
 	p_loops = saved_loops
 	// the return annotation of a generator function (`-> Iterator[int]`, or whatever the author wrote) says nothing about what the call
@@ -2691,7 +2708,7 @@ p_all_name_targets :: proc(ref: u32) -> bool {
 p_make_super :: proc(call: u32, start: u32) -> u32 {
 	args := list_get(nodes[call].b)
 	if nodes[call].c == 0 && len(args) == 0 {
-		if p_cur_class == 0 || p_cur_self == 0 || !p_in_func {
+		if p_cur_class == 0 || p_cur_self == 0 || (!p_in_func && p_in_lambda == 0) {
 			p_fail(start, "super(): no arguments (zero-argument super() is only supported inside a method of a class)")
 		}
 		p_used_super = true
@@ -2733,7 +2750,10 @@ p_parse_class :: proc(out: ^[dynamic]u32, decs: []u32) {
 	p_in_class = true
 	p_cur_class = name
 	p_used_super = false
+	saved_cls_fn := p_cls_fn_depth
+	p_cls_fn_depth = 0
 	body := p_parse_suite("class definition", pos)
+	p_cls_fn_depth = saved_cls_fn
 	p_cur_class = 0
 	p_in_class = false
 	pm_note_class(name, body)

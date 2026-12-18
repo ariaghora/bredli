@@ -523,8 +523,8 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 		}
 	}
 
-	saved_class, saved_func, saved_cls, saved_used, saved_rt, saved_rt_depth, saved_loops, saved_self :=
-		p_in_class, p_in_func, p_cur_class, p_used_super, p_rt_cls, p_rt_depth, p_loops, p_cur_self
+	saved_class, saved_func, saved_cls, saved_used, saved_rt, saved_rt_depth, saved_loops, saved_self, saved_cls_fn :=
+		p_in_class, p_in_func, p_cur_class, p_used_super, p_rt_cls, p_rt_depth, p_loops, p_cur_self, p_cls_fn_depth
 	p_in_class = false
 	p_in_func = true
 	p_cur_class = cls_var
@@ -533,14 +533,15 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 	p_rt_depth = p_depth + 1
 	p_loops = 0
 	p_cur_self = 0
+	p_cls_fn_depth = 0
 	saved_attrs := p_static_attrs
 	p_static_attrs = nil
 	body := p_parse_suite("class definition", pos)
 	used_super := p_used_super
 	static_attrs := p_static_attrs
 	p_static_attrs = saved_attrs
-	p_in_class, p_in_func, p_cur_class, p_used_super, p_rt_cls, p_rt_depth, p_loops, p_cur_self =
-		saved_class, saved_func, saved_cls, saved_used, saved_rt, saved_rt_depth, saved_loops, saved_self
+	p_in_class, p_in_func, p_cur_class, p_used_super, p_rt_cls, p_rt_depth, p_loops, p_cur_self, p_cls_fn_depth =
+		saved_class, saved_func, saved_cls, saved_used, saved_rt, saved_rt_depth, saved_loops, saved_self, saved_cls_fn
 
 	stmts := make([dynamic]u32, 0, 16, context.temp_allocator)
 	append(&stmts, ..list_get(body))
