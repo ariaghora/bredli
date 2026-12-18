@@ -3529,6 +3529,16 @@ rw_expr :: proc(n: u32) {
 				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[rw_mi].pkg)}
 				return
 			}
+			if nd.a == intern("__doc__") && rw_mi > 0 && !(nd.a in ld_modules[rw_mi].defined) {
+				stmts := list_get(nodes[ld_modules[rw_mi].root].a)
+				if len(stmts) > 0 && nodes[stmts[0]].kind == .Expr_Stmt && nodes[nodes[stmts[0]].a].kind == .Str_Lit {
+					doc_nd := nodes[nodes[stmts[0]].a]
+					nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = doc_nd.a, flags = doc_nd.flags}
+				} else {
+					nodes[n] = Node{kind = .None_Lit, pos = nd.pos}
+				}
+				return
+			}
 			if err_txt, is_lazy_err := ld_modules[rw_mi].lazy_err[nd.a]; is_lazy_err {
 				read := ld_lazy_err_read(nd.pos, err_txt)
 				nodes[n] = nodes[read]
