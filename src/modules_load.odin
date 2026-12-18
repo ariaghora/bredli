@@ -1904,6 +1904,24 @@ ld_declare_lib_dead_names :: proc(mi: int) {
 				collect(mi, nd.c, is_dead, live, dead_out, dead_seen)
 				collect(mi, nd.d, is_dead, live, dead_out, dead_seen)
 			case .Try:
+				when ODIN_OS != .Windows {
+					tbody := list_get(nd.a)
+					if len(tbody) == 1 && nodes[tbody[0]].kind == .Import {
+						words := list_get(nodes[tbody[0]].a)
+						if len(words) == 2 {
+							mn := intern_get(words[0])
+							if mn == "msvcrt" || mn == "winreg" || mn == "_winapi" || mn == "nt" {
+								collect(mi, nd.a, true, live, dead_out, dead_seen)
+								for h in list_get(nd.b) {
+									collect(mi, nodes[h].c, is_dead, live, dead_out, dead_seen)
+								}
+								collect(mi, nd.c, true, live, dead_out, dead_seen)
+								collect(mi, nd.d, is_dead, live, dead_out, dead_seen)
+								break
+							}
+						}
+					}
+				}
 				for blk in ck_try_blocks(nd) {
 					collect(mi, blk, is_dead, live, dead_out, dead_seen)
 				}
