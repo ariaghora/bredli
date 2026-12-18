@@ -277,6 +277,13 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "flags", rt_val_obj(fl));
     nm_set(m, "exit", rt_val_func(&sysf_exit));
     nm_set(m, "modules", rt_val_dict(rt_sys_modules()));
+    nm_set(m, "meta_path", rt_val_list(rt_list_new()));
+    nm_set(m, "path", rt_val_list(rt_list_new()));
+    nm_set(m, "path_hooks", rt_val_list(rt_list_new()));
+    nm_set(m, "path_importer_cache", rt_val_dict(rt_dict_new()));
+    nm_set(m, "dont_write_bytecode", rt_val_bool(0));
+    nm_set(m, "pycache_prefix", rt_val_none());
+    nm_set(m, "_stdlib_dir", rt_val_none());
     if (rt_io_std_stream_hook) {
         rt_val s0 = rt_io_std_stream_hook(0);
         rt_val s1 = rt_io_std_stream_hook(1);

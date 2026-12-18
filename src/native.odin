@@ -380,6 +380,7 @@ SYS_NATIVE_ATTRS := [?]string {
 	"excepthook", "exc_info", "exception", "exit", "version_info", "hash_info", "float_info", "flags", "__dict__",
 	"prefix", "base_prefix", "exec_prefix", "base_exec_prefix", "executable",
 	"settrace", "gettrace", "setprofile", "getprofile", "_settraceallthreads", "_setprofileallthreads",
+	"meta_path", "path", "path_hooks", "path_importer_cache", "dont_write_bytecode", "pycache_prefix", "_stdlib_dir",
 }
 
 // The attribute names of the objects sys hands out (sys.implementation.name, sys._getframe().f_locals): known attribute names for a Value receiver.
