@@ -586,6 +586,15 @@ static const rt_name *ond_attr_name(rt_val v);
  * or of a metaclass method). */
 static bool cls_super_fallback(rt_val self, const rt_name *n, rt_val *args, int64_t nargs, rt_val *out)
 {
+    if (self.tag == RT_T_OBJ) {
+        if (is_name(n, "__setattr__") && nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; }
+        if (is_name(n, "__delattr__") && nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; }
+        if (is_name(n, "__getattribute__") && nargs == 1) { *out = rt_val_getattr(self, ond_attr_name(args[0])); return true; }
+        if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
+        if (is_name(n, "__eq__") && nargs == 1) { *out = rt_val_is(self, args[0]) ? rt_val_bool(1) : rt_not_implemented(); return true; }
+        if (is_name(n, "__hash__") && nargs == 0) { *out = rt_val_int(rt_val_hash(self)); return true; }
+        return false;
+    }
     if (self.tag != RT_T_CLASS) return false;
     if (is_name(n, "__new__")) { *out = cls_native_new(args, nargs); return true; }
     if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
@@ -712,6 +721,7 @@ bool obj_native_attr(rt_val recv, const rt_name *n, rt_val *out)
 /* super().name read as a value */
 static bool cls_super_attr_fallback(rt_val self, const rt_name *n, rt_val *out)
 {
+    if (self.tag == RT_T_OBJ) return obj_native_attr(self, n, out);
     if (self.tag != RT_T_CLASS) return false;
     if (is_name(n, "__new__")) { *out = rt_val_func(&cls_fn_new); return true; }
     if (is_name(n, "__init__")) { *out = rt_bound_new(self, rt_val_func(&cls_fn_init)); return true; }
