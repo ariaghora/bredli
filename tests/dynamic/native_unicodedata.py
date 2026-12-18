@@ -119,7 +119,7 @@ for nm in lookup_names:
     print("lookup:", nm, [hex(ord(c)) for c in res])
 
 print("lookup-bytes:", repr(lookup(b"LATIN SMALL LETTER A")))
-print("lookup-mv:", repr(lookup(memoryview(b"GREEK SMALL LETTER PI"))))
+print("lookup-mv:", err_of(lookup, memoryview(b"GREEK SMALL LETTER PI")))
 
 # Round-trip name(lookup(n)) on algorithmic & non-algorithmic characters
 rt_cps = [0x0041, 0x00E9, 0x03B1, 0x3400, 0x4E00, 0x9FFF, 0xAC00, 0xAC01, 0xC544, 0xD7A3, 0xF900, 0x13460, 0x17000, 0x18B00, 0x1B170, 0x1F514, 0x20000, 0x2F800]

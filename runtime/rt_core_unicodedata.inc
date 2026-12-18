@@ -233,12 +233,7 @@ static rt_val ud_impl_lookup(const char *qual, int is_320, rt_val *a, int64_t n)
         src = (const char *)a[0].v.by->p;
         slen = a[0].v.by->len;
     } else if (a[0].tag == RT_T_MEMVIEW) {
-        if (!a[0].v.by->ro)
-            rt_fail("TypeError", "lookup() argument must be read-only bytes-like object, not memoryview");
-        if (by_strided(a[0]))
-            rt_fail("BufferError", "memoryview: underlying buffer is not C-contiguous");
-        src = (const char *)a[0].v.by->p;
-        slen = a[0].v.by->len;
+        rt_fail("TypeError", "lookup() argument must be read-only bytes-like object, not memoryview");
     } else if (a[0].tag == RT_T_BYTEARRAY) {
         rt_fail("TypeError", "lookup() argument must be read-only bytes-like object, not bytearray");
     } else {
