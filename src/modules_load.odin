@@ -978,7 +978,7 @@ ld_version_guard :: proc(cond: u32) -> int {
 			res := eq if op == .Eq else !eq
 			return 2 if res else 1
 		}
-		if (rhs.kind == .List_Display || rhs.kind == .Tuple_Display) && (op == .In || op == .Not_In) {
+		if (rhs.kind == .List_Display || rhs.kind == .Tuple_Display || rhs.kind == .Set_Display) && (op == .In || op == .Not_In) {
 			found := false
 			all_str := true
 			for item in list_get(rhs.a) {
@@ -1107,6 +1107,25 @@ ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
 				// non-folded if: abort if either branch assigns `nm`
 				if ld_assigns_name(list_get(sn.b), nm) || ld_assigns_name(list_get(sn.c), nm) {
 					return false
+				}
+			}
+		case .Try:
+			when ODIN_OS != .Windows {
+				tbody := list_get(sn.a)
+				if len(tbody) == 1 && nodes[tbody[0]].kind == .Import {
+					words := list_get(nodes[tbody[0]].a)
+					if len(words) == 2 {
+						mn := intern_get(words[0])
+						if mn == "msvcrt" || mn == "winreg" || mn == "_winapi" || mn == "nt" {
+							handlers := list_get(sn.b)
+							if len(handlers) == 1 {
+								if !ld_const_bool_name(mi, nm, list_get(nodes[handlers[0]].c), val) {
+									return false
+								}
+								break
+							}
+						}
+					}
 				}
 			}
 		}
