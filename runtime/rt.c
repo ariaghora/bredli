@@ -43,3 +43,4 @@
 #include "rt_core_eval.c"
 #include "rt_core_cmath.c"
 #include "rt_core_contextvars.c"
+#include "rt_core_string.c"
