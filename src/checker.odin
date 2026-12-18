@@ -1435,10 +1435,13 @@ ck_is_reserved :: proc(name: u32) -> bool {
 
 ck_check_reserved :: proc(name: u32, pos: u32, what: string) {
 	if ck_sys_imported && name == ck_nm.sys {
+		if ld_pos_is_lib_or_tp(pos) && (what == "declare parameter" || (ck_cur_func != 0 && (what == "assign to" || what == "use as a comprehension variable"))) {
+			return
+		}
 		fatal(pos, "cannot %s 'sys': it names the imported module sys, which cannot be rebound (only len(sys.argv), sys.argv[k] and sys.argv[k:...] with a literal k >= 1 are supported)", what)
 	}
 	if _, imported := ck_mod_aliases[name]; imported {
-		if ck_cur_func != 0 && (what == "assign to" || what == "use as a comprehension variable") && ld_pos_is_lib_or_tp(pos) {
+		if ld_pos_is_lib_or_tp(pos) && (what == "declare parameter" || (ck_cur_func != 0 && (what == "assign to" || what == "use as a comprehension variable"))) {
 			return
 		}
 		fatal(pos, "cannot %s '%s': it names an imported module", what, intern_get(name))
@@ -2544,7 +2547,20 @@ ck_argv_allowed: u32 // the `sys.argv` Attribute node that its parent form has j
 
 // The Name node is the module name `sys` (imported, so it can only be the module: ck_check_reserved forbids rebinding it).
 ck_is_sys_name :: proc(n: u32) -> bool {
-	return ck_sys_imported && nodes[n].kind == .Name && nodes[n].a == ck_nm.sys
+	if !ck_sys_imported || nodes[n].kind != .Name || nodes[n].a != ck_nm.sys {
+		return false
+	}
+	for i := len(ck_comp_vars) - 1; i >= 0; i -= 1 {
+		if ck_comp_vars[i][0] == ck_nm.sys {
+			return false
+		}
+	}
+	if ck_cur_func != 0 {
+		if _, is_local := ck_locals[ck_nm.sys]; is_local {
+			return false
+		}
+	}
+	return true
 }
 
 // The node is `sys.argv`.
@@ -3159,13 +3175,13 @@ ck_lookup :: proc(name: u32, pos: u32) -> u32 {
 			return ck_comp_vars[i][1]
 		}
 	}
-	if ck_sys_imported && name == ck_nm.sys {
-		fatal(pos, "'sys' can only be used as sys.<name> or as a module value: it cannot be assigned, called or deleted")
-	}
 	if ck_cur_func != 0 {
 		if sym, found := ck_locals[name]; found {
 			return sym
 		}
+	}
+	if ck_sys_imported && name == ck_nm.sys {
+		fatal(pos, "'sys' can only be used as sys.<name> or as a module value: it cannot be assigned, called or deleted")
 	}
 	if _, found := ck_mod_aliases[name]; found {
 		fatal(pos, "'%s' is an imported module: use it as %s.<name>, it is not a value", intern_get(name), intern_get(name))

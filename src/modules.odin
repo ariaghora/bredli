@@ -274,6 +274,11 @@ ck_module_alias_of :: proc(n: u32) -> (Ck_Mod_Alias, bool) {
 	if nodes[n].kind != .Name {
 		return {}, false
 	}
+	for i := len(ck_comp_vars) - 1; i >= 0; i -= 1 {
+		if ck_comp_vars[i][0] == nodes[n].a {
+			return {}, false
+		}
+	}
 	if ck_cur_func != 0 {
 		if _, is_local := ck_locals[nodes[n].a]; is_local {
 			return {}, false
