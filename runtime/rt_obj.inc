@@ -743,6 +743,7 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
     }
     if (is_name(n, "__class__")) { *out = rt_val_class(cls_meta(c)); return true; }
     if (is_name(n, "__dict__")) { *out = cls_dict_snapshot(c); return true; }
+    if (is_name(n, "__doc__")) { *out = rt_val_none(); return true; }
     if (is_name(n, "__module__")) { extern int rt_class_is_builtin(rt_class *c); *out = cstr_val(rt_class_is_builtin(c) ? "builtins" : "__main__"); return true; }
     if (is_name(n, "__bases__")) {
         int32_t nb = (c->nbases == 0 && c != &object_cls) ? 1 : c->nbases;
