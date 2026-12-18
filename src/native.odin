@@ -196,6 +196,16 @@ NATIVE_MODULES := [?]Native_Module {
 			"ENOSTR", "EPROTO", "ETIME", "EOPNOTSUPP", "ENOPOLICY", "ENOTRECOVERABLE", "EOWNERDEAD", "EQFULL", "ENOTCAPABLE",
 		},
 	},
+	{
+		name = "cmath",
+		exports = []string{
+			"acos", "acosh", "asin", "asinh", "atan", "atanh",
+			"cos", "cosh", "e", "exp", "inf", "infj",
+			"isclose", "isfinite", "isinf", "isnan",
+			"log", "log10", "nan", "nanj", "phase", "pi", "polar", "rect",
+			"sin", "sinh", "sqrt", "tan", "tanh", "tau",
+		},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
