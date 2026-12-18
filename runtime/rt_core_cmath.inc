@@ -11,7 +11,6 @@
 #define CM_PI_34    2.35619449019234492884698253745962716
 #define CM_LN2      0.69314718055994530941723212145817657
 #define CM_LN10     2.30258509299404568401799145468436421
-#define CM_HALF_E2  3.69452804946532511359573698899199370  /* 0.5 * exp(2.0) */
 
 #define CM_LARGE_DOUBLE      (DBL_MAX / 4.0)
 #define CM_SQRT_LARGE_DOUBLE 6.7039039649712985e+153       /* sqrt(DBL_MAX / 4.0) */
@@ -408,9 +407,10 @@ static rt_complex cm_c_cosh(rt_complex z)
     }
     rt_complex r;
     if (fabs(z.re) > CM_LOG_LARGE_DOUBLE) {
-        double l = exp(fabs(z.re) - 2.0);
-        r.re = (l * cos(z.im)) * CM_HALF_E2;
-        r.im = (copysign(l, z.re) * sin(z.im)) * CM_HALF_E2;
+        double ch = cosh(fabs(z.re) - 1.0);
+        double sh = sinh(fabs(z.re) - 1.0);
+        r.re = (ch * cos(z.im)) * CM_E;
+        r.im = (copysign(sh, z.re) * sin(z.im)) * CM_E;
     } else {
         r.re = cos(z.im) * cosh(z.re);
         r.im = sin(z.im) * sinh(z.re);
@@ -431,9 +431,10 @@ static rt_complex cm_c_sinh(rt_complex z)
     }
     rt_complex r;
     if (fabs(z.re) > CM_LOG_LARGE_DOUBLE) {
-        double l = exp(fabs(z.re) - 2.0);
-        r.re = (copysign(l, z.re) * cos(z.im)) * CM_HALF_E2;
-        r.im = (l * sin(z.im)) * CM_HALF_E2;
+        double ch = cosh(fabs(z.re) - 1.0);
+        double sh = sinh(fabs(z.re) - 1.0);
+        r.re = (copysign(sh, z.re) * cos(z.im)) * CM_E;
+        r.im = (ch * sin(z.im)) * CM_E;
     } else {
         r.re = cos(z.im) * sinh(z.re);
         r.im = sin(z.im) * cosh(z.re);
