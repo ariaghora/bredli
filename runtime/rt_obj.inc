@@ -743,6 +743,22 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
         if (m == &rt_type_dict && is_name(n, "fromkeys")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&dict_fn_fromkeys)); return true; }
         if (m == &rt_type_str && is_name(n, "maketrans")) { *out = rt_val_func(&str_fn_maketrans); return true; }
         if (rt_cls_ops && rt_cls_ops->pl_member(m, n, out)) return true;
+        if (!rt_cls_ops) {
+            int bt = -1, bf = 0;
+            if (m == &rt_type_list) bt = RT_T_LIST;
+            else if (m == &rt_type_dict) bt = RT_T_DICT;
+            else if (m == &rt_type_str) bt = RT_T_STR;
+            else if (m == &rt_type_tuple) bt = RT_T_TUPLE;
+            else if (m == &rt_type_set) bt = RT_T_SET;
+            else if (m == &rt_type_frozenset) { bt = RT_T_SET; bf = 1; }
+            else if (m == &rt_type_range) bt = RT_T_RANGE;
+            else if (m == &rt_type_bytes) bt = RT_T_BYTES;
+            else if (m == &rt_type_bytearray) bt = RT_T_BYTEARRAY;
+            else if (m == &rt_type_int) bt = RT_T_INT;
+            else if (m == &rt_type_float) bt = RT_T_FLOAT;
+            else if (m == &rt_type_complex) bt = RT_T_COMPLEX;
+            if (bt >= 0 && builtin_type_method_by_tag(bt, bf, n->s.p, out)) return true;
+        }
     }
     if (rt_builtin_class_attr(c, n, out)) return true;
     if (rt_cls_ops && rt_cls_ops->builtin_attr(c, n, out)) return true;

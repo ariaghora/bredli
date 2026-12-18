@@ -814,7 +814,7 @@ static rt_val comb_init_common(rt_val *a, int64_t n, rt_class *cls, int with_rep
     if (n != 3) rt_fail_fmt("TypeError", "%s() takes exactly 2 arguments (%lld given)", cls->name, (long long)(n - 1));
     if (!itl_is_int(a[2])) rt_fail("TypeError", "Expected int as r");
     int64_t r = a[2].v.i;
-    if (r < 0) rt_fail("ValueError", "r must be non-negative");
+    if (r < 0) rt_fail("ValueError", "r cannot be negative");
     rt_list *lst = rt_list_new();
     rt_iter it = rt_val_iter(a[1]);
     rt_val item;

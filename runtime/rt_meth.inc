@@ -133,7 +133,7 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
     X(maketrans) X(swapcase) X(symmetric_difference) X(symmetric_difference_update) X(title) X(translate) X(union)
 
 #define BM_DEFINE(id) \
-    static rt_val bm_##id##_thunk(rt_val *a, int64_t n) { return rt_val_call_method(a[0], #id, a + 1, n - 1); } \
+    static rt_val bm_##id##_thunk(rt_val *a, int64_t n) { if (n < 1) rt_fail("TypeError", "descriptor '" #id "' needs an argument"); return rt_val_call_method(a[0], #id, a + 1, n - 1); } \
     static rt_func bm_##id##_func = { bm_##id##_thunk, #id, -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL };
 BM_NAMES(BM_DEFINE)
 
@@ -156,6 +156,30 @@ int builtin_member(rt_val recv, const char *name, rt_val *out)
     const char *const *known = known_methods(recv);
     if (known && name_in(name, known)) return 2;
     return builtin_dunder(recv, name) ? 2 : 0;
+}
+
+bool builtin_type_method_by_tag(int tag, int frozen, const char *name, rt_val *out)
+{
+    const char *const *impl = NULL;
+    switch (tag) {
+    case RT_T_LIST: impl = list_impl; break;
+    case RT_T_DICT: impl = dict_impl; break;
+    case RT_T_STR: impl = str_impl; break;
+    case RT_T_TUPLE: impl = tuple_impl; break;
+    case RT_T_SET: impl = frozen ? frozenset_impl : set_impl; break;
+    case RT_T_RANGE: impl = range_impl; break;
+    case RT_T_BYTES: impl = bytes_impl; break;
+    case RT_T_BYTEARRAY: impl = bytearray_impl; break;
+    case RT_T_INT: impl = int_impl; break;
+    case RT_T_FLOAT: impl = float_impl; break;
+    case RT_T_COMPLEX: impl = complex_impl; break;
+    default: return false;
+    }
+    if (!name_in(name, impl)) return false;
+    rt_func *f = bm_find(name);
+    if (!f) return false;
+    *out = rt_val_func(f);
+    return true;
 }
 
 /* ---------- argument helpers ---------- */

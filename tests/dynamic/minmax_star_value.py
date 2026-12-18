@@ -6,8 +6,8 @@ print("min_star:", min(*xs))
 print("max_star:", max(*xs))
 
 words = ["pear", "fig", "apple", "kiwi"]
-print("min_star_key:", min(*words, key=len))
-print("max_star_key:", max(*words, key=len))
+print("min_star_key:", min(*words, key=lambda w: len(w)))
+print("max_star_key:", max(*words, key=lambda w: len(w)))
 
 empty = []
 print("min_default:", min(empty, default=-1))
