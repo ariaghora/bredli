@@ -978,8 +978,21 @@ ck_classify_slots :: proc() {
 	counts := make(map[u32]int, 16, context.temp_allocator)
 	defs := make(map[u32]int, 16, context.temp_allocator)
 	ck_count_bindings(nodes[module_root].a, &counts, &defs)
+	def_pos := make(map[u32]u32, 16, context.temp_allocator)
+	if ck_eval_globals {
+		for stmt in list_get(nodes[module_root].a) {
+			if nodes[stmt].kind == .Func_Def {
+				def_pos[nodes[stmt].a] = nodes[stmt].pos
+			}
+		}
+	}
 	for name, def_count in defs {
-		if def_count >= 1 && (counts[name] >= 2 || ck_slot_forced_all || ck_slot_forced[name]) {
+		eval_user := false
+		if ck_eval_globals && !ck_has_prefix(intern_get(name), "__canopy_") {
+			pos, has_pos := def_pos[name]
+			eval_user = has_pos && !(source_is_combined && ld_in_lib(path_at(pos)))
+		}
+		if def_count >= 1 && (counts[name] >= 2 || ck_slot_forced_all || ck_slot_forced[name] || eval_user) {
 			ck_slot_names[name] = true
 		}
 	}
@@ -1388,6 +1401,7 @@ ck_reset :: proc() {
 	clear(&ck_sym_tmpl)
 	clear(&ck_inst_of_sym_map)
 	clear(&ck_slot_names)
+	clear(&ck_eval_func_indices)
 	for i in 0 ..< len(ck_tmpls) {
 		t := &ck_tmpls[i]
 		t.sym = 0
@@ -2947,6 +2961,15 @@ ck_check_calls :: proc() {
 		for v, i in visited {
 			if v {
 				ran[i] = true
+			}
+		}
+	}
+	if !ck_eval_globals {
+		for fi in ck_eval_func_indices {
+			if fi >= 0 && fi < len(ran) && ran[fi] {
+				ck_eval_globals = true
+				ck_changed = true
+				break
 			}
 		}
 	}
@@ -5315,15 +5338,16 @@ ck_glob_write_names: map[u32]bool // module-level names that a constant-key glob
 ck_glob_read_any:    bool // a computed-key read exists
 ck_glob_write_any:   bool // a computed-key store exists
 ck_eval_globals:     bool // reachable eval()/exec() may read/write module globals
+ck_eval_func_indices: map[int]bool // ck_funcs indices containing default-globals eval()/exec()
 
 ck_mark_eval_globals :: proc() {
-	if !ck_eval_globals {
-		ck_eval_globals = true
-		ck_changed = true
-	}
-	if !ck_slot_forced_all {
-		ck_slot_forced_all = true
-		ck_changed = true
+	if ck_cur_func == 0 {
+		if !ck_eval_globals {
+			ck_eval_globals = true
+			ck_changed = true
+		}
+	} else {
+		ck_eval_func_indices[ck_cur_fi] = true
 	}
 }
 // ---------------------------------------------------------------------------
@@ -5353,6 +5377,7 @@ ck_class_prepare :: proc() {
 	ck_glob_read_names = make(map[u32]bool)
 	ck_glob_write_names = make(map[u32]bool)
 	ck_eval_globals = false
+	ck_eval_func_indices = make(map[int]bool)
 	ck_meth_ret = make(map[u32]Type_Id)
 	ck_init_name = intern("__init__")
 	clear(&classes)
@@ -6808,19 +6833,21 @@ ck_globals_subscript :: proc(n: u32, mode: Ck_Sub_Mode) -> Type_Id {
 ck_class_finish :: proc() {
 	for name, sym in ck_globals {
 		s := &symbols[sym]
+		eval_vis := ck_eval_globals && !ck_has_prefix(intern_get(name), "__canopy_") &&
+			!(source_is_combined && s.node != 0 && ld_in_lib(path_at(nodes[s.node].pos)))
 		if s.kind == .Class {
 			// registered when a read can address the class, or a computed store could (the runtime aborts a store that names it)
-			s.glob = GLOB_READ if ck_glob_read_any || ck_glob_read_names[name] || ck_glob_write_any || ck_eval_globals else 0
+			s.glob = GLOB_READ if ck_glob_read_any || ck_glob_read_names[name] || ck_glob_write_any || eval_vis else 0
 			continue
 		}
 		if s.kind != .Global && s.kind != .Func {
 			continue
 		}
 		bits: u8
-		if ck_glob_read_any || ck_glob_read_names[name] || ck_eval_globals {
+		if ck_glob_read_any || ck_glob_read_names[name] || eval_vis {
 			bits |= GLOB_READ
 		}
-		if ck_glob_write_any || ck_glob_write_names[name] || ck_eval_globals {
+		if ck_glob_write_any || ck_glob_write_names[name] || eval_vis {
 			bits |= GLOB_WRITE
 		}
 		s.glob = bits
@@ -6839,7 +6866,7 @@ ck_class_finish :: proc() {
 				if ck_glob_write_any {
 					fatal(nodes[s.node].pos, "the declared module variable '%s' cannot be replaced through globals() with a computed key: remove its annotation", intern_get(name))
 				}
-			} else if ck_eval_globals && s.type != TY_VALUE {
+			} else if eval_vis && s.type != TY_VALUE {
 				ck_force_value_sym(sym)
 				ck_changed = true
 			}
@@ -7461,7 +7488,8 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 			needs_glob := len(eargs) < 2 || nd.c != 0
 			if !needs_glob {
 				gt := nodes[eargs[1]].type
-				if gt == TY_NONE || gt == TY_VALUE || gt == TY_INVALID {
+				in_lib := source_is_combined && ld_in_lib(path_at(nd.pos))
+				if gt == TY_NONE || (!in_lib && (gt == TY_VALUE || gt == TY_INVALID)) {
 					needs_glob = true
 				}
 			}
