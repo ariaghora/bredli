@@ -724,6 +724,11 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
 {
     class_ready(c);
     if (rt_cls_ops && n->s.len == 8 && memcmp(n->s.p, "__dict__", 8) == 0) { *out = rt_cls_ops->dict_view(c); return true; }   /* found on type, before the namespace of the class */
+    if (n->s.len == 15 && memcmp(n->s.p, "__annotations__", 15) == 0) {
+        const ntab_ent *e = ntab_find((const ntab *)c->extra, n);
+        *out = e ? e->v : rt_val_dict(rt_dict_new());
+        return true;
+    }
     for (int32_t k = 0; k < c->nmro; k++) {
         rt_class *m = c->mro[k];
         for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].id == n && m->slots[i].set) { *out = m->slots[i].fn; return true; }
