@@ -17,6 +17,7 @@ TM_KW_CODEC := [?]string{"encoding", "errors"}
 TM_KW_HEX := [?]string{"sep", "bytes_per_sep"}
 TM_KW_TOBYTES := [?]string{"length", "byteorder", "signed"}
 TM_KW_FROMBYTES := [?]string{"bytes", "byteorder", "signed"}
+TM_KW_TRANSLATE := [?]string{"", "delete"}
 
 // The normalized form of a codec name: the one the runtime (by_norm in runtime/rt_bytes.inc) and CPython's encodings.normalize_encoding make,
 // each run of characters that are not letters, digits or '.' as one '_', lower case, none at the start or the end.

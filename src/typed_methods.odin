@@ -186,6 +186,9 @@ tm_kw_params :: proc(kind: Type_Kind, name: string) -> (params: []string, kw_onl
 	if (kind == .List || kind == .Value) && name == "sort" {
 		return TM_KW_SORT[:], true
 	}
+	if kind == .Value && name == "translate" {
+		return TM_KW_TRANSLATE[:], false
+	}
 	return nil, false
 }
 
