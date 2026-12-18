@@ -5675,7 +5675,7 @@ ck_collect_class :: proc(cid: int) {
 		#partial switch nd.kind {
 		case .Pass:
 		case .Expr_Stmt:
-			if nodes[nd.a].kind != .Str_Lit {
+			if nodes[nd.a].kind != .Str_Lit && !(nodes[nd.a].kind == .Name && nodes[nd.a].a == intern("Ellipsis")) {
 				fatal(nd.pos, "class bodies may only contain methods, pass and docstrings: this expression statement is not supported")
 			}
 		case .Func_Def:
