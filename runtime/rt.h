@@ -1077,6 +1077,7 @@ void rt_reg_mod__types(void);
 void rt_reg_mod__codecs(void);
 void rt_reg_mod__eval(void);
 void rt_reg_mod_cmath(void);
+void rt_reg_mod__contextvars(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
  * A generator function compiles to a factory and a resume function. The frame is `struct gf_N { rt_gen g; <the locals>; }` allocated with

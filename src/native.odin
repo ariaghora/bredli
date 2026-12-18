@@ -206,6 +206,11 @@ NATIVE_MODULES := [?]Native_Module {
 			"sin", "sinh", "sqrt", "tan", "tanh", "tau",
 		},
 	},
+	{
+		name = "_contextvars",
+		exports = []string{"ContextVar", "Context", "Token", "copy_context"},
+		methods = []string{"get", "set", "reset", "run", "copy", "items", "keys", "values", "name", "var", "old_value", "MISSING"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.

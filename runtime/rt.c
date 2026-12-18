@@ -42,3 +42,4 @@
 #include "rt_core_codecs.c"
 #include "rt_core_eval.c"
 #include "rt_core_cmath.c"
+#include "rt_core_contextvars.c"
