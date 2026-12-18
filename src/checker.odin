@@ -3276,7 +3276,7 @@ ck_has_prefix :: proc(s, p: string) -> bool {
 	return len(s) >= len(p) && s[:len(p)] == p
 }
 
-ck_lookup_opt :: proc(name: u32) -> (u32, bool) {
+ck_lookup_opt :: proc(name: u32, allow_import: bool = false) -> (u32, bool) {
 	for i := len(ck_comp_vars) - 1; i >= 0; i -= 1 {
 		if ck_comp_vars[i][0] == name {
 			return ck_comp_vars[i][1], true
@@ -3293,7 +3293,7 @@ ck_lookup_opt :: proc(name: u32) -> (u32, bool) {
 	if intern_get(name) == "object" {
 		return ck_object_symbol(name), true
 	}
-	if sym, ok := ck_eval_symbol(name); ok {
+	if sym, ok := ck_eval_symbol(name, allow_import); ok {
 		return sym, true
 	}
 	return 0, false
@@ -3420,7 +3420,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	if in_cbody {
 		text := intern_get(nd.a)
 		if !ck_has_prefix(text, "__canopy_") && nd.a != u32(Name_Id.Dunder_Name) && !(nd.a in ld_display_names) {
-			if _, found := ck_lookup_opt(nd.a); !found {
+			if _, found := ck_lookup_opt(nd.a, ld_pos_is_lib_or_tp(nd.pos)); !found {
 				ns_name := symbols[ck_cbody_ns_sym].name
 				ns_ref := node_add(Node{kind = .Name, pos = nd.pos, a = ns_name, b = ck_cbody_ns_sym, type = symbols[ck_cbody_ns_sym].type})
 				key_lit := node_add(Node{kind = .Str_Lit, pos = nd.pos, a = nd.a, type = TY_STR})
@@ -3433,7 +3433,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	}
 	if ld_pos_is_lib_or_tp(nd.pos) && !(ck_sys_imported && nd.a == ck_nm.sys) {
 		if _, is_mod := ck_mod_aliases[nd.a]; !is_mod {
-			if _, found := ck_lookup_opt(nd.a); !found {
+			if _, found := ck_lookup_opt(nd.a, true); !found {
 				text := intern_get(nd.a)
 				nodes[n].flags += {.Rt_Error}
 				ck_rt_errors[n] = Ck_Rt_Error{kind = "NameError", message = fmt.aprintf("name '%s' is not defined", text)}
@@ -5114,12 +5114,12 @@ ck_call :: proc(n: u32) -> Type_Id {
 		print_star := false
 		if callee.kind == .Name {
 			if ck_cbody_ns_sym != 0 && len(ck_comp_vars) == 0 {
-				if _, found := ck_lookup_opt(callee.a); !found {
+				if _, found := ck_lookup_opt(callee.a, ld_pos_is_lib_or_tp(callee.pos)); !found {
 					return ck_dynamic_call(n)
 				}
 			}
 			if ld_pos_is_lib_or_tp(callee.pos) {
-				if _, found := ck_lookup_opt(callee.a); !found {
+				if _, found := ck_lookup_opt(callee.a, true); !found {
 					return ck_dynamic_call(n)
 				}
 			}
@@ -5160,7 +5160,7 @@ ck_call :: proc(n: u32) -> Type_Id {
 		if ck_cbody_ns_sym != 0 && len(ck_comp_vars) == 0 {
 			text := intern_get(callee.a)
 			if !ck_has_prefix(text, "__canopy_") && !(callee.a in ld_display_names) {
-				if sym, found := ck_lookup_opt(callee.a); !found {
+				if sym, found := ck_lookup_opt(callee.a, ld_pos_is_lib_or_tp(callee.pos)); !found {
 					return ck_dynamic_call(n)
 				} else if symbols[sym].kind == .Func || symbols[sym].kind == .Class {
 					return ck_dynamic_call(n)
@@ -5168,7 +5168,7 @@ ck_call :: proc(n: u32) -> Type_Id {
 			}
 		}
 		if ld_pos_is_lib_or_tp(callee.pos) {
-			if _, found := ck_lookup_opt(callee.a); !found {
+			if _, found := ck_lookup_opt(callee.a, true); !found {
 				return ck_dynamic_call(n)
 			}
 		}
