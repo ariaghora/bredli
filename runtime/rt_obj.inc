@@ -1467,7 +1467,42 @@ static rt_val type_construct_slice(rt_val *a, int64_t n) {
     rt_raw_setattr(ov, rt_name_c("step"), step);
     return ov;
 }
-rt_class rt_type_slice = { .name = "slice", .construct = type_construct_slice, .ready = RT_CLS_BUILTIN };
+static rt_val slice_repr_fn(rt_val *a, int64_t n) {
+    (void)n;
+    rt_val s0, s1, s2;
+    if (!rt_slice_unpack(a[0], &s0, &s1, &s2)) return cstr_val("slice(None, None, None)");
+    rt_str r = { "slice(", 6 };
+    rt_str sep = { ", ", 2 };
+    rt_str end = { ")", 1 };
+    r = rt_str_concat(r, rt_val_repr(s0));
+    r = rt_str_concat(r, sep);
+    r = rt_str_concat(r, rt_val_repr(s1));
+    r = rt_str_concat(r, sep);
+    r = rt_str_concat(r, rt_val_repr(s2));
+    r = rt_str_concat(r, end);
+    return rt_val_str(r);
+}
+static rt_val slice_eq_fn(rt_val *a, int64_t n) {
+    if (n != 2) return rt_not_implemented();
+    rt_val a0, a1, a2, b0, b1, b2;
+    if (!rt_slice_unpack(a[0], &a0, &a1, &a2) || !rt_slice_unpack(a[1], &b0, &b1, &b2)) return rt_not_implemented();
+    return rt_val_bool(rt_val_eq(a0, b0) && rt_val_eq(a1, b1) && rt_val_eq(a2, b2));
+}
+static rt_val slice_hash_fn(rt_val *a, int64_t n) {
+    (void)n;
+    rt_val s[3];
+    if (!rt_slice_unpack(a[0], &s[0], &s[1], &s[2])) return rt_val_int(0);
+    return rt_val_int(rt_val_hash(rt_val_tuple(rt_tuple_from(3, s))));
+}
+static rt_func slice_f_repr = { .fn = slice_repr_fn, .name = "slice.__repr__", .nparams = -1 };
+static rt_func slice_f_eq = { .fn = slice_eq_fn, .name = "slice.__eq__", .nparams = -1 };
+static rt_func slice_f_hash = { .fn = slice_hash_fn, .name = "slice.__hash__", .nparams = -1 };
+static rt_slot slice_slots[] = {
+    { "__repr__", { RT_T_FUNC, { .fn = &slice_f_repr } }, 1, 0, NULL },
+    { "__eq__",   { RT_T_FUNC, { .fn = &slice_f_eq } },   1, 0, NULL },
+    { "__hash__", { RT_T_FUNC, { .fn = &slice_f_hash } }, 1, 0, NULL },
+};
+rt_class rt_type_slice = { .name = "slice", .slots = slice_slots, .nslots = 3, .construct = type_construct_slice, .ready = RT_CLS_BUILTIN };
 rt_val rt_slice_new(rt_val start, rt_val stop, rt_val step) {
     rt_val a[3] = { start, stop, step };
     return type_construct_slice(a, 3);
