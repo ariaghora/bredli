@@ -22,6 +22,7 @@ typedef struct EvNode EvNode;
 typedef struct EvScope EvScope;
 typedef struct EvCode EvCode;
 typedef struct EvFrame EvFrame;
+typedef struct EvBC EvBC;
 
 enum {
     EV_MODE_EVAL = 0,
@@ -1232,6 +1233,9 @@ typedef enum {
     EV_N_SETCOMP,
     EV_N_DICTCOMP,
     EV_N_GENEXP,
+    EV_N_YIELD,
+    EV_N_YIELD_FROM,
+    EV_N_AWAIT,
     /* Statements */
     EV_N_SUITE,
     EV_N_EXPR_STMT,
@@ -1248,8 +1252,10 @@ typedef enum {
     EV_N_IF,
     EV_N_WHILE,
     EV_N_FOR,
+    EV_N_ASYNC_FOR,
     EV_N_TRY,
     EV_N_WITH,
+    EV_N_ASYNC_WITH,
     EV_N_GLOBAL,
     EV_N_NONLOCAL,
     EV_N_FUNCDEF,
@@ -1550,6 +1556,8 @@ struct EvNode {
             int ndecos;
             EvScope *scope;
             int is_lambda;
+            int is_async;
+            EvBC *bc;           /* compiled resumable bytecode if generator/coroutine */
         } func;
         struct {
             const char *name;
@@ -1621,6 +1629,7 @@ static EvNode *ev_parse_stmt(EvParser *P);
 static EvNode *ev_parse_suite(EvParser *P);
 static void ev_parse_simple_stmts(EvParser *P, EvNodeVec *out);
 static EvNode *ev_parse_primary(EvParser *P);
+static EvNode *ev_parse_yield_expr(EvParser *P);
 static void ev_check_assign_target(EvParser *P, EvNode *t);
 
 static void ev_expect(EvParser *P, EvTokKind k, const char *msg)
@@ -2309,7 +2318,9 @@ static EvNode *ev_parse_atom(EvParser *P)
             return n;
         }
         if (P->lex.cur.kind == EV_TOK_YIELD) {
-            ev_not_impl("yield/generators in eval/exec are not implemented yet");
+            EvNode *yn = ev_parse_yield_expr(P);
+            ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+            return yn;
         }
         EvNode *first = ev_parse_star_expr(P);
         if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
@@ -2477,9 +2488,9 @@ static EvNode *ev_parse_atom(EvParser *P)
         }
     }
     case EV_TOK_YIELD:
-        ev_not_impl("yield/generators in eval/exec are not implemented yet");
+        return ev_parse_yield_expr(P);
     case EV_TOK_AWAIT:
-        ev_not_impl("async/await in eval/exec are not implemented yet");
+        ev_syntax_err(P->filename, t.line, "invalid syntax");
     default:
         ev_syntax_err(P->filename, t.line, "invalid syntax");
     }
@@ -2511,6 +2522,12 @@ static EvCallArg *ev_parse_call_args(EvParser *P, int *out_n)
             ev_lex_step(&P->lex);
             a->val = ev_parse_expr(P);
         } else {
+            if (P->lex.cur.kind == EV_TOK_YIELD) {
+                a->val = ev_parse_yield_expr(P);
+                len++;
+                if (!ev_match(P, EV_TOK_COMMA)) break;
+                continue;
+            }
             a->val = ev_parse_named_expr(P);
             if (P->lex.cur.kind == EV_TOK_FOR || P->lex.cur.kind == EV_TOK_ASYNC) {
                 if (len > 0) {
@@ -2615,9 +2632,39 @@ static EvNode *ev_parse_primary(EvParser *P)
 
 static EvNode *ev_parse_factor(EvParser *P);
 
+static EvNode *ev_parse_yield_expr(EvParser *P)
+{
+    int line = P->lex.cur.line;
+    ev_expect(P, EV_TOK_YIELD, "expected 'yield'");
+    if (ev_match(P, EV_TOK_FROM)) {
+        EvNode *n = ev_node(EV_N_YIELD_FROM, line);
+        n->u.op.a = ev_parse_expr(P);
+        return n;
+    }
+    EvNode *n = ev_node(EV_N_YIELD, line);
+    EvTokKind k = P->lex.cur.kind;
+    if (k != EV_TOK_NEWLINE && k != EV_TOK_SEMI && k != EV_TOK_EOF &&
+        k != EV_TOK_RPAREN && k != EV_TOK_RBRACK && k != EV_TOK_RBRACE && k != EV_TOK_ASSIGN) {
+        n->u.op.a = ev_parse_expr_list(P, 1, 0);
+    }
+    return n;
+}
+
+static EvNode *ev_parse_await_primary(EvParser *P)
+{
+    if (P->lex.cur.kind == EV_TOK_AWAIT) {
+        int line = P->lex.cur.line;
+        ev_lex_step(&P->lex);
+        EvNode *n = ev_node(EV_N_AWAIT, line);
+        n->u.op.a = ev_parse_primary(P);
+        return n;
+    }
+    return ev_parse_primary(P);
+}
+
 static EvNode *ev_parse_power(EvParser *P)
 {
-    EvNode *left = ev_parse_primary(P);
+    EvNode *left = ev_parse_await_primary(P);
     if (P->lex.cur.kind == EV_TOK_DSTAR) {
         int line = P->lex.cur.line;
         ev_lex_step(&P->lex);
@@ -3155,8 +3202,12 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
         n->u.imp.naliases = len;
         return n;
     }
-    case EV_TOK_YIELD:
-        ev_not_impl("yield/generators in eval/exec are not implemented yet");
+    case EV_TOK_YIELD: {
+        EvNode *yn = ev_parse_yield_expr(P);
+        EvNode *n = ev_node(EV_N_EXPR_STMT, t.line);
+        n->u.op.a = yn;
+        return n;
+    }
     default: {
         EvNode *first = ev_parse_expr_list(P, 1, 0);
         /* Annotated assignment: target: ann [= val] */
@@ -3165,7 +3216,7 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             EvNode *ann = ev_parse_expr(P);
             EvNode *val = NULL;
             if (ev_match(P, EV_TOK_ASSIGN)) {
-                val = ev_parse_expr_list(P, 1, 0);
+                val = (P->lex.cur.kind == EV_TOK_YIELD) ? ev_parse_yield_expr(P) : ev_parse_expr_list(P, 1, 0);
             }
             EvNode *n = ev_node(EV_N_ANNASSIGN, t.line);
             n->u.ann.target = first;
@@ -3180,7 +3231,7 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
                 ev_syntax_err(P->filename, t.line, "illegal expression for augmented assignment");
             }
             ev_lex_step(&P->lex);
-            EvNode *val = ev_parse_expr_list(P, 1, 0);
+            EvNode *val = (P->lex.cur.kind == EV_TOK_YIELD) ? ev_parse_yield_expr(P) : ev_parse_expr_list(P, 1, 0);
             EvNode *n = ev_node(EV_N_AUGASSIGN, t.line);
             n->u.aug.op = aug;
             n->u.aug.target = first;
@@ -3194,6 +3245,10 @@ static EvNode *ev_parse_simple_stmt(EvParser *P)
             ev_nvec_push(&targets, first);
             EvNode *rhs = NULL;
             while (ev_match(P, EV_TOK_ASSIGN)) {
+                if (P->lex.cur.kind == EV_TOK_YIELD) {
+                    rhs = ev_parse_yield_expr(P);
+                    break;
+                }
                 EvNode *next = ev_parse_expr_list(P, 1, 0);
                 if (P->lex.cur.kind == EV_TOK_ASSIGN) {
                     ev_check_assign_target(P, next);
@@ -3261,7 +3316,7 @@ static EvNode *ev_parse_suite(EvParser *P)
     return s;
 }
 
-static EvNode *ev_parse_funcdef(EvParser *P, EvNodeVec *decos)
+static EvNode *ev_parse_funcdef(EvParser *P, EvNodeVec *decos, int is_async)
 {
     int line = P->lex.cur.line;
     ev_expect(P, EV_TOK_DEF, "expected 'def'");
@@ -3284,6 +3339,7 @@ static EvNode *ev_parse_funcdef(EvParser *P, EvNodeVec *decos)
     n->u.func.decos = decos ? decos->items : NULL;
     n->u.func.ndecos = decos ? decos->len : 0;
     n->u.func.is_lambda = 0;
+    n->u.func.is_async = is_async;
     return n;
 }
 
@@ -3978,6 +4034,81 @@ static EvNode *ev_parse_match(EvParser *P)
     return n;
 }
 
+static EvNode *ev_parse_for_stmt(EvParser *P, int line, int is_async)
+{
+    ev_expect(P, EV_TOK_FOR, "expected 'for'");
+    EvNode *target = ev_parse_for_target(P);
+    ev_expect(P, EV_TOK_IN, "expected 'in' in for statement");
+    EvNode *iter = ev_parse_expr_list(P, 1, 0);
+    ev_expect(P, EV_TOK_COLON, "expected ':'");
+    EvNode *body = ev_parse_suite(P);
+    EvNode *orelse = NULL;
+    if (ev_match(P, EV_TOK_ELSE)) {
+        ev_expect(P, EV_TOK_COLON, "expected ':'");
+        orelse = ev_parse_suite(P);
+    }
+    EvNode *res = ev_node(is_async ? EV_N_ASYNC_FOR : EV_N_FOR, line);
+    res->u.forstmt.target = target;
+    res->u.forstmt.iter = iter;
+    res->u.forstmt.body = body;
+    res->u.forstmt.orelse = orelse;
+    return res;
+}
+
+static EvNode *ev_parse_with_stmt(EvParser *P, int line, int is_async)
+{
+    ev_expect(P, EV_TOK_WITH, "expected 'with'");
+    EvWithItem *items = NULL;
+    int ni = 0, cap = 0;
+    int paren_with = 0;
+    if (P->lex.cur.kind == EV_TOK_LPAREN) {
+        EvLexer saved = P->lex;
+        ev_lex_step(&P->lex);
+        int depth = 1;
+        int has_as_or_comma = 0;
+        while (P->lex.cur.kind != EV_TOK_EOF && depth > 0) {
+            if (P->lex.cur.kind == EV_TOK_LPAREN || P->lex.cur.kind == EV_TOK_LBRACK || P->lex.cur.kind == EV_TOK_LBRACE) depth++;
+            else if (P->lex.cur.kind == EV_TOK_RPAREN || P->lex.cur.kind == EV_TOK_RBRACK || P->lex.cur.kind == EV_TOK_RBRACE) depth--;
+            else if (depth == 1 && (P->lex.cur.kind == EV_TOK_AS || P->lex.cur.kind == EV_TOK_COMMA)) has_as_or_comma = 1;
+            ev_lex_step(&P->lex);
+        }
+        int followed_by_colon = (P->lex.cur.kind == EV_TOK_COLON);
+        P->lex = saved;
+        if (has_as_or_comma && followed_by_colon) {
+            ev_lex_step(&P->lex);
+            paren_with = 1;
+        }
+    }
+    for (;;) {
+        if (paren_with && P->lex.cur.kind == EV_TOK_RPAREN) break;
+        EvNode *ctx = ev_parse_expr(P);
+        EvNode *target = NULL;
+        if (ev_match(P, EV_TOK_AS)) {
+            target = ev_parse_expr(P);
+            ev_check_assign_target(P, target);
+        }
+        if (ni == cap) {
+            int ncap = cap ? cap * 2 : 2;
+            EvWithItem *nwi = (EvWithItem *)rt_alloc((size_t)ncap * sizeof(EvWithItem));
+            if (ni > 0) memcpy(nwi, items, (size_t)ni * sizeof(EvWithItem));
+            items = nwi;
+            cap = ncap;
+        }
+        items[ni].ctx = ctx;
+        items[ni].target = target;
+        ni++;
+        if (!ev_match(P, EV_TOK_COMMA)) break;
+    }
+    if (paren_with) ev_expect(P, EV_TOK_RPAREN, "expected ')'");
+    ev_expect(P, EV_TOK_COLON, "expected ':'");
+    EvNode *body = ev_parse_suite(P);
+    EvNode *res = ev_node(is_async ? EV_N_ASYNC_WITH : EV_N_WITH, line);
+    res->u.withstmt.items = items;
+    res->u.withstmt.nitems = ni;
+    res->u.withstmt.body = body;
+    return res;
+}
+
 static EvNode *ev_parse_stmt(EvParser *P)
 {
     rt_nest_enter();
@@ -3993,8 +4124,18 @@ static EvNode *ev_parse_stmt(EvParser *P)
 
     switch (t.kind) {
     case EV_TOK_ASYNC:
-        rt_nest_leave();
-        ev_not_impl("async/await in eval/exec are not implemented yet");
+        ev_lex_step(&P->lex);
+        if (P->lex.cur.kind == EV_TOK_DEF) {
+            res = ev_parse_funcdef(P, NULL, 1);
+        } else if (P->lex.cur.kind == EV_TOK_FOR) {
+            res = ev_parse_for_stmt(P, t.line, 1);
+        } else if (P->lex.cur.kind == EV_TOK_WITH) {
+            res = ev_parse_with_stmt(P, t.line, 1);
+        } else {
+            rt_nest_leave();
+            ev_syntax_err(P->filename, P->lex.cur.line, "expected 'def', 'for', or 'with' after 'async'");
+        }
+        break;
     case EV_TOK_IF:
         ev_lex_step(&P->lex);
         res = ev_parse_if_tail(P, t.line);
@@ -4016,52 +4157,7 @@ static EvNode *ev_parse_stmt(EvParser *P)
         break;
     }
     case EV_TOK_FOR: {
-        ev_lex_step(&P->lex);
-        int tline = P->lex.cur.line;
-        EvNode *first = NULL;
-        if (P->lex.cur.kind == EV_TOK_STAR) {
-            int sl = P->lex.cur.line;
-            ev_lex_step(&P->lex);
-            first = ev_node(EV_N_STARRED, sl);
-            first->u.op.a = ev_parse_primary(P);
-        } else {
-            first = ev_parse_primary(P);
-        }
-        EvNode *target = first;
-        if (P->lex.cur.kind == EV_TOK_COMMA) {
-            EvNodeVec tv = { NULL, 0, 0 };
-            ev_nvec_push(&tv, first);
-            while (ev_match(P, EV_TOK_COMMA)) {
-                if (P->lex.cur.kind == EV_TOK_IN) break;
-                if (P->lex.cur.kind == EV_TOK_STAR) {
-                    int sl = P->lex.cur.line;
-                    ev_lex_step(&P->lex);
-                    EvNode *sn = ev_node(EV_N_STARRED, sl);
-                    sn->u.op.a = ev_parse_primary(P);
-                    ev_nvec_push(&tv, sn);
-                } else {
-                    ev_nvec_push(&tv, ev_parse_primary(P));
-                }
-            }
-            target = ev_node(EV_N_TUPLE, tline);
-            target->u.seq.items = tv.items;
-            target->u.seq.len = tv.len;
-        }
-        ev_check_assign_target(P, target);
-        ev_expect(P, EV_TOK_IN, "expected 'in' in for statement");
-        EvNode *iter = ev_parse_expr_list(P, 1, 0);
-        ev_expect(P, EV_TOK_COLON, "expected ':'");
-        EvNode *body = ev_parse_suite(P);
-        EvNode *orelse = NULL;
-        if (ev_match(P, EV_TOK_ELSE)) {
-            ev_expect(P, EV_TOK_COLON, "expected ':'");
-            orelse = ev_parse_suite(P);
-        }
-        res = ev_node(EV_N_FOR, t.line);
-        res->u.forstmt.target = target;
-        res->u.forstmt.iter = iter;
-        res->u.forstmt.body = body;
-        res->u.forstmt.orelse = orelse;
+        res = ev_parse_for_stmt(P, t.line, 0);
         break;
     }
     case EV_TOK_TRY: {
@@ -4131,59 +4227,7 @@ static EvNode *ev_parse_stmt(EvParser *P)
         break;
     }
     case EV_TOK_WITH: {
-        ev_lex_step(&P->lex);
-        EvWithItem *items = NULL;
-        int ni = 0, cap = 0;
-        /* Handle parenthesized multi-item `with (a as x, b as y):` vs `with (expr):` */
-        int paren_with = 0;
-        if (P->lex.cur.kind == EV_TOK_LPAREN) {
-            /* Save lexer state to detect `with (ctx as x, ...):` cleanly; if no `as` or `,`
-             * inside parens, parse as normal expression. We parse inside parens directly if
-             * we check whether a `)` is immediately followed by `:`. */
-            EvLexer saved = P->lex;
-            ev_lex_step(&P->lex);
-            int depth = 1;
-            int has_as_or_comma = 0;
-            while (P->lex.cur.kind != EV_TOK_EOF && depth > 0) {
-                if (P->lex.cur.kind == EV_TOK_LPAREN || P->lex.cur.kind == EV_TOK_LBRACK || P->lex.cur.kind == EV_TOK_LBRACE) depth++;
-                else if (P->lex.cur.kind == EV_TOK_RPAREN || P->lex.cur.kind == EV_TOK_RBRACK || P->lex.cur.kind == EV_TOK_RBRACE) depth--;
-                else if (depth == 1 && (P->lex.cur.kind == EV_TOK_AS || P->lex.cur.kind == EV_TOK_COMMA)) has_as_or_comma = 1;
-                ev_lex_step(&P->lex);
-            }
-            int followed_by_colon = (P->lex.cur.kind == EV_TOK_COLON);
-            P->lex = saved;
-            if (has_as_or_comma && followed_by_colon) {
-                ev_lex_step(&P->lex);
-                paren_with = 1;
-            }
-        }
-        for (;;) {
-            if (paren_with && P->lex.cur.kind == EV_TOK_RPAREN) break;
-            EvNode *ctx = ev_parse_expr(P);
-            EvNode *target = NULL;
-            if (ev_match(P, EV_TOK_AS)) {
-                target = ev_parse_expr(P);
-                ev_check_assign_target(P, target);
-            }
-            if (ni == cap) {
-                int ncap = cap ? cap * 2 : 2;
-                EvWithItem *nwi = (EvWithItem *)rt_alloc((size_t)ncap * sizeof(EvWithItem));
-                if (ni > 0) memcpy(nwi, items, (size_t)ni * sizeof(EvWithItem));
-                items = nwi;
-                cap = ncap;
-            }
-            items[ni].ctx = ctx;
-            items[ni].target = target;
-            ni++;
-            if (!ev_match(P, EV_TOK_COMMA)) break;
-        }
-        if (paren_with) ev_expect(P, EV_TOK_RPAREN, "expected ')'");
-        ev_expect(P, EV_TOK_COLON, "expected ':'");
-        EvNode *body = ev_parse_suite(P);
-        res = ev_node(EV_N_WITH, t.line);
-        res->u.withstmt.items = items;
-        res->u.withstmt.nitems = ni;
-        res->u.withstmt.body = body;
+        res = ev_parse_with_stmt(P, t.line, 0);
         break;
     }
     case EV_TOK_AT: {
@@ -4193,19 +4237,19 @@ static EvNode *ev_parse_stmt(EvParser *P)
             ev_expect(P, EV_TOK_NEWLINE, "expected newline after decorator");
         }
         if (P->lex.cur.kind == EV_TOK_DEF) {
-            res = ev_parse_funcdef(P, &decos);
+            res = ev_parse_funcdef(P, &decos, 0);
         } else if (P->lex.cur.kind == EV_TOK_CLASS) {
             res = ev_parse_classdef(P, &decos);
         } else if (P->lex.cur.kind == EV_TOK_ASYNC) {
-            rt_nest_leave();
-            ev_not_impl("async/await in eval/exec are not implemented yet");
+            ev_lex_step(&P->lex);
+            res = ev_parse_funcdef(P, &decos, 1);
         } else {
             ev_syntax_err(P->filename, P->lex.cur.line, "expected 'def' or 'class' after decorator");
         }
         break;
     }
     case EV_TOK_DEF:
-        res = ev_parse_funcdef(P, NULL);
+        res = ev_parse_funcdef(P, NULL, 0);
         break;
     case EV_TOK_CLASS:
         res = ev_parse_classdef(P, NULL);
@@ -4315,6 +4359,10 @@ struct EvScope {
     int has_varkw;
     int needs_class_cell;
     int class_cell_slot;
+    int is_gen;
+    int is_async;
+    int has_yield_from;
+    int has_nonempty_return;
 };
 
 static EvScope *ev_scope_new(EvScopeKind kind, EvScope *parent, const char *filename, const char *name, const char *qualname)
@@ -4635,7 +4683,22 @@ static void ev_scope_collect(EvScope *sc, EvNode *n)
         for (int i = 0; i < n->u.seq.len; i++) ev_scope_collect(sc, n->u.seq.items[i]);
         break;
     case EV_N_EXPR_STMT:
+        ev_scope_collect(sc, n->u.op.a);
+        break;
     case EV_N_RETURN:
+        if (n->u.op.a) sc->has_nonempty_return = 1;
+        ev_scope_collect(sc, n->u.op.a);
+        break;
+    case EV_N_YIELD:
+        sc->is_gen = 1;
+        ev_scope_collect(sc, n->u.op.a);
+        break;
+    case EV_N_YIELD_FROM:
+        sc->is_gen = 1;
+        sc->has_yield_from = 1;
+        ev_scope_collect(sc, n->u.op.a);
+        break;
+    case EV_N_AWAIT:
         ev_scope_collect(sc, n->u.op.a);
         break;
     case EV_N_RAISE:
@@ -4678,6 +4741,7 @@ static void ev_scope_collect(EvScope *sc, EvNode *n)
         ev_scope_collect(sc, n->u.ifstmt.orelse);
         break;
     case EV_N_FOR:
+    case EV_N_ASYNC_FOR:
         ev_collect_target_binds(sc, n->u.forstmt.target);
         ev_scope_collect(sc, n->u.forstmt.iter);
         ev_scope_collect(sc, n->u.forstmt.body);
@@ -4696,6 +4760,7 @@ static void ev_scope_collect(EvScope *sc, EvNode *n)
         ev_scope_collect(sc, n->u.trystmt.finalbody);
         break;
     case EV_N_WITH:
+    case EV_N_ASYNC_WITH:
         for (int i = 0; i < n->u.withstmt.nitems; i++) {
             ev_scope_collect(sc, n->u.withstmt.items[i].ctx);
             ev_collect_target_binds(sc, n->u.withstmt.items[i].target);
@@ -4927,6 +4992,69 @@ static char *ev_make_qualname(EvScope *parent, const char *child)
 
 static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop);
 static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n);
+static EvBC *ev_bc_compile_func(EvNode *fn);
+
+static int ev_node_has_await(EvNode *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+    case EV_N_AWAIT:
+    case EV_N_ASYNC_FOR:
+    case EV_N_ASYNC_WITH:
+        return 1;
+    case EV_N_FUNCDEF:
+    case EV_N_LAMBDA:
+    case EV_N_CLASSDEF:
+    case EV_N_GENEXP:
+        return 0;
+    case EV_N_UNARY: case EV_N_STARRED: case EV_N_EXPR_STMT: case EV_N_RETURN:
+    case EV_N_YIELD: case EV_N_YIELD_FROM:
+        return ev_node_has_await(n->u.op.a);
+    case EV_N_BINOP: case EV_N_BOOLOP: case EV_N_RAISE: case EV_N_ASSERT:
+        return ev_node_has_await(n->u.op.a) || ev_node_has_await(n->u.op.b);
+    case EV_N_COMPARE:
+        if (ev_node_has_await(n->u.cmp.left)) return 1;
+        for (int i = 0; i < n->u.cmp.len; i++) if (ev_node_has_await(n->u.cmp.comparators[i])) return 1;
+        return 0;
+    case EV_N_IFEXP:
+        return ev_node_has_await(n->u.ifexp.cond) || ev_node_has_await(n->u.ifexp.body) || ev_node_has_await(n->u.ifexp.orelse);
+    case EV_N_WALRUS:
+        return ev_node_has_await(n->u.walrus.val);
+    case EV_N_ATTR:
+        return ev_node_has_await(n->u.attr.obj);
+    case EV_N_SUBSCRIPT:
+        return ev_node_has_await(n->u.sub.obj) || ev_node_has_await(n->u.sub.idx);
+    case EV_N_SLICE:
+        return ev_node_has_await(n->u.slice.lower) || ev_node_has_await(n->u.slice.upper) || ev_node_has_await(n->u.slice.step);
+    case EV_N_CALL:
+        if (ev_node_has_await(n->u.call.callee)) return 1;
+        for (int i = 0; i < n->u.call.nargs; i++) if (ev_node_has_await(n->u.call.args[i].val)) return 1;
+        return 0;
+    case EV_N_LIST: case EV_N_TUPLE: case EV_N_SET: case EV_N_SUITE: case EV_N_DEL:
+        for (int i = 0; i < n->u.seq.len; i++) if (ev_node_has_await(n->u.seq.items[i])) return 1;
+        return 0;
+    case EV_N_DICT:
+        for (int i = 0; i < n->u.dict.len; i++) {
+            if (ev_node_has_await(n->u.dict.entries[i].key) || ev_node_has_await(n->u.dict.entries[i].val)) return 1;
+        }
+        return 0;
+    case EV_N_JOINED_STR:
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            if (n->u.fstr.parts[i].is_expr &&
+                (ev_node_has_await(n->u.fstr.parts[i].expr) || ev_node_has_await(n->u.fstr.parts[i].spec))) return 1;
+        }
+        return 0;
+    case EV_N_LISTCOMP: case EV_N_SETCOMP: case EV_N_DICTCOMP:
+        if (n->u.comp.is_async || ev_node_has_await(n->u.comp.elt) || ev_node_has_await(n->u.comp.val)) return 1;
+        for (int i = 0; i < n->u.comp.nclauses; i++) {
+            if (ev_node_has_await(n->u.comp.clauses[i].iter)) return 1;
+            for (int j = 0; j < n->u.comp.clauses[i].nifs; j++) if (ev_node_has_await(n->u.comp.clauses[i].ifs[j])) return 1;
+        }
+        return 0;
+    default:
+        return 0;
+    }
+}
 
 static void ev_analyze_func_scope(EvScope *parent, EvNode *fn)
 {
@@ -4938,6 +5066,7 @@ static void ev_analyze_func_scope(EvScope *parent, EvNode *fn)
     child->nparams_kwonly = ps->nkwonly;
     child->has_varargs = (ps->varargs_idx >= 0);
     child->has_varkw = (ps->varkw_idx >= 0);
+    child->is_async = fn->u.func.is_async;
 
     /* Add parameters in canonical bind_sig slot order:
      * positional (posonly + regular), kwonly, *args, **kwargs */
@@ -4952,10 +5081,19 @@ static void ev_analyze_func_scope(EvScope *parent, EvNode *fn)
     int nparams_total = child->nlocals;
 
     ev_scope_collect(child, fn->u.func.body);
+    if (child->is_async && child->has_yield_from) {
+        ev_syntax_err(child->filename, fn->line, "'yield from' inside async function");
+    }
+    if (child->is_async && child->is_gen && child->has_nonempty_return) {
+        ev_syntax_err(child->filename, fn->line, "'return' with value in async generator");
+    }
     ev_scope_finalize_locals(child, nparams_total, fn->line);
     ev_scope_resolve(child, fn->u.func.body, 0);
     ev_scope_upgrade_cells(child, fn->u.func.body);
     fn->u.func.scope = child;
+    if (child->is_gen || child->is_async) {
+        fn->u.func.bc = ev_bc_compile_func(fn);
+    }
 }
 
 static void ev_analyze_class_scope(EvScope *parent, EvNode *cn)
@@ -4978,6 +5116,69 @@ static void ev_analyze_comp_scope(EvScope *parent, EvNode *cn)
 
     /* Outermost iterable is evaluated in parent scope */
     ev_scope_resolve(parent, cn->u.comp.clauses[0].iter, 0);
+
+    if (cn->kind == EV_N_GENEXP) {
+        /* Desugar generator expression into a compiled generator/async-generator function
+         * taking the eagerly evaluated outer iterator as parameter '.0'. */
+        int is_agen = cn->u.comp.is_async || ev_node_has_await(cn->u.comp.elt);
+        for (int i = 0; !is_agen && i < cn->u.comp.nclauses; i++) {
+            if (i > 0 && ev_node_has_await(cn->u.comp.clauses[i].iter)) is_agen = 1;
+            for (int j = 0; !is_agen && j < cn->u.comp.clauses[i].nifs; j++) {
+                if (ev_node_has_await(cn->u.comp.clauses[i].ifs[j])) is_agen = 1;
+            }
+        }
+        EvNode *yn = ev_node(EV_N_YIELD, cn->line);
+        yn->u.op.a = cn->u.comp.elt;
+        EvNode *inner = ev_node(EV_N_EXPR_STMT, cn->line);
+        inner->u.op.a = yn;
+        for (int i = cn->u.comp.nclauses - 1; i >= 0; i--) {
+            EvCompClause *cl = &cn->u.comp.clauses[i];
+            EvNode *body = inner;
+            for (int j = cl->nifs - 1; j >= 0; j--) {
+                EvNode *ifn = ev_node(EV_N_IF, cl->ifs[j]->line);
+                ifn->u.ifstmt.test = cl->ifs[j];
+                ifn->u.ifstmt.body = body;
+                body = ifn;
+            }
+            EvNode *fn = ev_node(cl->is_async ? EV_N_ASYNC_FOR : EV_N_FOR, cn->line);
+            fn->u.forstmt.target = cl->target;
+            fn->u.forstmt.iter = (i == 0) ? ev_name_node(".0", cn->line) : cl->iter;
+            fn->u.forstmt.body = body;
+            inner = fn;
+        }
+        EvNode *su = ev_node(EV_N_SUITE, cn->line);
+        EvNode **one = (EvNode **)rt_alloc(sizeof(EvNode *));
+        one[0] = inner;
+        su->u.seq.items = one;
+        su->u.seq.len = 1;
+
+        EvNode *gfn = ev_node(EV_N_FUNCDEF, cn->line);
+        gfn->u.func.name = "<genexpr>";
+        gfn->u.func.body = su;
+        gfn->u.func.is_async = is_agen;
+
+        child->is_gen = 1;
+        child->is_async = is_agen;
+        ev_scope_add_local(child, ".0");
+        for (int i = 0; i < cn->u.comp.nclauses; i++) {
+            ev_collect_target_binds(child, cn->u.comp.clauses[i].target);
+        }
+        ev_scope_resolve(child, su, 0);
+        ev_scope_upgrade_cells(child, su);
+        gfn->u.func.scope = child;
+        gfn->u.func.bc = ev_bc_compile_func(gfn);
+        cn->u.comp.scope = child;
+        cn->u.comp.gen_fn = gfn;
+        return;
+    }
+
+    /* Non-genexp comprehension: inherit async flag from enclosing function for `await`/`async for` checks */
+    EvScope *encl = parent;
+    while (encl && encl->kind == EV_SCOPE_COMP) encl = encl->parent;
+    if (encl) child->is_async = encl->is_async;
+    if (cn->u.comp.is_async && !child->is_async) {
+        ev_syntax_err(parent->filename, cn->line, "'async for' outside async function");
+    }
 
     /* Collect iteration target locals for all clauses */
     for (int i = 0; i < cn->u.comp.nclauses; i++) {
@@ -5144,6 +5345,10 @@ static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop)
         ev_scope_resolve(sc, n->u.ifstmt.orelse, in_loop);
         break;
     case EV_N_FOR:
+    case EV_N_ASYNC_FOR:
+        if (n->kind == EV_N_ASYNC_FOR && !sc->is_async) {
+            ev_syntax_err(sc->filename, n->line, "'async for' outside async function");
+        }
         ev_scope_resolve(sc, n->u.forstmt.target, in_loop);
         ev_scope_resolve(sc, n->u.forstmt.iter, in_loop);
         ev_scope_resolve(sc, n->u.forstmt.body, 1);
@@ -5160,6 +5365,10 @@ static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop)
         ev_scope_resolve(sc, n->u.trystmt.finalbody, in_loop);
         break;
     case EV_N_WITH:
+    case EV_N_ASYNC_WITH:
+        if (n->kind == EV_N_ASYNC_WITH && !sc->is_async) {
+            ev_syntax_err(sc->filename, n->line, "'async with' outside async function");
+        }
         for (int i = 0; i < n->u.withstmt.nitems; i++) {
             ev_scope_resolve(sc, n->u.withstmt.items[i].ctx, in_loop);
             ev_scope_resolve(sc, n->u.withstmt.items[i].target, in_loop);
@@ -5202,6 +5411,22 @@ static void ev_scope_resolve(EvScope *sc, EvNode *n, int in_loop)
         break;
     case EV_N_UNARY:
     case EV_N_STARRED:
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        break;
+    case EV_N_YIELD:
+    case EV_N_YIELD_FROM:
+        if (sc->kind != EV_SCOPE_FUNC && sc->kind != EV_SCOPE_COMP) {
+            ev_syntax_err(sc->filename, n->line, "'yield' outside function");
+        }
+        if (n->kind == EV_N_YIELD_FROM && sc->is_async) {
+            ev_syntax_err(sc->filename, n->line, "'yield from' inside async function");
+        }
+        ev_scope_resolve(sc, n->u.op.a, in_loop);
+        break;
+    case EV_N_AWAIT:
+        if (!sc->is_async) {
+            ev_syntax_err(sc->filename, n->line, "'await' outside async function");
+        }
         ev_scope_resolve(sc, n->u.op.a, in_loop);
         break;
     case EV_N_BINOP:
@@ -5293,6 +5518,9 @@ static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n)
     case EV_N_RETURN:
     case EV_N_UNARY:
     case EV_N_STARRED:
+    case EV_N_YIELD:
+    case EV_N_YIELD_FROM:
+    case EV_N_AWAIT:
         ev_scope_upgrade_cells(sc, n->u.op.a);
         break;
     case EV_N_RAISE:
@@ -5322,6 +5550,7 @@ static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n)
         ev_scope_upgrade_cells(sc, n->u.ifstmt.orelse);
         break;
     case EV_N_FOR:
+    case EV_N_ASYNC_FOR:
         ev_scope_upgrade_cells(sc, n->u.forstmt.target);
         ev_scope_upgrade_cells(sc, n->u.forstmt.iter);
         ev_scope_upgrade_cells(sc, n->u.forstmt.body);
@@ -5338,6 +5567,7 @@ static void ev_scope_upgrade_cells(EvScope *sc, EvNode *n)
         ev_scope_upgrade_cells(sc, n->u.trystmt.finalbody);
         break;
     case EV_N_WITH:
+    case EV_N_ASYNC_WITH:
         for (int i = 0; i < n->u.withstmt.nitems; i++) {
             ev_scope_upgrade_cells(sc, n->u.withstmt.items[i].ctx);
             ev_scope_upgrade_cells(sc, n->u.withstmt.items[i].target);
@@ -5718,6 +5948,21 @@ static rt_val ev_bi_iter(rt_val *a, int64_t n)
     rt_fail_fmt("TypeError", "iter expected at most 2 arguments, got %lld", (long long)n);
 }
 
+static rt_val ev_bi_aiter(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "aiter() takes exactly one argument (%lld given)", (long long)n);
+    return rt_aiter(a[0]);
+}
+
+static rt_val ev_bi_anext(rt_val *a, int64_t n)
+{
+    if (n == 1) return rt_anext(a[0]);
+    if (n == 2) {
+        rt_fail("NotImplementedError", "2-argument anext(ait, default) in eval/exec is not implemented yet");
+    }
+    rt_fail_fmt("TypeError", "anext expected at most 2 arguments, got %lld", (long long)n);
+}
+
 static rt_val ev_bi_next(rt_val *a, int64_t n)
 {
     if (n == 1) return rt_next_builtin(a[0], 0, rt_val_none());
@@ -6008,6 +6253,8 @@ static rt_val ev_builtins_dict_val(void)
     rt_dict_set(d, cstr_val("all"), rt_val_func(rt_func_new(ev_bi_all, "all", -1, 0, NULL)));
     rt_dict_set(d, cstr_val("iter"), rt_val_func(rt_func_new(ev_bi_iter, "iter", -1, 0, NULL)));
     rt_dict_set(d, cstr_val("next"), rt_val_func(rt_func_new(ev_bi_next, "next", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("aiter"), rt_val_func(rt_func_new(ev_bi_aiter, "aiter", -1, 0, NULL)));
+    rt_dict_set(d, cstr_val("anext"), rt_val_func(rt_func_new(ev_bi_anext, "anext", -1, 0, NULL)));
     rt_dict_set(d, cstr_val("reversed"), rt_val_func(rt_func_new(ev_bi_reversed, "reversed", -1, 0, NULL)));
     rt_dict_set(d, cstr_val("map"), rt_val_func(rt_func_new(ev_bi_map, "map", -1, 0, NULL)));
     rt_dict_set(d, cstr_val("filter"), rt_val_func(rt_func_new(ev_bi_filter, "filter", -1, 0, NULL)));
@@ -6485,11 +6732,20 @@ static rt_val ev_eval_call(EvFrame *F, rt_val callee, EvCallArg *args, int nargs
 
 /* ---- Functions & Closures -> Real Canopy rt_func ---- */
 
+static rt_val ev_spawn_gen(EvNode *fn, EvScope *sc, rt_val globals, rt_val builtins,
+                           rt_val *free_cells, rt_val *init_args, int64_t ninit_args);
+
 static rt_val ev_func_trampoline(rt_val *args, int64_t nargs)
 {
-    rt_enter();
     EvFuncEnv *fenv = (EvFuncEnv *)args[0].v.o;
     EvScope *sc = fenv->scope;
+
+    if (sc->is_gen || sc->is_async) {
+        return ev_spawn_gen(fenv->func_node, sc, fenv->globals, fenv->builtins,
+                            fenv->free_cells, args + 1, nargs - 1);
+    }
+
+    rt_enter();
 
     EvFrame frame;
     memset(&frame, 0, sizeof frame);
@@ -6658,7 +6914,19 @@ static void ev_eval_comp_clause(EvFrame *cf, EvNode *n, int cidx, rt_val first_i
 static rt_val ev_eval_comp(EvFrame *F, EvNode *n)
 {
     if (n->kind == EV_N_GENEXP) {
-        ev_not_impl("generator expressions in eval/exec are not implemented yet");
+        rt_val first_v = ev_eval_expr(F, n->u.comp.clauses[0].iter);
+        rt_val it_obj = n->u.comp.clauses[0].is_async ? rt_aiter(first_v) : rt_iter_builtin(first_v, 0, rt_val_none());
+        EvNode *gfn = n->u.comp.gen_fn;
+        EvScope *gsc = gfn->u.func.scope;
+        rt_val *frees = NULL;
+        if (gsc->nfrees > 0) {
+            frees = (rt_val *)rt_alloc((size_t)gsc->nfrees * sizeof(rt_val));
+            for (int i = 0; i < gsc->nfrees; i++) {
+                EvFreeSpec fs = gsc->frees[i];
+                frees[i] = fs.from_free ? F->frees[fs.parent_idx] : F->slots[fs.parent_idx];
+            }
+        }
+        return ev_spawn_gen(gfn, gsc, F->globals, F->builtins, frees, &it_obj, 1);
     }
     rt_val first_iter_v = ev_eval_expr(F, n->u.comp.clauses[0].iter);
     EvScope *sc = n->u.comp.scope;
@@ -7607,6 +7875,1941 @@ static EvRes ev_exec_suite(EvFrame *F, EvNode *suite)
         if (r.flow != EV_FLOW_NONE) return r;
     }
     return ev_res_none();
+}
+
+/* =========================================================================
+ * Stage 4b: Resumable Bytecode Compiler & VM (Generators, Coroutines, Async)
+ * ========================================================================= */
+
+typedef enum {
+    EV_OP_NOP = 0,
+    EV_OP_EVAL_EXPR,
+    EV_OP_EXEC_STMT,
+    EV_OP_PUSH_NONE,
+    EV_OP_PUSH_BOOL,
+    EV_OP_PUSH_EXC_CLS,
+    EV_OP_POP,
+    EV_OP_DUP,
+    EV_OP_DUP2,
+    EV_OP_ROT2,
+    EV_OP_ROT3,
+    EV_OP_ASSIGN_TARGET,
+    EV_OP_STORE_NAME,
+    EV_OP_LOAD_NAME,
+    EV_OP_UNARY,
+    EV_OP_BINOP,
+    EV_OP_AUGOP,
+    EV_OP_CMP,
+    EV_OP_GETATTR,
+    EV_OP_SETATTR,
+    EV_OP_GETITEM,
+    EV_OP_SETITEM,
+    EV_OP_SLICE_GET,
+    EV_OP_SLICE_SET,
+    EV_OP_BUILD_SLICE,
+    EV_OP_BUILD_LIST,
+    EV_OP_BUILD_TUPLE,
+    EV_OP_BUILD_SET,
+    EV_OP_BUILD_DICT,
+    EV_OP_LIST_APPEND,
+    EV_OP_LIST_EXTEND,
+    EV_OP_SET_ADD,
+    EV_OP_DICT_SET,
+    EV_OP_DICT_UPDATE,
+    EV_OP_CALL_STAR_EXTEND,
+    EV_OP_CALL_KW_SET,
+    EV_OP_CALL_KW_MERGE,
+    EV_OP_CALL_EX,
+    EV_OP_FORMAT_VAL,
+    EV_OP_STR_JOIN,
+    EV_OP_PUSH_STR_LIT,
+    EV_OP_JUMP,
+    EV_OP_JUMP_IF_FALSE,
+    EV_OP_JUMP_IF_TRUE,
+    EV_OP_JUMP_IF_FALSE_OR_POP,
+    EV_OP_JUMP_IF_TRUE_OR_POP,
+    EV_OP_GET_ITER,
+    EV_OP_FOR_ITER,
+    EV_OP_PUSH_LOOP,
+    EV_OP_POP_BLOCK,
+    EV_OP_UNWIND_JUMP,
+    EV_OP_PUSH_TRY,
+    EV_OP_PUSH_FINALLY,
+    EV_OP_FINALLY_ENTER_NORMAL,
+    EV_OP_END_FINALLY,
+    EV_OP_EXC_MATCH,
+    EV_OP_ENTER_HANDLER,
+    EV_OP_EXIT_HANDLER,
+    EV_OP_RAISE,
+    EV_OP_RAISE_TOP_AGAIN,
+    EV_OP_WITH_ENTER,
+    EV_OP_WITH_AENTER,
+    EV_OP_PUSH_WITH,
+    EV_OP_WITH_LEAVE_NORMAL,
+    EV_OP_WITH_EXIT_NONE,
+    EV_OP_WITH_AEXIT_NONE,
+    EV_OP_WITH_EXIT_EXC,
+    EV_OP_WITH_AEXIT_EXC,
+    EV_OP_AITER,
+    EV_OP_ANEXT,
+    EV_OP_MATCH_PAT,
+    EV_OP_ASSERT_FAIL,
+    EV_OP_YIELD,
+    EV_OP_YIELD_AGEN,
+    EV_OP_START_YIELD_FROM,
+    EV_OP_START_AWAIT,
+    EV_OP_STEP_SUBITER,
+    EV_OP_RETURN,
+    EV_OP_COMP_PUSH_FRAME,
+    EV_OP_COMP_POP_FRAME
+} EvOpCode;
+
+typedef struct {
+    EvOpCode op;
+    int arg;
+    int arg2;
+} EvInsn;
+
+struct EvBC {
+    EvInsn *code;
+    int len, cap;
+    EvNode **nodes;
+    int nnodes, cap_nodes;
+    EvPattern **pats;
+    int npats, cap_pats;
+    const char **strs;
+    size_t *str_lens;
+    int nstrs, cap_strs;
+    int is_async;
+    int is_gen;
+};
+
+typedef struct {
+    int *break_patches;
+    int nbreaks, cap_breaks;
+    int cont_ip;
+    int loop_depth;
+} EvBCLoop;
+
+typedef struct {
+    EvBC *bc;
+    EvBCLoop loops[64];
+    int nloops;
+} EvBCBuilder;
+
+static int ev_bc_emit(EvBCBuilder *B, EvOpCode op, int arg, int arg2)
+{
+    EvBC *bc = B->bc;
+    if (bc->len == bc->cap) {
+        int ncap = bc->cap ? bc->cap * 2 : 32;
+        EvInsn *ni = (EvInsn *)rt_alloc((size_t)ncap * sizeof(EvInsn));
+        if (bc->len > 0) memcpy(ni, bc->code, (size_t)bc->len * sizeof(EvInsn));
+        bc->code = ni;
+        bc->cap = ncap;
+    }
+    int idx = bc->len++;
+    bc->code[idx].op = op;
+    bc->code[idx].arg = arg;
+    bc->code[idx].arg2 = arg2;
+    return idx;
+}
+
+static int ev_bc_add_node(EvBCBuilder *B, EvNode *n)
+{
+    EvBC *bc = B->bc;
+    if (bc->nnodes == bc->cap_nodes) {
+        int ncap = bc->cap_nodes ? bc->cap_nodes * 2 : 16;
+        EvNode **nn = (EvNode **)rt_alloc((size_t)ncap * sizeof(EvNode *));
+        if (bc->nnodes > 0) memcpy(nn, bc->nodes, (size_t)bc->nnodes * sizeof(EvNode *));
+        bc->nodes = nn;
+        bc->cap_nodes = ncap;
+    }
+    bc->nodes[bc->nnodes] = n;
+    return bc->nnodes++;
+}
+
+static int ev_bc_add_pat(EvBCBuilder *B, EvPattern *p)
+{
+    EvBC *bc = B->bc;
+    if (bc->npats == bc->cap_pats) {
+        int ncap = bc->cap_pats ? bc->cap_pats * 2 : 8;
+        EvPattern **np = (EvPattern **)rt_alloc((size_t)ncap * sizeof(EvPattern *));
+        if (bc->npats > 0) memcpy(np, bc->pats, (size_t)bc->npats * sizeof(EvPattern *));
+        bc->pats = np;
+        bc->cap_pats = ncap;
+    }
+    bc->pats[bc->npats] = p;
+    return bc->npats++;
+}
+
+static int ev_bc_add_str(EvBCBuilder *B, const char *s, size_t len)
+{
+    EvBC *bc = B->bc;
+    if (bc->nstrs == bc->cap_strs) {
+        int ncap = bc->cap_strs ? bc->cap_strs * 2 : 16;
+        const char **ns = (const char **)rt_alloc((size_t)ncap * sizeof(const char *));
+        size_t *nl = (size_t *)rt_alloc_atomic((size_t)ncap * sizeof(size_t));
+        if (bc->nstrs > 0) {
+            memcpy(ns, bc->strs, (size_t)bc->nstrs * sizeof(const char *));
+            memcpy(nl, bc->str_lens, (size_t)bc->nstrs * sizeof(size_t));
+        }
+        bc->strs = ns;
+        bc->str_lens = nl;
+        bc->cap_strs = ncap;
+    }
+    bc->strs[bc->nstrs] = s;
+    bc->str_lens[bc->nstrs] = len;
+    return bc->nstrs++;
+}
+
+static void ev_bc_patch(EvBCBuilder *B, int insn_idx, int target_ip)
+{
+    B->bc->code[insn_idx].arg = target_ip;
+}
+
+static void ev_bc_push_loop_ctx(EvBCBuilder *B, int cont_ip)
+{
+    if (B->nloops >= 64) rt_fail("SyntaxError", "too many nested loops");
+    EvBCLoop *L = &B->loops[B->nloops];
+    memset(L, 0, sizeof *L);
+    L->cont_ip = cont_ip;
+    L->loop_depth = B->nloops + 1;
+    B->nloops++;
+}
+
+static void ev_bc_add_break_patch(EvBCBuilder *B, int insn_idx)
+{
+    EvBCLoop *L = &B->loops[B->nloops - 1];
+    if (L->nbreaks == L->cap_breaks) {
+        int ncap = L->cap_breaks ? L->cap_breaks * 2 : 4;
+        int *nb = (int *)rt_alloc_atomic((size_t)ncap * sizeof(int));
+        if (L->nbreaks > 0) memcpy(nb, L->break_patches, (size_t)L->nbreaks * sizeof(int));
+        L->break_patches = nb;
+        L->cap_breaks = ncap;
+    }
+    L->break_patches[L->nbreaks++] = insn_idx;
+}
+
+static void ev_bc_pop_loop_ctx(EvBCBuilder *B, int break_target_ip)
+{
+    EvBCLoop *L = &B->loops[--B->nloops];
+    for (int i = 0; i < L->nbreaks; i++) {
+        ev_bc_patch(B, L->break_patches[i], break_target_ip);
+    }
+}
+
+static int ev_node_suspends(EvNode *n)
+{
+    if (!n) return 0;
+    switch (n->kind) {
+    case EV_N_YIELD:
+    case EV_N_YIELD_FROM:
+    case EV_N_AWAIT:
+    case EV_N_ASYNC_FOR:
+    case EV_N_ASYNC_WITH:
+        return 1;
+    case EV_N_FUNCDEF:
+    case EV_N_LAMBDA:
+    case EV_N_CLASSDEF:
+    case EV_N_GENEXP:
+        return 0;
+    case EV_N_UNARY: case EV_N_STARRED: case EV_N_EXPR_STMT: case EV_N_RETURN:
+        return ev_node_suspends(n->u.op.a);
+    case EV_N_BINOP: case EV_N_BOOLOP: case EV_N_RAISE: case EV_N_ASSERT:
+        return ev_node_suspends(n->u.op.a) || ev_node_suspends(n->u.op.b);
+    case EV_N_COMPARE:
+        if (ev_node_suspends(n->u.cmp.left)) return 1;
+        for (int i = 0; i < n->u.cmp.len; i++) if (ev_node_suspends(n->u.cmp.comparators[i])) return 1;
+        return 0;
+    case EV_N_IFEXP:
+        return ev_node_suspends(n->u.ifexp.cond) || ev_node_suspends(n->u.ifexp.body) || ev_node_suspends(n->u.ifexp.orelse);
+    case EV_N_WALRUS:
+        return ev_node_suspends(n->u.walrus.val);
+    case EV_N_ATTR:
+        return ev_node_suspends(n->u.attr.obj);
+    case EV_N_SUBSCRIPT:
+        return ev_node_suspends(n->u.sub.obj) || ev_node_suspends(n->u.sub.idx);
+    case EV_N_SLICE:
+        return ev_node_suspends(n->u.slice.lower) || ev_node_suspends(n->u.slice.upper) || ev_node_suspends(n->u.slice.step);
+    case EV_N_CALL:
+        if (ev_node_suspends(n->u.call.callee)) return 1;
+        for (int i = 0; i < n->u.call.nargs; i++) if (ev_node_suspends(n->u.call.args[i].val)) return 1;
+        return 0;
+    case EV_N_LIST: case EV_N_TUPLE: case EV_N_SET: case EV_N_SUITE: case EV_N_DEL:
+        for (int i = 0; i < n->u.seq.len; i++) if (ev_node_suspends(n->u.seq.items[i])) return 1;
+        return 0;
+    case EV_N_DICT:
+        for (int i = 0; i < n->u.dict.len; i++) {
+            if (ev_node_suspends(n->u.dict.entries[i].key) || ev_node_suspends(n->u.dict.entries[i].val)) return 1;
+        }
+        return 0;
+    case EV_N_JOINED_STR:
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            if (n->u.fstr.parts[i].is_expr &&
+                (ev_node_suspends(n->u.fstr.parts[i].expr) || ev_node_suspends(n->u.fstr.parts[i].spec))) return 1;
+        }
+        return 0;
+    case EV_N_LISTCOMP: case EV_N_SETCOMP: case EV_N_DICTCOMP:
+        if (n->u.comp.is_async || ev_node_suspends(n->u.comp.elt) || ev_node_suspends(n->u.comp.val)) return 1;
+        for (int i = 0; i < n->u.comp.nclauses; i++) {
+            if (ev_node_suspends(n->u.comp.clauses[i].iter)) return 1;
+            for (int j = 0; j < n->u.comp.clauses[i].nifs; j++) if (ev_node_suspends(n->u.comp.clauses[i].ifs[j])) return 1;
+        }
+        return 0;
+    case EV_N_ASSIGN:
+        if (ev_node_suspends(n->u.assign.val)) return 1;
+        for (int i = 0; i < n->u.assign.ntargets; i++) if (ev_node_suspends(n->u.assign.targets[i])) return 1;
+        return 0;
+    case EV_N_AUGASSIGN:
+        return ev_node_suspends(n->u.aug.target) || ev_node_suspends(n->u.aug.val);
+    case EV_N_ANNASSIGN:
+        return ev_node_suspends(n->u.ann.val) || ev_node_suspends(n->u.ann.ann);
+    default:
+        return 0;
+    }
+}
+
+static void ev_bc_compile_expr(EvBCBuilder *B, EvNode *n);
+static void ev_bc_compile_stmt(EvBCBuilder *B, EvNode *n);
+static void ev_bc_compile_suite(EvBCBuilder *B, EvNode *suite);
+
+static void ev_bc_compile_index(EvBCBuilder *B, EvNode *idx)
+{
+    if (idx->kind == EV_N_SLICE) {
+        if (idx->u.slice.lower) ev_bc_compile_expr(B, idx->u.slice.lower);
+        else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        if (idx->u.slice.upper) ev_bc_compile_expr(B, idx->u.slice.upper);
+        else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        if (idx->u.slice.step) ev_bc_compile_expr(B, idx->u.slice.step);
+        else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        ev_bc_emit(B, EV_OP_BUILD_SLICE, 0, 0);
+        return;
+    }
+    if (idx->kind == EV_N_TUPLE) {
+        for (int i = 0; i < idx->u.seq.len; i++) ev_bc_compile_index(B, idx->u.seq.items[i]);
+        ev_bc_emit(B, EV_OP_BUILD_TUPLE, idx->u.seq.len, 0);
+        return;
+    }
+    ev_bc_compile_expr(B, idx);
+}
+
+static void ev_bc_compile_comp_clause(EvBCBuilder *B, EvNode *n, int cidx, int accum_depth)
+{
+    EvCompClause *cl = &n->u.comp.clauses[cidx];
+    if (cl->is_async) {
+        if (cidx > 0) ev_bc_compile_expr(B, cl->iter);
+        ev_bc_emit(B, EV_OP_AITER, 0, 0);
+        int loop_top = B->bc->len;
+        int j_catch = ev_bc_emit(B, EV_OP_PUSH_TRY, 0, 0);
+        ev_bc_emit(B, EV_OP_ANEXT, 0, 0);
+        ev_bc_emit(B, EV_OP_START_AWAIT, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+        ev_bc_emit(B, EV_OP_POP_BLOCK, 0, 0);
+        ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, cl->target), 0);
+        int *skip_jumps = cl->nifs > 0 ? (int *)rt_alloc_atomic((size_t)cl->nifs * sizeof(int)) : NULL;
+        for (int j = 0; j < cl->nifs; j++) {
+            ev_bc_compile_expr(B, cl->ifs[j]);
+            skip_jumps[j] = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        }
+        if (cidx + 1 < n->u.comp.nclauses) {
+            ev_bc_compile_comp_clause(B, n, cidx + 1, accum_depth + 1);
+        } else if (n->kind == EV_N_LISTCOMP) {
+            ev_bc_compile_expr(B, n->u.comp.elt);
+            ev_bc_emit(B, EV_OP_LIST_APPEND, accum_depth + 2, 0);
+        } else if (n->kind == EV_N_SETCOMP) {
+            ev_bc_compile_expr(B, n->u.comp.elt);
+            ev_bc_emit(B, EV_OP_SET_ADD, accum_depth + 2, 0);
+        } else if (n->kind == EV_N_DICTCOMP) {
+            ev_bc_compile_expr(B, n->u.comp.elt);
+            ev_bc_compile_expr(B, n->u.comp.val);
+            ev_bc_emit(B, EV_OP_DICT_SET, accum_depth + 3, 0);
+        }
+        for (int j = 0; j < cl->nifs; j++) ev_bc_patch(B, skip_jumps[j], B->bc->len);
+        ev_bc_emit(B, EV_OP_JUMP, loop_top, 0);
+        ev_bc_patch(B, j_catch, B->bc->len);
+        ev_bc_emit(B, EV_OP_DUP, 0, 0);
+        ev_bc_emit(B, EV_OP_PUSH_EXC_CLS, 0, 0);
+        ev_bc_emit(B, EV_OP_EXC_MATCH, 0, 0);
+        int j_rethrow = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+        int j_done = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+        ev_bc_patch(B, j_rethrow, B->bc->len);
+        ev_bc_emit(B, EV_OP_RAISE_TOP_AGAIN, 0, 0);
+        ev_bc_patch(B, j_done, B->bc->len);
+    } else {
+        if (cidx > 0) ev_bc_compile_expr(B, cl->iter);
+        ev_bc_emit(B, EV_OP_GET_ITER, 0, 0);
+        int loop_top = B->bc->len;
+        int j_end = ev_bc_emit(B, EV_OP_FOR_ITER, 0, 0);
+        ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, cl->target), 0);
+        int *skip_jumps = cl->nifs > 0 ? (int *)rt_alloc_atomic((size_t)cl->nifs * sizeof(int)) : NULL;
+        for (int j = 0; j < cl->nifs; j++) {
+            ev_bc_compile_expr(B, cl->ifs[j]);
+            skip_jumps[j] = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        }
+        if (cidx + 1 < n->u.comp.nclauses) {
+            ev_bc_compile_comp_clause(B, n, cidx + 1, accum_depth);
+        } else if (n->kind == EV_N_LISTCOMP) {
+            ev_bc_compile_expr(B, n->u.comp.elt);
+            ev_bc_emit(B, EV_OP_LIST_APPEND, accum_depth + 1, 0);
+        } else if (n->kind == EV_N_SETCOMP) {
+            ev_bc_compile_expr(B, n->u.comp.elt);
+            ev_bc_emit(B, EV_OP_SET_ADD, accum_depth + 1, 0);
+        } else if (n->kind == EV_N_DICTCOMP) {
+            ev_bc_compile_expr(B, n->u.comp.elt);
+            ev_bc_compile_expr(B, n->u.comp.val);
+            ev_bc_emit(B, EV_OP_DICT_SET, accum_depth + 2, 0);
+        }
+        for (int j = 0; j < cl->nifs; j++) ev_bc_patch(B, skip_jumps[j], B->bc->len);
+        ev_bc_emit(B, EV_OP_JUMP, loop_top, 0);
+        ev_bc_patch(B, j_end, B->bc->len);
+    }
+}
+
+static void ev_bc_compile_expr(EvBCBuilder *B, EvNode *n)
+{
+    if (!n) {
+        ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        return;
+    }
+    if (!ev_node_suspends(n)) {
+        ev_bc_emit(B, EV_OP_EVAL_EXPR, ev_bc_add_node(B, n), 0);
+        return;
+    }
+    switch (n->kind) {
+    case EV_N_YIELD:
+        if (n->u.op.a) ev_bc_compile_expr(B, n->u.op.a);
+        else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        ev_bc_emit(B, (B->bc->is_async && B->bc->is_gen) ? EV_OP_YIELD_AGEN : EV_OP_YIELD, 0, 0);
+        return;
+    case EV_N_YIELD_FROM:
+        ev_bc_compile_expr(B, n->u.op.a);
+        ev_bc_emit(B, EV_OP_START_YIELD_FROM, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+        return;
+    case EV_N_AWAIT:
+        ev_bc_compile_expr(B, n->u.op.a);
+        ev_bc_emit(B, EV_OP_START_AWAIT, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+        return;
+    case EV_N_UNARY:
+        ev_bc_compile_expr(B, n->u.op.a);
+        ev_bc_emit(B, EV_OP_UNARY, (int)n->u.op.op, 0);
+        return;
+    case EV_N_BINOP:
+        ev_bc_compile_expr(B, n->u.op.a);
+        ev_bc_compile_expr(B, n->u.op.b);
+        ev_bc_emit(B, EV_OP_BINOP, (int)n->u.op.op, 0);
+        return;
+    case EV_N_BOOLOP: {
+        ev_bc_compile_expr(B, n->u.op.a);
+        int j = ev_bc_emit(B, n->u.op.op == EV_OP_AND ? EV_OP_JUMP_IF_FALSE_OR_POP : EV_OP_JUMP_IF_TRUE_OR_POP, 0, 0);
+        ev_bc_compile_expr(B, n->u.op.b);
+        ev_bc_patch(B, j, B->bc->len);
+        return;
+    }
+    case EV_N_COMPARE: {
+        ev_bc_compile_expr(B, n->u.cmp.left);
+        int ncmp = n->u.cmp.len;
+        int *fail_js = ncmp > 1 ? (int *)rt_alloc_atomic((size_t)(ncmp - 1) * sizeof(int)) : NULL;
+        for (int i = 0; i < ncmp; i++) {
+            ev_bc_compile_expr(B, n->u.cmp.comparators[i]);
+            if (i + 1 < ncmp) {
+                ev_bc_emit(B, EV_OP_DUP, 0, 0);
+                ev_bc_emit(B, EV_OP_ROT3, 0, 0);
+                ev_bc_emit(B, EV_OP_CMP, (int)n->u.cmp.ops[i], 0);
+                fail_js[i] = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+            } else {
+                ev_bc_emit(B, EV_OP_CMP, (int)n->u.cmp.ops[i], 0);
+            }
+        }
+        if (ncmp > 1) {
+            int j_end = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+            int fail_ip = B->bc->len;
+            for (int i = 0; i < ncmp - 1; i++) ev_bc_patch(B, fail_js[i], fail_ip);
+            ev_bc_emit(B, EV_OP_POP, 0, 0);
+            ev_bc_emit(B, EV_OP_PUSH_BOOL, 0, 0);
+            ev_bc_patch(B, j_end, B->bc->len);
+        }
+        return;
+    }
+    case EV_N_IFEXP: {
+        ev_bc_compile_expr(B, n->u.ifexp.cond);
+        int j_else = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        ev_bc_compile_expr(B, n->u.ifexp.body);
+        int j_end = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+        ev_bc_patch(B, j_else, B->bc->len);
+        ev_bc_compile_expr(B, n->u.ifexp.orelse);
+        ev_bc_patch(B, j_end, B->bc->len);
+        return;
+    }
+    case EV_N_WALRUS:
+        ev_bc_compile_expr(B, n->u.walrus.val);
+        ev_bc_emit(B, EV_OP_STORE_NAME, ev_bc_add_node(B, n->u.walrus.target), 0);
+        return;
+    case EV_N_ATTR:
+        ev_bc_compile_expr(B, n->u.attr.obj);
+        ev_bc_emit(B, EV_OP_GETATTR, ev_bc_add_str(B, n->u.attr.attr, strlen(n->u.attr.attr)), 0);
+        return;
+    case EV_N_SUBSCRIPT:
+        ev_bc_compile_expr(B, n->u.sub.obj);
+        if (n->u.sub.idx->kind == EV_N_SLICE) {
+            EvNode *sl = n->u.sub.idx;
+            if (sl->u.slice.lower) ev_bc_compile_expr(B, sl->u.slice.lower); else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+            if (sl->u.slice.upper) ev_bc_compile_expr(B, sl->u.slice.upper); else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+            if (sl->u.slice.step) ev_bc_compile_expr(B, sl->u.slice.step); else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+            ev_bc_emit(B, EV_OP_SLICE_GET, 0, 0);
+        } else {
+            ev_bc_compile_index(B, n->u.sub.idx);
+            ev_bc_emit(B, EV_OP_GETITEM, 0, 0);
+        }
+        return;
+    case EV_N_LIST:
+    case EV_N_TUPLE: {
+        int has_star = 0;
+        for (int i = 0; i < n->u.seq.len; i++) if (n->u.seq.items[i]->kind == EV_N_STARRED) { has_star = 1; break; }
+        if (!has_star) {
+            for (int i = 0; i < n->u.seq.len; i++) ev_bc_compile_expr(B, n->u.seq.items[i]);
+            ev_bc_emit(B, n->kind == EV_N_LIST ? EV_OP_BUILD_LIST : EV_OP_BUILD_TUPLE, n->u.seq.len, 0);
+        } else {
+            ev_bc_emit(B, EV_OP_BUILD_LIST, 0, 0);
+            for (int i = 0; i < n->u.seq.len; i++) {
+                EvNode *it = n->u.seq.items[i];
+                if (it->kind == EV_N_STARRED) {
+                    ev_bc_compile_expr(B, it->u.op.a);
+                    ev_bc_emit(B, EV_OP_LIST_EXTEND, 1, 0);
+                } else {
+                    ev_bc_compile_expr(B, it);
+                    ev_bc_emit(B, EV_OP_LIST_APPEND, 1, 0);
+                }
+            }
+            if (n->kind == EV_N_TUPLE) ev_bc_emit(B, EV_OP_BUILD_TUPLE, -1, 0);
+        }
+        return;
+    }
+    case EV_N_SET:
+        ev_bc_emit(B, EV_OP_BUILD_SET, 0, 0);
+        for (int i = 0; i < n->u.seq.len; i++) {
+            EvNode *it = n->u.seq.items[i];
+            if (it->kind == EV_N_STARRED) {
+                ev_bc_compile_expr(B, it->u.op.a);
+                ev_bc_emit(B, EV_OP_SET_ADD, -1, 0);
+            } else {
+                ev_bc_compile_expr(B, it);
+                ev_bc_emit(B, EV_OP_SET_ADD, 1, 0);
+            }
+        }
+        return;
+    case EV_N_DICT:
+        ev_bc_emit(B, EV_OP_BUILD_DICT, 0, 0);
+        for (int i = 0; i < n->u.dict.len; i++) {
+            EvDictEntry e = n->u.dict.entries[i];
+            if (!e.key) {
+                ev_bc_compile_expr(B, e.val);
+                ev_bc_emit(B, EV_OP_DICT_UPDATE, 1, 0);
+            } else {
+                ev_bc_compile_expr(B, e.key);
+                ev_bc_compile_expr(B, e.val);
+                ev_bc_emit(B, EV_OP_DICT_SET, 2, 0);
+            }
+        }
+        return;
+    case EV_N_JOINED_STR: {
+        int count = 0;
+        for (int i = 0; i < n->u.fstr.len; i++) {
+            EvFStrPart *p = &n->u.fstr.parts[i];
+            if (!p->is_expr) {
+                ev_bc_emit(B, EV_OP_PUSH_STR_LIT, ev_bc_add_str(B, p->lit.p, (size_t)p->lit.len), 0);
+                count++;
+                continue;
+            }
+            if (p->debug_prefix) {
+                ev_bc_emit(B, EV_OP_PUSH_STR_LIT, ev_bc_add_str(B, p->debug_prefix, p->debug_len), 0);
+                count++;
+            }
+            ev_bc_compile_expr(B, p->expr);
+            if (p->spec) ev_bc_compile_expr(B, p->spec);
+            ev_bc_emit(B, EV_OP_FORMAT_VAL, p->conv, p->spec ? 1 : 0);
+            count++;
+        }
+        ev_bc_emit(B, EV_OP_STR_JOIN, count, 0);
+        return;
+    }
+    case EV_N_CALL: {
+        ev_bc_compile_expr(B, n->u.call.callee);
+        ev_bc_emit(B, EV_OP_BUILD_LIST, 0, 0);
+        int has_kw = 0;
+        for (int i = 0; i < n->u.call.nargs; i++) {
+            if (n->u.call.args[i].kw || n->u.call.args[i].is_dblstar) { has_kw = 1; break; }
+        }
+        if (has_kw) ev_bc_emit(B, EV_OP_BUILD_DICT, 0, 0);
+        else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        for (int i = 0; i < n->u.call.nargs; i++) {
+            EvCallArg a = n->u.call.args[i];
+            ev_bc_compile_expr(B, a.val);
+            if (a.kw) {
+                ev_bc_emit(B, EV_OP_CALL_KW_SET, ev_bc_add_str(B, a.kw, strlen(a.kw)), 0);
+            } else if (a.is_dblstar) {
+                ev_bc_emit(B, EV_OP_CALL_KW_MERGE, 0, 0);
+            } else if (a.is_star) {
+                ev_bc_emit(B, EV_OP_CALL_STAR_EXTEND, 2, 0);
+            } else {
+                ev_bc_emit(B, EV_OP_LIST_APPEND, 2, 0);
+            }
+        }
+        ev_bc_emit(B, EV_OP_CALL_EX, 0, 0);
+        return;
+    }
+    case EV_N_LISTCOMP:
+    case EV_N_SETCOMP:
+    case EV_N_DICTCOMP: {
+        ev_bc_compile_expr(B, n->u.comp.clauses[0].iter);
+        ev_bc_emit(B, EV_OP_COMP_PUSH_FRAME, ev_bc_add_node(B, n), 0);
+        if (n->kind == EV_N_LISTCOMP) ev_bc_emit(B, EV_OP_BUILD_LIST, 0, 0);
+        else if (n->kind == EV_N_SETCOMP) ev_bc_emit(B, EV_OP_BUILD_SET, 0, 0);
+        else ev_bc_emit(B, EV_OP_BUILD_DICT, 0, 0);
+        ev_bc_emit(B, EV_OP_ROT2, 0, 0);
+        ev_bc_compile_comp_clause(B, n, 0, 0);
+        ev_bc_emit(B, EV_OP_COMP_POP_FRAME, 0, 0);
+        return;
+    }
+    default:
+        ev_bc_emit(B, EV_OP_EVAL_EXPR, ev_bc_add_node(B, n), 0);
+        return;
+    }
+}
+
+static void ev_bc_compile_with_step(EvBCBuilder *B, EvWithItem *items, int idx, int nitems, EvNode *body, int is_async)
+{
+    if (idx >= nitems) {
+        ev_bc_compile_suite(B, body);
+        return;
+    }
+    ev_bc_compile_expr(B, items[idx].ctx);
+    ev_bc_emit(B, EV_OP_DUP, 0, 0);
+    if (is_async) {
+        ev_bc_emit(B, EV_OP_WITH_AENTER, 0, 0);
+        ev_bc_emit(B, EV_OP_START_AWAIT, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+    } else {
+        ev_bc_emit(B, EV_OP_WITH_ENTER, 0, 0);
+    }
+    ev_bc_emit(B, EV_OP_ROT2, 0, 0);
+    int push_w = ev_bc_emit(B, EV_OP_PUSH_WITH, 0, 0);
+    if (items[idx].target) {
+        ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, items[idx].target), 0);
+    } else {
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+    }
+    ev_bc_compile_with_step(B, items, idx + 1, nitems, body, is_async);
+    ev_bc_emit(B, EV_OP_WITH_LEAVE_NORMAL, 0, 0);
+    int norm_ip = B->bc->len;
+    if (is_async) {
+        ev_bc_emit(B, EV_OP_WITH_AEXIT_NONE, 0, 0);
+        ev_bc_emit(B, EV_OP_START_AWAIT, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+    } else {
+        ev_bc_emit(B, EV_OP_WITH_EXIT_NONE, 0, 0);
+    }
+    ev_bc_emit(B, EV_OP_END_FINALLY, 0, 0);
+    int j_after = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+
+    int exc_ip = B->bc->len;
+    if (is_async) {
+        ev_bc_emit(B, EV_OP_WITH_AEXIT_EXC, 0, 0);
+        ev_bc_emit(B, EV_OP_START_AWAIT, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+    } else {
+        ev_bc_emit(B, EV_OP_WITH_EXIT_EXC, 0, 0);
+    }
+    int j_nosupp = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+    ev_bc_emit(B, EV_OP_POP, 0, 0);
+    int j_after2 = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+    ev_bc_patch(B, j_nosupp, B->bc->len);
+    ev_bc_emit(B, EV_OP_RAISE_TOP_AGAIN, 0, 0);
+
+    int after_ip = B->bc->len;
+    B->bc->code[push_w].arg = exc_ip;
+    B->bc->code[push_w].arg2 = norm_ip;
+    ev_bc_patch(B, j_after, after_ip);
+    ev_bc_patch(B, j_after2, after_ip);
+}
+
+static void ev_bc_compile_stmt(EvBCBuilder *B, EvNode *n)
+{
+    if (!n) return;
+    switch (n->kind) {
+    case EV_N_PASS:
+    case EV_N_GLOBAL:
+    case EV_N_NONLOCAL:
+        return;
+    case EV_N_SUITE:
+        ev_bc_compile_suite(B, n);
+        return;
+    case EV_N_EXPR_STMT:
+        ev_bc_compile_expr(B, n->u.op.a);
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+        return;
+    case EV_N_RETURN:
+        if (n->u.op.a) ev_bc_compile_expr(B, n->u.op.a);
+        else ev_bc_emit(B, EV_OP_PUSH_NONE, 0, 0);
+        ev_bc_emit(B, EV_OP_RETURN, 0, 0);
+        return;
+    case EV_N_BREAK: {
+        EvBCLoop *L = &B->loops[B->nloops - 1];
+        int j = ev_bc_emit(B, EV_OP_UNWIND_JUMP, 0, (L->loop_depth - 1) | (1 << 30));
+        ev_bc_add_break_patch(B, j);
+        return;
+    }
+    case EV_N_CONTINUE: {
+        EvBCLoop *L = &B->loops[B->nloops - 1];
+        ev_bc_emit(B, EV_OP_UNWIND_JUMP, L->cont_ip, L->loop_depth);
+        return;
+    }
+    case EV_N_RAISE:
+        if (!n->u.op.a) {
+            ev_bc_emit(B, EV_OP_RAISE, 0, 0);
+        } else if (n->u.op.b) {
+            ev_bc_compile_expr(B, n->u.op.a);
+            ev_bc_compile_expr(B, n->u.op.b);
+            ev_bc_emit(B, EV_OP_RAISE, 2, 0);
+        } else {
+            ev_bc_compile_expr(B, n->u.op.a);
+            ev_bc_emit(B, EV_OP_RAISE, 1, 0);
+        }
+        return;
+    case EV_N_ASSERT: {
+        ev_bc_compile_expr(B, n->u.op.a);
+        int j_ok = ev_bc_emit(B, EV_OP_JUMP_IF_TRUE, 0, 0);
+        if (n->u.op.b) {
+            ev_bc_compile_expr(B, n->u.op.b);
+            ev_bc_emit(B, EV_OP_ASSERT_FAIL, 1, 0);
+        } else {
+            ev_bc_emit(B, EV_OP_ASSERT_FAIL, 0, 0);
+        }
+        ev_bc_patch(B, j_ok, B->bc->len);
+        return;
+    }
+    case EV_N_ASSIGN:
+        if (!ev_node_suspends(n)) {
+            ev_bc_emit(B, EV_OP_EXEC_STMT, ev_bc_add_node(B, n), 0);
+            return;
+        }
+        ev_bc_compile_expr(B, n->u.assign.val);
+        for (int i = 0; i < n->u.assign.ntargets; i++) {
+            if (i + 1 < n->u.assign.ntargets) ev_bc_emit(B, EV_OP_DUP, 0, 0);
+            ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, n->u.assign.targets[i]), 0);
+        }
+        return;
+    case EV_N_AUGASSIGN: {
+        if (!ev_node_suspends(n)) {
+            ev_bc_emit(B, EV_OP_EXEC_STMT, ev_bc_add_node(B, n), 0);
+            return;
+        }
+        EvNode *t = n->u.aug.target;
+        if (t->kind == EV_N_NAME) {
+            ev_bc_emit(B, EV_OP_LOAD_NAME, ev_bc_add_node(B, t), 0);
+            ev_bc_compile_expr(B, n->u.aug.val);
+            ev_bc_emit(B, EV_OP_AUGOP, (int)n->u.aug.op, 0);
+            ev_bc_emit(B, EV_OP_STORE_NAME, ev_bc_add_node(B, t), 0);
+            ev_bc_emit(B, EV_OP_POP, 0, 0);
+        } else if (t->kind == EV_N_ATTR) {
+            int an = ev_bc_add_str(B, t->u.attr.attr, strlen(t->u.attr.attr));
+            ev_bc_compile_expr(B, t->u.attr.obj);
+            ev_bc_emit(B, EV_OP_DUP, 0, 0);
+            ev_bc_emit(B, EV_OP_GETATTR, an, 0);
+            ev_bc_compile_expr(B, n->u.aug.val);
+            ev_bc_emit(B, EV_OP_AUGOP, (int)n->u.aug.op, 0);
+            ev_bc_emit(B, EV_OP_SETATTR, an, 0);
+        } else if (t->kind == EV_N_SUBSCRIPT) {
+            ev_bc_compile_expr(B, t->u.sub.obj);
+            ev_bc_compile_index(B, t->u.sub.idx);
+            ev_bc_emit(B, EV_OP_DUP2, 0, 0);
+            ev_bc_emit(B, EV_OP_GETITEM, 0, 0);
+            ev_bc_compile_expr(B, n->u.aug.val);
+            ev_bc_emit(B, EV_OP_AUGOP, (int)n->u.aug.op, 0);
+            ev_bc_emit(B, EV_OP_SETITEM, 0, 0);
+        }
+        return;
+    }
+    case EV_N_ANNASSIGN:
+        if (!ev_node_suspends(n)) {
+            ev_bc_emit(B, EV_OP_EXEC_STMT, ev_bc_add_node(B, n), 0);
+            return;
+        }
+        if (n->u.ann.val) {
+            ev_bc_compile_expr(B, n->u.ann.val);
+            ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, n->u.ann.target), 0);
+        }
+        return;
+    case EV_N_IF: {
+        ev_bc_compile_expr(B, n->u.ifstmt.test);
+        int j_else = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        ev_bc_compile_suite(B, n->u.ifstmt.body);
+        if (n->u.ifstmt.orelse) {
+            int j_end = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+            ev_bc_patch(B, j_else, B->bc->len);
+            ev_bc_compile_suite(B, n->u.ifstmt.orelse);
+            ev_bc_patch(B, j_end, B->bc->len);
+        } else {
+            ev_bc_patch(B, j_else, B->bc->len);
+        }
+        return;
+    }
+    case EV_N_WHILE: {
+        ev_bc_emit(B, EV_OP_PUSH_LOOP, 0, 0);
+        int loop_top = B->bc->len;
+        ev_bc_push_loop_ctx(B, loop_top);
+        ev_bc_compile_expr(B, n->u.ifstmt.test);
+        int j_done = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        ev_bc_compile_suite(B, n->u.ifstmt.body);
+        ev_bc_emit(B, EV_OP_JUMP, loop_top, 0);
+        ev_bc_patch(B, j_done, B->bc->len);
+        ev_bc_emit(B, EV_OP_POP_BLOCK, 0, 0);
+        if (n->u.ifstmt.orelse) ev_bc_compile_suite(B, n->u.ifstmt.orelse);
+        ev_bc_pop_loop_ctx(B, B->bc->len);
+        return;
+    }
+    case EV_N_FOR: {
+        ev_bc_compile_expr(B, n->u.forstmt.iter);
+        ev_bc_emit(B, EV_OP_GET_ITER, 0, 0);
+        ev_bc_emit(B, EV_OP_PUSH_LOOP, 1, 0);
+        int loop_top = B->bc->len;
+        ev_bc_push_loop_ctx(B, loop_top);
+        int j_done = ev_bc_emit(B, EV_OP_FOR_ITER, 0, 0);
+        ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, n->u.forstmt.target), 0);
+        ev_bc_compile_suite(B, n->u.forstmt.body);
+        ev_bc_emit(B, EV_OP_JUMP, loop_top, 0);
+        ev_bc_patch(B, j_done, B->bc->len);
+        ev_bc_emit(B, EV_OP_POP_BLOCK, 0, 0);
+        if (n->u.forstmt.orelse) ev_bc_compile_suite(B, n->u.forstmt.orelse);
+        ev_bc_pop_loop_ctx(B, B->bc->len);
+        return;
+    }
+    case EV_N_ASYNC_FOR: {
+        ev_bc_compile_expr(B, n->u.forstmt.iter);
+        ev_bc_emit(B, EV_OP_AITER, 0, 0);
+        ev_bc_emit(B, EV_OP_PUSH_LOOP, 0, 1);
+        int loop_top = B->bc->len;
+        ev_bc_push_loop_ctx(B, loop_top);
+        int j_catch = ev_bc_emit(B, EV_OP_PUSH_TRY, 0, 0);
+        ev_bc_emit(B, EV_OP_ANEXT, 0, 0);
+        ev_bc_emit(B, EV_OP_START_AWAIT, 0, 0);
+        ev_bc_emit(B, EV_OP_STEP_SUBITER, 0, 0);
+        ev_bc_emit(B, EV_OP_POP_BLOCK, 0, 0);
+        ev_bc_emit(B, EV_OP_ASSIGN_TARGET, ev_bc_add_node(B, n->u.forstmt.target), 0);
+        ev_bc_compile_suite(B, n->u.forstmt.body);
+        ev_bc_emit(B, EV_OP_JUMP, loop_top, 0);
+        ev_bc_patch(B, j_catch, B->bc->len);
+        ev_bc_emit(B, EV_OP_DUP, 0, 0);
+        ev_bc_emit(B, EV_OP_PUSH_EXC_CLS, 0, 0);
+        ev_bc_emit(B, EV_OP_EXC_MATCH, 0, 0);
+        int j_rethrow = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+        ev_bc_emit(B, EV_OP_POP_BLOCK, 0, 0);
+        if (n->u.forstmt.orelse) ev_bc_compile_suite(B, n->u.forstmt.orelse);
+        int j_end = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+        ev_bc_patch(B, j_rethrow, B->bc->len);
+        ev_bc_emit(B, EV_OP_RAISE_TOP_AGAIN, 0, 0);
+        ev_bc_patch(B, j_end, B->bc->len);
+        ev_bc_pop_loop_ctx(B, B->bc->len);
+        return;
+    }
+    case EV_N_TRY: {
+        int p_fin = -1;
+        if (n->u.trystmt.finalbody) p_fin = ev_bc_emit(B, EV_OP_PUSH_FINALLY, 0, 0);
+        int p_try = -1;
+        if (n->u.trystmt.nhandlers > 0) p_try = ev_bc_emit(B, EV_OP_PUSH_TRY, 0, 0);
+        ev_bc_compile_suite(B, n->u.trystmt.body);
+        if (n->u.trystmt.nhandlers > 0) {
+            ev_bc_emit(B, EV_OP_POP_BLOCK, 0, 0);
+            if (n->u.trystmt.orelse) ev_bc_compile_suite(B, n->u.trystmt.orelse);
+            int j_after_h = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+            ev_bc_patch(B, p_try, B->bc->len);
+            int *end_js = (int *)rt_alloc_atomic((size_t)n->u.trystmt.nhandlers * sizeof(int));
+            for (int i = 0; i < n->u.trystmt.nhandlers; i++) {
+                EvHandler *h = &n->u.trystmt.handlers[i];
+                int j_next = -1;
+                if (h->type) {
+                    ev_bc_emit(B, EV_OP_DUP, 0, 0);
+                    ev_bc_compile_expr(B, h->type);
+                    ev_bc_emit(B, EV_OP_EXC_MATCH, 0, 0);
+                    j_next = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+                }
+                int del_idx = h->name_node ? ev_bc_add_node(B, h->name_node) : -1;
+                ev_bc_emit(B, EV_OP_ENTER_HANDLER, del_idx, 0);
+                if (h->name_node) ev_bc_emit(B, EV_OP_STORE_NAME, del_idx, 0);
+                ev_bc_emit(B, EV_OP_POP, 0, 0);
+                ev_bc_compile_suite(B, h->body);
+                ev_bc_emit(B, EV_OP_EXIT_HANDLER, 0, 0);
+                end_js[i] = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+                if (j_next >= 0) ev_bc_patch(B, j_next, B->bc->len);
+            }
+            ev_bc_emit(B, EV_OP_RAISE_TOP_AGAIN, 0, 0);
+            int after_h = B->bc->len;
+            ev_bc_patch(B, j_after_h, after_h);
+            for (int i = 0; i < n->u.trystmt.nhandlers; i++) ev_bc_patch(B, end_js[i], after_h);
+        }
+        if (n->u.trystmt.finalbody) {
+            ev_bc_emit(B, EV_OP_FINALLY_ENTER_NORMAL, 0, 0);
+            ev_bc_patch(B, p_fin, B->bc->len);
+            ev_bc_compile_suite(B, n->u.trystmt.finalbody);
+            ev_bc_emit(B, EV_OP_END_FINALLY, 0, 0);
+        }
+        return;
+    }
+    case EV_N_WITH:
+        ev_bc_compile_with_step(B, n->u.withstmt.items, 0, n->u.withstmt.nitems, n->u.withstmt.body, 0);
+        return;
+    case EV_N_ASYNC_WITH:
+        ev_bc_compile_with_step(B, n->u.withstmt.items, 0, n->u.withstmt.nitems, n->u.withstmt.body, 1);
+        return;
+    case EV_N_MATCH: {
+        ev_bc_compile_expr(B, n->u.matchstmt.subject);
+        int nc = n->u.matchstmt.ncases;
+        int *end_js = nc > 0 ? (int *)rt_alloc_atomic((size_t)nc * sizeof(int)) : NULL;
+        for (int i = 0; i < nc; i++) {
+            EvMatchCase *mc = &n->u.matchstmt.cases[i];
+            ev_bc_emit(B, EV_OP_MATCH_PAT, ev_bc_add_pat(B, mc->pat), 0);
+            int j_next1 = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+            int j_next2 = -1;
+            if (mc->guard) {
+                ev_bc_compile_expr(B, mc->guard);
+                j_next2 = ev_bc_emit(B, EV_OP_JUMP_IF_FALSE, 0, 0);
+            }
+            ev_bc_emit(B, EV_OP_POP, 0, 0);
+            ev_bc_compile_suite(B, mc->body);
+            end_js[i] = ev_bc_emit(B, EV_OP_JUMP, 0, 0);
+            int next_ip = B->bc->len;
+            ev_bc_patch(B, j_next1, next_ip);
+            if (j_next2 >= 0) ev_bc_patch(B, j_next2, next_ip);
+        }
+        ev_bc_emit(B, EV_OP_POP, 0, 0);
+        int after_ip = B->bc->len;
+        for (int i = 0; i < nc; i++) ev_bc_patch(B, end_js[i], after_ip);
+        return;
+    }
+    default:
+        ev_bc_emit(B, EV_OP_EXEC_STMT, ev_bc_add_node(B, n), 0);
+        return;
+    }
+}
+
+static void ev_bc_compile_suite(EvBCBuilder *B, EvNode *suite)
+{
+    if (!suite) return;
+    if (suite->kind != EV_N_SUITE) {
+        ev_bc_compile_stmt(B, suite);
+        return;
+    }
+    for (int i = 0; i < suite->u.seq.len; i++) {
+        ev_bc_compile_stmt(B, suite->u.seq.items[i]);
+    }
+}
+
+static EvBC *ev_bc_compile_func(EvNode *fn)
+{
+    EvBC *bc = (EvBC *)rt_alloc(sizeof *bc);
+    memset(bc, 0, sizeof *bc);
+    bc->is_async = fn->u.func.scope->is_async;
+    bc->is_gen = fn->u.func.scope->is_gen;
+    EvBCBuilder B;
+    memset(&B, 0, sizeof B);
+    B.bc = bc;
+    if (fn->u.func.is_lambda) {
+        ev_bc_compile_expr(&B, fn->u.func.body);
+        ev_bc_emit(&B, EV_OP_RETURN, 0, 0);
+    } else {
+        ev_bc_compile_suite(&B, fn->u.func.body);
+        ev_bc_emit(&B, EV_OP_PUSH_NONE, 0, 0);
+        ev_bc_emit(&B, EV_OP_RETURN, 0, 0);
+    }
+    return bc;
+}
+
+/* ---- Resumable Generator / Coroutine / Async-Generator Runtime ---- */
+
+typedef enum {
+    EV_BLK_LOOP = 1,
+    EV_BLK_TRY,
+    EV_BLK_FINALLY,
+    EV_BLK_IN_FINALLY,
+    EV_BLK_EXCEPT,
+    EV_BLK_WITH,
+    EV_BLK_COMP
+} EvBCBlockKind;
+
+typedef struct {
+    EvBCBlockKind kind;
+    int sp;
+    int isp;
+    int target_ip;
+    int norm_ip;
+    int has_iter;
+    rt_val val;
+    rt_val saved_handled;
+    EvNode *del_name;
+    EvFrame *saved_frame;
+} EvBCBlock;
+
+typedef enum {
+    EV_PEND_NONE = 0,
+    EV_PEND_EXC = 1,
+    EV_PEND_RETURN = 2,
+    EV_PEND_JUMP = 3
+} EvBCPendKind;
+
+typedef struct {
+    EvBCPendKind kind;
+    rt_val val;
+    int target_ip;
+    int target_depth;
+    int is_break;
+} EvBCPend;
+
+typedef struct {
+    rt_gen g;
+    EvBC *bc;
+    EvFrame frame;
+    EvFrame *cur_frame;
+    int ip;
+    int in_subiter;
+    int has_subiter_iter;
+    rt_val entry_handled;
+    rt_val *stack;
+    int sp, stack_cap;
+    EvBCBlock *blocks;
+    int bsp, block_cap;
+    rt_iter *iters;
+    int isp, iter_cap;
+    EvBCPend *pends;
+    int psp, pend_cap;
+} EvGenObj;
+
+static void ev_gen_push(EvGenObj *G, rt_val v)
+{
+    if (G->sp == G->stack_cap) {
+        int ncap = G->stack_cap ? G->stack_cap * 2 : 16;
+        rt_val *ns = (rt_val *)rt_alloc((size_t)ncap * sizeof(rt_val));
+        if (G->sp > 0) memcpy(ns, G->stack, (size_t)G->sp * sizeof(rt_val));
+        G->stack = ns;
+        G->stack_cap = ncap;
+    }
+    G->stack[G->sp++] = v;
+}
+
+static rt_val ev_gen_pop(EvGenObj *G)
+{
+    return G->stack[--G->sp];
+}
+
+static void ev_gen_push_block(EvGenObj *G, EvBCBlock b)
+{
+    if (G->bsp == G->block_cap) {
+        int ncap = G->block_cap ? G->block_cap * 2 : 8;
+        EvBCBlock *nb = (EvBCBlock *)rt_alloc((size_t)ncap * sizeof(EvBCBlock));
+        if (G->bsp > 0) memcpy(nb, G->blocks, (size_t)G->bsp * sizeof(EvBCBlock));
+        G->blocks = nb;
+        G->block_cap = ncap;
+    }
+    G->blocks[G->bsp++] = b;
+}
+
+static void ev_gen_push_iter(EvGenObj *G, rt_iter it)
+{
+    if (G->isp == G->iter_cap) {
+        int ncap = G->iter_cap ? G->iter_cap * 2 : 4;
+        rt_iter *ni = (rt_iter *)rt_alloc((size_t)ncap * sizeof(rt_iter));
+        if (G->isp > 0) memcpy(ni, G->iters, (size_t)G->isp * sizeof(rt_iter));
+        G->iters = ni;
+        G->iter_cap = ncap;
+    }
+    G->iters[G->isp++] = it;
+}
+
+static void ev_gen_push_pend(EvGenObj *G, EvBCPend p)
+{
+    if (G->psp == G->pend_cap) {
+        int ncap = G->pend_cap ? G->pend_cap * 2 : 4;
+        EvBCPend *np = (EvBCPend *)rt_alloc((size_t)ncap * sizeof(EvBCPend));
+        if (G->psp > 0) memcpy(np, G->pends, (size_t)G->psp * sizeof(EvBCPend));
+        G->pends = np;
+        G->pend_cap = ncap;
+    }
+    G->pends[G->psp++] = p;
+}
+
+static void ev_gen_sync_handled(EvGenObj *G)
+{
+    for (int i = G->bsp - 1; i >= 0; i--) {
+        if (G->blocks[i].kind == EV_BLK_EXCEPT) {
+            rt_handled = G->blocks[i].val;
+            return;
+        }
+    }
+    rt_handled = G->entry_handled;
+}
+
+static void ev_gen_cleanup_except_block(EvGenObj *G, EvBCBlock *b)
+{
+    if (b->del_name) {
+        rt_try dt;
+        rt_try_push(&dt);
+        if (RT_SETJMP(dt.jb) == 0) {
+            ev_del_name(G->cur_frame, b->del_name);
+            rt_try_pop(&dt);
+        } else {
+            (void)rt_try_caught(&dt);
+        }
+    }
+    rt_handled = b->saved_handled;
+}
+
+static int ev_gen_count_loops(EvGenObj *G)
+{
+    int c = 0;
+    for (int i = 0; i < G->bsp; i++) if (G->blocks[i].kind == EV_BLK_LOOP) c++;
+    return c;
+}
+
+static int ev_bc_dispatch_exc(EvGenObj *G, rt_val exc)
+{
+    if (G->has_subiter_iter) {
+        G->has_subiter_iter = 0;
+        G->in_subiter = 0;
+        if (G->isp > 0) G->isp--;
+    }
+    while (G->bsp > 0) {
+        EvBCBlock b = G->blocks[--G->bsp];
+        switch (b.kind) {
+        case EV_BLK_TRY:
+            G->sp = b.sp;
+            G->isp = b.isp;
+            ev_gen_push(G, exc);
+            G->ip = b.target_ip;
+            return 1;
+        case EV_BLK_FINALLY: {
+            G->sp = b.sp;
+            G->isp = b.isp;
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_EXC;
+            p.val = exc;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            G->ip = b.target_ip;
+            return 1;
+        }
+        case EV_BLK_WITH: {
+            G->sp = b.sp;
+            G->isp = b.isp;
+            ev_gen_push(G, exc);
+            ev_gen_push(G, b.val);
+            ev_gen_push(G, exc);
+            G->ip = b.target_ip;
+            return 1;
+        }
+        case EV_BLK_IN_FINALLY:
+            if (G->psp > 0) G->psp--;
+            break;
+        case EV_BLK_EXCEPT:
+            ev_gen_cleanup_except_block(G, &b);
+            break;
+        case EV_BLK_LOOP:
+            G->sp = b.sp;
+            G->isp = b.isp;
+            break;
+        case EV_BLK_COMP:
+            G->cur_frame = b.saved_frame;
+            ev_cur_frame = G->cur_frame;
+            break;
+        }
+    }
+    return 0;
+}
+
+static int ev_bc_do_return(EvGenObj *G, rt_val ret, rt_val *out)
+{
+    while (G->bsp > 0) {
+        EvBCBlock b = G->blocks[--G->bsp];
+        switch (b.kind) {
+        case EV_BLK_FINALLY: {
+            G->sp = b.sp;
+            G->isp = b.isp;
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_RETURN;
+            p.val = ret;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            G->ip = b.target_ip;
+            return 1;
+        }
+        case EV_BLK_WITH: {
+            G->sp = b.sp;
+            G->isp = b.isp;
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_RETURN;
+            p.val = ret;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            ev_gen_push(G, b.val);
+            G->ip = b.norm_ip;
+            return 1;
+        }
+        case EV_BLK_IN_FINALLY:
+            if (G->psp > 0) G->psp--;
+            break;
+        case EV_BLK_EXCEPT:
+            ev_gen_cleanup_except_block(G, &b);
+            break;
+        case EV_BLK_LOOP:
+            G->sp = b.sp;
+            G->isp = b.isp;
+            break;
+        case EV_BLK_COMP:
+            G->cur_frame = b.saved_frame;
+            ev_cur_frame = G->cur_frame;
+            break;
+        case EV_BLK_TRY:
+            break;
+        }
+    }
+    *out = ret;
+    return 0;
+}
+
+static void ev_bc_do_unwind_jump(EvGenObj *G, int target_ip, int target_depth, int is_break)
+{
+    while (G->bsp > 0) {
+        int cur_loops = ev_gen_count_loops(G);
+        EvBCBlock *top = &G->blocks[G->bsp - 1];
+        if (!is_break && cur_loops == target_depth && top->kind == EV_BLK_LOOP) {
+            G->ip = target_ip;
+            return;
+        }
+        if (is_break && cur_loops == target_depth) {
+            G->ip = target_ip;
+            return;
+        }
+        EvBCBlock b = G->blocks[--G->bsp];
+        switch (b.kind) {
+        case EV_BLK_FINALLY: {
+            G->sp = b.sp;
+            G->isp = b.isp;
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_JUMP;
+            p.target_ip = target_ip;
+            p.target_depth = target_depth;
+            p.is_break = is_break;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            G->ip = b.target_ip;
+            return;
+        }
+        case EV_BLK_WITH: {
+            G->sp = b.sp;
+            G->isp = b.isp;
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_JUMP;
+            p.target_ip = target_ip;
+            p.target_depth = target_depth;
+            p.is_break = is_break;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            ev_gen_push(G, b.val);
+            G->ip = b.norm_ip;
+            return;
+        }
+        case EV_BLK_IN_FINALLY:
+            if (G->psp > 0) G->psp--;
+            break;
+        case EV_BLK_EXCEPT:
+            ev_gen_cleanup_except_block(G, &b);
+            break;
+        case EV_BLK_LOOP:
+            G->sp = b.sp;
+            G->isp = b.isp;
+            break;
+        case EV_BLK_COMP:
+            G->cur_frame = b.saved_frame;
+            ev_cur_frame = G->cur_frame;
+            break;
+        case EV_BLK_TRY:
+            break;
+        }
+    }
+    G->ip = target_ip;
+}
+
+static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
+{
+    EvBC *bc = G->bc;
+    if (G->ip > 0 && !G->in_subiter) {
+        int m = *mode_io;
+        rt_val s = *sent_io;
+        *mode_io = RT_GEN_SEND;
+        *sent_io = rt_val_none();
+        if (m == RT_GEN_THROW) {
+            if (!ev_bc_dispatch_exc(G, s)) rt_raise_again(s);
+        } else if (m == RT_GEN_CLOSE) {
+            rt_val ge = rt_exc_make(&rt_exc_GeneratorExit, 0, NULL);
+            if (!ev_bc_dispatch_exc(G, ge)) rt_raise_again(ge);
+        } else {
+            ev_gen_push(G, s);
+        }
+    }
+
+    while (G->ip < bc->len) {
+        EvInsn ins = bc->code[G->ip++];
+        EvFrame *F = G->cur_frame;
+        switch (ins.op) {
+        case EV_OP_NOP:
+            break;
+        case EV_OP_EVAL_EXPR:
+            ev_gen_push(G, ev_eval_expr(F, bc->nodes[ins.arg]));
+            break;
+        case EV_OP_EXEC_STMT:
+            (void)ev_exec_stmt(F, bc->nodes[ins.arg]);
+            break;
+        case EV_OP_PUSH_NONE:
+            ev_gen_push(G, rt_val_none());
+            break;
+        case EV_OP_PUSH_BOOL:
+            ev_gen_push(G, rt_val_bool(ins.arg != 0));
+            break;
+        case EV_OP_PUSH_EXC_CLS:
+            ev_gen_push(G, rt_val_class(&rt_exc_StopAsyncIteration));
+            break;
+        case EV_OP_POP:
+            (void)ev_gen_pop(G);
+            break;
+        case EV_OP_DUP:
+            ev_gen_push(G, G->stack[G->sp - 1]);
+            break;
+        case EV_OP_DUP2: {
+            rt_val a = G->stack[G->sp - 2];
+            rt_val b = G->stack[G->sp - 1];
+            ev_gen_push(G, a);
+            ev_gen_push(G, b);
+            break;
+        }
+        case EV_OP_ROT2: {
+            rt_val t = G->stack[G->sp - 1];
+            G->stack[G->sp - 1] = G->stack[G->sp - 2];
+            G->stack[G->sp - 2] = t;
+            break;
+        }
+        case EV_OP_ROT3: {
+            rt_val c = G->stack[G->sp - 1];
+            G->stack[G->sp - 1] = G->stack[G->sp - 2];
+            G->stack[G->sp - 2] = G->stack[G->sp - 3];
+            G->stack[G->sp - 3] = c;
+            break;
+        }
+        case EV_OP_ASSIGN_TARGET:
+            ev_assign_target(F, bc->nodes[ins.arg], ev_gen_pop(G));
+            break;
+        case EV_OP_STORE_NAME:
+            ev_store_name(F, bc->nodes[ins.arg], G->stack[G->sp - 1]);
+            break;
+        case EV_OP_LOAD_NAME:
+            ev_gen_push(G, ev_load_name(F, bc->nodes[ins.arg]));
+            break;
+        case EV_OP_UNARY: {
+            rt_val v = ev_gen_pop(G);
+            switch ((EvOp)ins.arg) {
+            case EV_OP_UPLUS:  ev_gen_push(G, rt_val_pos(v)); break;
+            case EV_OP_UMINUS: ev_gen_push(G, rt_val_neg(v)); break;
+            case EV_OP_INVERT: ev_gen_push(G, rt_val_invert(v)); break;
+            case EV_OP_NOT:    ev_gen_push(G, rt_val_bool(!rt_vtruthy(v))); break;
+            default: rt_fail("RuntimeError", "unknown unary op");
+            }
+            break;
+        }
+        case EV_OP_BINOP: {
+            rt_val b = ev_gen_pop(G);
+            rt_val a = ev_gen_pop(G);
+            ev_gen_push(G, ev_apply_binop((EvOp)ins.arg, a, b));
+            break;
+        }
+        case EV_OP_AUGOP: {
+            rt_val b = ev_gen_pop(G);
+            rt_val a = ev_gen_pop(G);
+            ev_gen_push(G, ev_apply_augop((EvOp)ins.arg, a, b));
+            break;
+        }
+        case EV_OP_CMP: {
+            rt_val b = ev_gen_pop(G);
+            rt_val a = ev_gen_pop(G);
+            ev_gen_push(G, rt_val_bool(ev_apply_cmp((EvOp)ins.arg, a, b) != 0));
+            break;
+        }
+        case EV_OP_GETATTR: {
+            rt_val obj = ev_gen_pop(G);
+            ev_gen_push(G, rt_val_getattr(obj, rt_name_c(bc->strs[ins.arg])));
+            break;
+        }
+        case EV_OP_SETATTR: {
+            rt_val v = ev_gen_pop(G);
+            rt_val obj = ev_gen_pop(G);
+            rt_val_setattr(obj, rt_name_c(bc->strs[ins.arg]), v);
+            break;
+        }
+        case EV_OP_GETITEM: {
+            rt_val idx = ev_gen_pop(G);
+            rt_val obj = ev_gen_pop(G);
+            ev_gen_push(G, rt_val_getitem(obj, idx));
+            break;
+        }
+        case EV_OP_SETITEM: {
+            rt_val v = ev_gen_pop(G);
+            rt_val idx = ev_gen_pop(G);
+            rt_val obj = ev_gen_pop(G);
+            rt_val_setitem(obj, idx, v);
+            break;
+        }
+        case EV_OP_SLICE_GET: {
+            rt_val st = ev_gen_pop(G);
+            rt_val up = ev_gen_pop(G);
+            rt_val lo = ev_gen_pop(G);
+            rt_val obj = ev_gen_pop(G);
+            ev_gen_push(G, rt_val_slice(obj, lo, up, st));
+            break;
+        }
+        case EV_OP_SLICE_SET: {
+            rt_val v = ev_gen_pop(G);
+            rt_val st = ev_gen_pop(G);
+            rt_val up = ev_gen_pop(G);
+            rt_val lo = ev_gen_pop(G);
+            rt_val obj = ev_gen_pop(G);
+            rt_val_setslice(obj, lo, up, st, v);
+            break;
+        }
+        case EV_OP_BUILD_SLICE: {
+            rt_val st = ev_gen_pop(G);
+            rt_val up = ev_gen_pop(G);
+            rt_val lo = ev_gen_pop(G);
+            rt_val a3[3] = { lo, up, st };
+            ev_gen_push(G, rt_val_call(rt_val_class(&rt_type_slice), a3, 3));
+            break;
+        }
+        case EV_OP_BUILD_LIST: {
+            int n = ins.arg;
+            rt_list *l = rt_list_new();
+            int base = G->sp - n;
+            for (int i = 0; i < n; i++) rt_list_append(l, G->stack[base + i]);
+            G->sp = base;
+            ev_gen_push(G, rt_val_list(l));
+            break;
+        }
+        case EV_OP_BUILD_TUPLE: {
+            if (ins.arg < 0) {
+                rt_val lv = ev_gen_pop(G);
+                ev_gen_push(G, rt_val_tuple(rt_tuple_from_list(lv.v.l)));
+            } else {
+                int n = ins.arg;
+                rt_tuple *t = n == 0 ? rt_tuple_empty() : rt_tuple_new(n);
+                int base = G->sp - n;
+                for (int i = 0; i < n; i++) t->items[i] = G->stack[base + i];
+                G->sp = base;
+                ev_gen_push(G, rt_val_tuple(t));
+            }
+            break;
+        }
+        case EV_OP_BUILD_SET: {
+            int n = ins.arg;
+            rt_val s = rt_set_empty(0);
+            int base = G->sp - n;
+            for (int i = 0; i < n; i++) rt_set_add(s.v.st, G->stack[base + i]);
+            G->sp = base;
+            ev_gen_push(G, s);
+            break;
+        }
+        case EV_OP_BUILD_DICT: {
+            int n = ins.arg;
+            rt_dict *d = rt_dict_new();
+            int base = G->sp - 2 * n;
+            for (int i = 0; i < n; i++) rt_dict_set(d, G->stack[base + 2 * i], G->stack[base + 2 * i + 1]);
+            G->sp = base;
+            ev_gen_push(G, rt_val_dict(d));
+            break;
+        }
+        case EV_OP_LIST_APPEND: {
+            rt_val v = ev_gen_pop(G);
+            rt_list_append(G->stack[G->sp - ins.arg].v.l, v);
+            break;
+        }
+        case EV_OP_LIST_EXTEND: {
+            rt_val it = ev_gen_pop(G);
+            rt_list_extend(G->stack[G->sp - ins.arg].v.l, it);
+            break;
+        }
+        case EV_OP_SET_ADD: {
+            rt_val v = ev_gen_pop(G);
+            if (ins.arg < 0) {
+                rt_iter it = rt_val_iter(v);
+                rt_val item;
+                while (rt_iter_next(&it, &item)) rt_set_add(G->stack[G->sp - 1].v.st, item);
+            } else {
+                rt_set_add(G->stack[G->sp - ins.arg].v.st, v);
+            }
+            break;
+        }
+        case EV_OP_DICT_SET: {
+            rt_val v = ev_gen_pop(G);
+            rt_val k = ev_gen_pop(G);
+            rt_dict_set(G->stack[G->sp - ins.arg + 1].v.d, k, v);
+            break;
+        }
+        case EV_OP_DICT_UPDATE: {
+            rt_val m = ev_gen_pop(G);
+            rt_dict_update_map(G->stack[G->sp - ins.arg].v.d, m);
+            break;
+        }
+        case EV_OP_CALL_STAR_EXTEND: {
+            rt_val v = ev_gen_pop(G);
+            rt_star_extend(G->stack[G->sp - ins.arg].v.l, v);
+            break;
+        }
+        case EV_OP_CALL_KW_SET: {
+            rt_val v = ev_gen_pop(G);
+            rt_val kw = G->stack[G->sp - 1];
+            rt_val callee = G->stack[G->sp - 3];
+            rt_kwargs_set_c(kw.v.d, bc->strs[ins.arg], v, callee);
+            break;
+        }
+        case EV_OP_CALL_KW_MERGE: {
+            rt_val v = ev_gen_pop(G);
+            rt_val kw = G->stack[G->sp - 1];
+            rt_val callee = G->stack[G->sp - 3];
+            rt_kwargs_merge(kw.v.d, v, callee);
+            break;
+        }
+        case EV_OP_CALL_EX: {
+            rt_val kw = ev_gen_pop(G);
+            rt_val pos = ev_gen_pop(G);
+            rt_val callee = ev_gen_pop(G);
+            ev_gen_push(G, rt_call_ex(callee, pos.v.l, kw.tag == RT_T_DICT ? kw.v.d : NULL));
+            break;
+        }
+        case EV_OP_PUSH_STR_LIT:
+            ev_gen_push(G, rt_val_str((rt_str){ bc->strs[ins.arg], (int64_t)bc->str_lens[ins.arg] }));
+            break;
+        case EV_OP_FORMAT_VAL: {
+            rt_str spec = { "", 0 };
+            if (ins.arg2) {
+                rt_val sv = ev_gen_pop(G);
+                if (sv.tag != RT_T_STR) rt_fail("TypeError", "format spec must be a str");
+                spec = *sv.v.s;
+            }
+            rt_val v = ev_gen_pop(G);
+            if (ins.arg == 's') v = rt_val_str(rt_val_to_str(v));
+            else if (ins.arg == 'r') v = rt_val_str(rt_val_repr(v));
+            else if (ins.arg == 'a') v = rt_val_str(rt_val_ascii(v));
+            rt_str fs = (ins.arg != 0 && !ins.arg2) ? *v.v.s : rt_val_format(v, spec);
+            ev_gen_push(G, rt_val_str(fs));
+            break;
+        }
+        case EV_OP_STR_JOIN: {
+            int n = ins.arg;
+            EvBuf ob;
+            ev_buf_init(&ob);
+            int base = G->sp - n;
+            for (int i = 0; i < n; i++) {
+                rt_str s = *G->stack[base + i].v.s;
+                ev_buf_puts(&ob, s.p, (size_t)s.len);
+            }
+            G->sp = base;
+            const char *cp = ob.len > 0 ? ev_strndup(ob.data, ob.len) : "";
+            ev_gen_push(G, rt_val_str((rt_str){ cp, (int64_t)ob.len }));
+            break;
+        }
+        case EV_OP_JUMP:
+            G->ip = ins.arg;
+            break;
+        case EV_OP_JUMP_IF_FALSE:
+            if (!rt_vtruthy(ev_gen_pop(G))) G->ip = ins.arg;
+            break;
+        case EV_OP_JUMP_IF_TRUE:
+            if (rt_vtruthy(ev_gen_pop(G))) G->ip = ins.arg;
+            break;
+        case EV_OP_JUMP_IF_FALSE_OR_POP:
+            if (!rt_vtruthy(G->stack[G->sp - 1])) G->ip = ins.arg;
+            else (void)ev_gen_pop(G);
+            break;
+        case EV_OP_JUMP_IF_TRUE_OR_POP:
+            if (rt_vtruthy(G->stack[G->sp - 1])) G->ip = ins.arg;
+            else (void)ev_gen_pop(G);
+            break;
+        case EV_OP_GET_ITER:
+            ev_gen_push_iter(G, rt_val_iter(ev_gen_pop(G)));
+            break;
+        case EV_OP_FOR_ITER: {
+            rt_val item;
+            if (rt_iter_next(&G->iters[G->isp - 1], &item)) {
+                ev_gen_push(G, item);
+            } else {
+                G->isp--;
+                G->ip = ins.arg;
+            }
+            break;
+        }
+        case EV_OP_PUSH_LOOP: {
+            EvBCBlock b;
+            memset(&b, 0, sizeof b);
+            b.kind = EV_BLK_LOOP;
+            b.sp = G->sp - ins.arg2;
+            b.isp = G->isp - (ins.arg ? 1 : 0);
+            b.has_iter = ins.arg;
+            ev_gen_push_block(G, b);
+            break;
+        }
+        case EV_OP_POP_BLOCK: {
+            EvBCBlock b = G->blocks[--G->bsp];
+            if (b.kind == EV_BLK_LOOP) {
+                G->sp = b.sp;
+                G->isp = b.isp;
+            }
+            break;
+        }
+        case EV_OP_UNWIND_JUMP: {
+            int is_br = (ins.arg2 >> 30) & 1;
+            int td = ins.arg2 & 0x3FFFFFFF;
+            ev_bc_do_unwind_jump(G, ins.arg, td, is_br);
+            break;
+        }
+        case EV_OP_PUSH_TRY: {
+            EvBCBlock b;
+            memset(&b, 0, sizeof b);
+            b.kind = EV_BLK_TRY;
+            b.sp = G->sp;
+            b.isp = G->isp;
+            b.target_ip = ins.arg;
+            ev_gen_push_block(G, b);
+            break;
+        }
+        case EV_OP_PUSH_FINALLY: {
+            EvBCBlock b;
+            memset(&b, 0, sizeof b);
+            b.kind = EV_BLK_FINALLY;
+            b.sp = G->sp;
+            b.isp = G->isp;
+            b.target_ip = ins.arg;
+            ev_gen_push_block(G, b);
+            break;
+        }
+        case EV_OP_FINALLY_ENTER_NORMAL: {
+            G->bsp--;
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_NONE;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            break;
+        }
+        case EV_OP_END_FINALLY: {
+            if (G->bsp > 0 && G->blocks[G->bsp - 1].kind == EV_BLK_IN_FINALLY) G->bsp--;
+            EvBCPend p = G->pends[--G->psp];
+            if (p.kind == EV_PEND_EXC) {
+                if (!ev_bc_dispatch_exc(G, p.val)) rt_raise_again(p.val);
+            } else if (p.kind == EV_PEND_RETURN) {
+                if (!ev_bc_do_return(G, p.val, out)) return 0;
+            } else if (p.kind == EV_PEND_JUMP) {
+                ev_bc_do_unwind_jump(G, p.target_ip, p.target_depth, p.is_break);
+            }
+            break;
+        }
+        case EV_OP_EXC_MATCH: {
+            rt_val spec = ev_gen_pop(G);
+            rt_val exc = ev_gen_pop(G);
+            ev_gen_push(G, rt_val_bool(rt_exc_match_val(exc, spec) != 0));
+            break;
+        }
+        case EV_OP_ENTER_HANDLER: {
+            EvBCBlock b;
+            memset(&b, 0, sizeof b);
+            b.kind = EV_BLK_EXCEPT;
+            b.sp = G->sp;
+            b.isp = G->isp;
+            b.val = G->stack[G->sp - 1];
+            b.saved_handled = rt_handled;
+            b.del_name = (ins.arg >= 0) ? bc->nodes[ins.arg] : NULL;
+            rt_handled = b.val;
+            ev_gen_push_block(G, b);
+            break;
+        }
+        case EV_OP_EXIT_HANDLER: {
+            EvBCBlock b = G->blocks[--G->bsp];
+            ev_gen_cleanup_except_block(G, &b);
+            break;
+        }
+        case EV_OP_RAISE:
+            if (ins.arg == 0) rt_reraise();
+            else if (ins.arg == 1) rt_raise_val(ev_gen_pop(G));
+            else {
+                rt_val c = ev_gen_pop(G);
+                rt_val e = ev_gen_pop(G);
+                rt_raise_from(e, c);
+            }
+            break;
+        case EV_OP_RAISE_TOP_AGAIN: {
+            rt_val exc = ev_gen_pop(G);
+            if (!ev_bc_dispatch_exc(G, exc)) rt_raise_again(exc);
+            break;
+        }
+        case EV_OP_WITH_ENTER:
+            ev_gen_push(G, rt_with_enter(ev_gen_pop(G)));
+            break;
+        case EV_OP_WITH_AENTER:
+            ev_gen_push(G, rt_with_aenter(ev_gen_pop(G)));
+            break;
+        case EV_OP_PUSH_WITH: {
+            rt_val mgr = ev_gen_pop(G);
+            EvBCBlock b;
+            memset(&b, 0, sizeof b);
+            b.kind = EV_BLK_WITH;
+            b.sp = G->sp - 1;
+            b.isp = G->isp;
+            b.target_ip = ins.arg;
+            b.norm_ip = ins.arg2;
+            b.val = mgr;
+            ev_gen_push_block(G, b);
+            break;
+        }
+        case EV_OP_WITH_LEAVE_NORMAL: {
+            EvBCBlock b = G->blocks[--G->bsp];
+            EvBCPend p;
+            memset(&p, 0, sizeof p);
+            p.kind = EV_PEND_NONE;
+            ev_gen_push_pend(G, p);
+            EvBCBlock inf;
+            memset(&inf, 0, sizeof inf);
+            inf.kind = EV_BLK_IN_FINALLY;
+            inf.sp = G->sp;
+            inf.isp = G->isp;
+            ev_gen_push_block(G, inf);
+            ev_gen_push(G, b.val);
+            break;
+        }
+        case EV_OP_WITH_EXIT_NONE:
+            (void)rt_with_exit_none(ev_gen_pop(G));
+            break;
+        case EV_OP_WITH_AEXIT_NONE:
+            ev_gen_push(G, rt_with_aexit_none(ev_gen_pop(G)));
+            break;
+        case EV_OP_WITH_EXIT_EXC: {
+            rt_val exc = ev_gen_pop(G);
+            rt_val mgr = ev_gen_pop(G);
+            ev_gen_push(G, rt_val_bool(rt_with_exit(mgr, exc) != 0));
+            break;
+        }
+        case EV_OP_WITH_AEXIT_EXC: {
+            rt_val exc = ev_gen_pop(G);
+            rt_val mgr = ev_gen_pop(G);
+            ev_gen_push(G, rt_with_aexit(mgr, exc));
+            break;
+        }
+        case EV_OP_AITER:
+            ev_gen_push(G, rt_aiter(ev_gen_pop(G)));
+            break;
+        case EV_OP_ANEXT:
+            ev_gen_push(G, rt_anext(G->stack[G->sp - 1]));
+            break;
+        case EV_OP_MATCH_PAT: {
+            rt_val subj = G->stack[G->sp - 1];
+            ev_gen_push(G, rt_val_bool(ev_match_pattern(F, bc->pats[ins.arg], subj) != 0));
+            break;
+        }
+        case EV_OP_ASSERT_FAIL:
+            if (ins.arg) {
+                rt_val msg = ev_gen_pop(G);
+                rt_raise_val(rt_exc_make(&rt_exc_AssertionError, 1, &msg));
+            }
+            rt_assert_fail();
+        case EV_OP_YIELD:
+            *out = ev_gen_pop(G);
+            return 1;
+        case EV_OP_YIELD_AGEN:
+            *out = rt_agen_wrap(ev_gen_pop(G));
+            return 1;
+        case EV_OP_START_YIELD_FROM:
+            ev_gen_push_iter(G, rt_val_iter(ev_gen_pop(G)));
+            G->has_subiter_iter = 1;
+            G->in_subiter = 0;
+            break;
+        case EV_OP_START_AWAIT:
+            ev_gen_push_iter(G, rt_await_iter(ev_gen_pop(G)));
+            G->has_subiter_iter = 1;
+            G->in_subiter = 0;
+            break;
+        case EV_OP_STEP_SUBITER: {
+            int m = G->in_subiter ? *mode_io : RT_GEN_SEND;
+            rt_val s = G->in_subiter ? *sent_io : rt_val_none();
+            *mode_io = RT_GEN_SEND;
+            *sent_io = rt_val_none();
+            rt_val sub_out = rt_val_none();
+            if (rt_gen_yield_from(&G->iters[G->isp - 1], m, s, &sub_out)) {
+                G->in_subiter = 1;
+                G->ip--;
+                *out = sub_out;
+                return 1;
+            }
+            G->in_subiter = 0;
+            G->has_subiter_iter = 0;
+            G->isp--;
+            ev_gen_push(G, sub_out);
+            break;
+        }
+        case EV_OP_RETURN: {
+            rt_val ret = ev_gen_pop(G);
+            if (!ev_bc_do_return(G, ret, out)) return 0;
+            break;
+        }
+        case EV_OP_COMP_PUSH_FRAME: {
+            EvNode *cn = bc->nodes[ins.arg];
+            EvScope *csc = cn->u.comp.scope;
+            EvFrame *cf = (EvFrame *)rt_alloc(sizeof *cf);
+            memset(cf, 0, sizeof *cf);
+            cf->scope = csc;
+            cf->globals = F->globals;
+            cf->locals = (F->scope->kind == EV_SCOPE_MODULE || F->scope->kind == EV_SCOPE_COMP) ? F->locals : rt_val_none();
+            cf->builtins = F->builtins;
+            cf->mode = EV_MODE_EXEC;
+            cf->prev = F;
+            if (csc->nlocals > 0) {
+                cf->slots = (rt_val *)rt_alloc((size_t)csc->nlocals * sizeof(rt_val));
+                for (int i = 0; i < csc->nlocals; i++) {
+                    cf->slots[i] = csc->is_cell[i] ? rt_cell_new() : ev_val_dummy();
+                }
+            }
+            if (csc->nfrees > 0) {
+                cf->frees = (rt_val *)rt_alloc((size_t)csc->nfrees * sizeof(rt_val));
+                for (int i = 0; i < csc->nfrees; i++) {
+                    EvFreeSpec fs = csc->frees[i];
+                    cf->frees[i] = fs.from_free ? F->frees[fs.parent_idx] : F->slots[fs.parent_idx];
+                }
+            }
+            EvBCBlock b;
+            memset(&b, 0, sizeof b);
+            b.kind = EV_BLK_COMP;
+            b.sp = G->sp;
+            b.isp = G->isp;
+            b.saved_frame = F;
+            ev_gen_push_block(G, b);
+            G->cur_frame = cf;
+            ev_cur_frame = cf;
+            break;
+        }
+        case EV_OP_COMP_POP_FRAME: {
+            EvBCBlock b = G->blocks[--G->bsp];
+            G->cur_frame = b.saved_frame;
+            ev_cur_frame = G->cur_frame;
+            break;
+        }
+        }
+    }
+    *out = rt_val_none();
+    return 0;
+}
+
+static int ev_gen_resume(rt_gen *g, int mode, rt_val sent, rt_val *out)
+{
+    EvGenObj *G = (EvGenObj *)g;
+    rt_enter();
+    EvFrame *saved_cur = ev_cur_frame;
+    G->entry_handled = rt_handled;
+    G->frame.prev = saved_cur;
+    ev_cur_frame = G->cur_frame;
+
+    int cur_mode = mode;
+    rt_val cur_sent = sent;
+    for (;;) {
+        rt_try t;
+        rt_try_push(&t);
+        if (RT_SETJMP(t.jb) == 0) {
+            int r = ev_bc_run(G, &cur_mode, &cur_sent, out);
+            rt_try_pop(&t);
+            ev_cur_frame = saved_cur;
+            rt_leave();
+            return r;
+        } else {
+            rt_val exc = rt_try_caught(&t);
+            ev_gen_sync_handled(G);
+            if (!ev_bc_dispatch_exc(G, exc)) {
+                ev_cur_frame = saved_cur;
+                rt_leave();
+                rt_raise_again(exc);
+            }
+            cur_mode = RT_GEN_SEND;
+            cur_sent = rt_val_none();
+        }
+    }
+}
+
+static rt_val ev_spawn_gen(EvNode *fn, EvScope *sc, rt_val globals, rt_val builtins,
+                           rt_val *free_cells, rt_val *init_args, int64_t ninit_args)
+{
+    rt_class *cls = &rt_gen_class;
+    if (sc->is_async && sc->is_gen) cls = &rt_agen_class;
+    else if (sc->is_async) cls = &rt_coro_class;
+
+    EvGenObj *G = (EvGenObj *)rt_obj_new(cls, sizeof *G);
+    rt_gen_init(&G->g, ev_gen_resume, sc->qualname);
+    G->bc = fn->u.func.bc;
+    G->frame.scope = sc;
+    G->frame.globals = globals;
+    G->frame.locals = rt_val_none();
+    G->frame.builtins = builtins;
+    G->frame.frees = free_cells;
+    G->frame.mode = EV_MODE_EXEC;
+    if (sc->nlocals > 0) {
+        G->frame.slots = (rt_val *)rt_alloc((size_t)sc->nlocals * sizeof(rt_val));
+        for (int i = 0; i < sc->nlocals; i++) {
+            G->frame.slots[i] = sc->is_cell[i] ? rt_cell_new() : ev_val_dummy();
+        }
+    }
+    for (int64_t i = 0; i < ninit_args && i < sc->nlocals; i++) {
+        if (sc->is_cell[i]) (void)rt_cell_set(G->frame.slots[i], init_args[i]);
+        else G->frame.slots[i] = init_args[i];
+    }
+    G->cur_frame = &G->frame;
+    return rt_val_obj(&G->g.base);
 }
 
 /* =========================================================================
