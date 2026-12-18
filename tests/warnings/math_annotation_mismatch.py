@@ -1,12 +1,12 @@
 # Real annotation mismatches involving math.* constants/functions and mixed values still warn and match python3,
 # while valid math.* uses produce no spurious warnings.
-# warning: 15: take_int is declared to return int (line 14), but float is returned here [-Wannotation]
-# warning: 36: bad_var is declared int at line 36, but float is assigned here [-Wannotation]
-# warning: 37: parameter 'n' of pass_int is int (line 18), but float is passed here [-Wannotation]
-# warning: 38: parameter 's' of pass_str is str (line 22), but int is passed here [-Wannotation]
-# warning: 39: parameter 'n' of pass_int is int (line 18), but float is passed here [-Wannotation]
-# warning: 40: parameter 'n' of pass_int is int (line 18), but float is passed here [-Wannotation]
-# warning: 42: Box.n is declared int at line 26, but float is assigned here [-Wannotation]
+# warning: 16: take_int is declared to return int (line 15), but float is returned here [-Wannotation]
+# warning: 42: bad_var is declared int at line 42, but float is assigned here [-Wannotation]
+# warning: 44: parameter 'n' of pass_int is int (line 19), but float is passed here [-Wannotation]
+# warning: 45: parameter 's' of pass_str is str (line 23), but int is passed here [-Wannotation]
+# warning: 46: parameter 'n' of pass_int is int (line 19), but float is passed here [-Wannotation]
+# warning: 47: parameter 'n' of pass_int is int (line 19), but float is passed here [-Wannotation]
+# warning: 50: Box.n is declared int at line 28, but float is assigned here [-Wannotation]
 import math
 import math as m
 from math import cos as mcos, floor as mfloor, pi as mpi
