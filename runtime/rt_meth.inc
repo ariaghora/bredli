@@ -1384,6 +1384,20 @@ static rt_val range_method(rt_val recv, const char *name, rt_val *args, int64_t 
 
 /* ---------- dict ---------- */
 
+static bool dict_item_iter(rt_val item, rt_iter *out)
+{
+    rt_try tr;
+    rt_try_push(&tr);
+    if (RT_SETJMP(tr.jb) == 0) {
+        *out = rt_val_iter(item);
+        rt_try_pop(&tr);
+        return true;
+    }
+    rt_val ex = rt_try_caught(&tr);
+    if (rt_exc_match(ex, &rt_exc_TypeError)) return false;
+    rt_raise_again(ex);
+}
+
 void dict_update_from(rt_dict *d, rt_val src)
 {
     if (src.tag == RT_T_DICT) {
@@ -1409,9 +1423,9 @@ void dict_update_from(rt_dict *d, rt_val src)
     while (rt_iter_next(&it, &item)) {
         rt_val parts[3];
         int64_t cnt = 0;
-        if (item.tag != RT_T_LIST && item.tag != RT_T_TUPLE && item.tag != RT_T_STR && item.tag != RT_T_DICT && item.tag != RT_T_VIEW && item.tag != RT_T_RANGE)
+        rt_iter sub;
+        if (!dict_item_iter(item, &sub))
             rt_fail_fmt("TypeError", "object is not iterable\nCannot convert dictionary update sequence element #%lld to a sequence", (long long)n);
-        rt_iter sub = rt_val_iter(item);
         rt_val x;
         while (rt_iter_next(&sub, &x)) { if (cnt < 3) parts[cnt] = x; cnt++; }
         if (cnt != 2) rt_fail_fmt("ValueError", "dictionary update sequence element #%lld has length %lld; 2 is required", (long long)n, (long long)cnt);
