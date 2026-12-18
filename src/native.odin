@@ -290,6 +290,16 @@ NATIVE_MODULES := [?]Native_Module {
 			"decomposition", "normalize", "is_normalized", "unidata_version",
 		},
 	},
+	{
+		name = "array",
+		exports = []string{"array", "ArrayType", "typecodes"},
+		methods = []string{
+			"typecode", "itemsize", "append", "extend", "insert", "pop", "remove", "index", "count",
+			"clear", "reverse", "byteswap", "tolist", "tobytes", "frombytes", "fromlist",
+			"fromunicode", "tounicode", "tofile", "fromfile", "buffer_info",
+		},
+		hidden = []string{"_array_reconstructor"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.

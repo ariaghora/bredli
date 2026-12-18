@@ -1097,6 +1097,7 @@ void rt_reg_mod__typing(void);
 void rt_reg_mod__struct(void);
 void rt_reg_mod__tokenize(void);
 void rt_reg_mod_unicodedata(void);
+void rt_reg_mod_array(void);
 void rt_reg_mod__ast(void);
 
 /* ======================= generators (runtime/rt_gen.inc; docs/DESIGN.md "Generators") =======================
