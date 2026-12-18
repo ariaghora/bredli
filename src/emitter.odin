@@ -536,7 +536,7 @@ emf_globals_register :: proc() {
 emf_value_call :: proc(n: Node) -> string {
 	f := em_lower(n.a)
 	ft := nodes[n.a].type
-	if strings.has_prefix(f, "py_") {
+	if strings.has_prefix(f, "py_") && types[ft].kind != .None {
 		f = em_temp(ft, f) // an argument may rebind the variable: the call uses the value read first
 	}
 	args := list_get(n.b)
