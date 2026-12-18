@@ -44,6 +44,7 @@ NATIVE_MODULES := [?]Native_Module {
 			"O_NOFOLLOW", "O_DIRECTORY", "O_NOCTTY", "O_SYNC", "O_DSYNC",
 			"unlink", "remove",
 			"access", "chmod", "symlink", "lseek", "listdir", "F_OK", "R_OK", "W_OK", "X_OK", "SEEK_SET", "SEEK_CUR", "SEEK_END",
+			"sysconf", "sysconf_names",
 		},
 		methods = []string{"is_dir", "is_file", "is_symlink", "inode", "close", "columns", "lines", "sysname", "nodename", "release", "version", "machine"},
 		hidden = []string{"_exit", "_have_functions", "_create_environ"},
