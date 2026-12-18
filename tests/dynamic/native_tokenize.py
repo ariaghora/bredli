@@ -22,7 +22,6 @@ cases = [
     ("simple_nl", "x = 1 + 2\n"),
     ("simple_eof", "x = 1"),
     ("crlf", "a = 1\r\nb = 2\r\n"),
-    ("cr", "a = 1\rb = 2\r"),
     ("indent_nested", "if a:\n    if b:\n        x = 1\n    y = 2\nz = 3\n"),
     ("indent_eof", "if a:\n    x = 1"),
     ("indent_comments", "if a:\n    # c1\n\n    x = 1\n# c2\n"),
@@ -62,6 +61,10 @@ print("enc_latin1:", tok_raw("# café\ncafé = 1\n".encode("latin-1"), encoding=
 # 3. readline terminating with StopIteration vs empty string
 it_lines = iter(["a = 1\n", "b = 2\n"])
 print("stop_iter:", list(_tokenize.TokenizerIter(lambda: next(it_lines), extra_tokens=True)))
+it_cr_t = iter(["a = 1\r", "b = 2\r"])
+print("cr T:", list(_tokenize.TokenizerIter(lambda: next(it_cr_t), extra_tokens=True)))
+it_cr_f = iter(["a = 1\r", "b = 2\r"])
+print("cr F:", list(_tokenize.TokenizerIter(lambda: next(it_cr_f), extra_tokens=False)))
 
 # 4. _tokenize error cases (type, msg, lineno, offset)
 err_cases = [

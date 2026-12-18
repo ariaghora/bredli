@@ -1177,15 +1177,15 @@ static int tok_check_string_prefix(rt_tok_iter *s, int64_t start_pos, int64_t st
     /* Check incompatible prefix combinations (match CPython 3.15.3) */
     if (seen_b && seen_f) {
         tok_raise_syntax(s, &rt_exc_SyntaxError, "'b' and 'f' prefixes are incompatible",
-                         s->lineno, (int)start_col + plen + 1, s->cur_line, 1);
+                         s->lineno, (int)start_col + 1, s->cur_line, 1);
     }
     if (seen_b && seen_t) {
         tok_raise_syntax(s, &rt_exc_SyntaxError, "'b' and 't' prefixes are incompatible",
-                         s->lineno, (int)start_col + plen + 1, s->cur_line, 1);
+                         s->lineno, (int)start_col + 1, s->cur_line, 1);
     }
     if (seen_f && seen_t) {
         tok_raise_syntax(s, &rt_exc_SyntaxError, "'f' and 't' prefixes are incompatible",
-                         s->lineno, (int)start_col + plen + 1, s->cur_line, 1);
+                         s->lineno, (int)start_col + 1, s->cur_line, 1);
     }
     if (seen_u && plen > 1) {
         return 0;
@@ -1487,7 +1487,7 @@ static rt_val tok_next_token(rt_tok_iter *s)
             s->col++;
             if (s->pos >= s->cur_line.len) {
                 tok_raise_syntax(s, &rt_exc_SyntaxError, "unexpected EOF in multi-line statement",
-                                 s->lineno, (int)s->col, RT_STR(""), 0);
+                                 s->lineno, (int)s->col + 1, RT_STR(""), 0);
             }
             unsigned char nc = (unsigned char)s->cur_line.p[s->pos];
             if (nc == '\r') {
