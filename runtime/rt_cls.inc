@@ -320,7 +320,7 @@ static bool cls_construct_hook(rt_class *c, rt_val *args, int64_t nargs, const c
         }
         return false;
     }
-    if (c->ready & RT_CLS_BUILTIN) return false;
+    if ((c->ready & RT_CLS_BUILTIN) && c->construct) return false;
     class_ready(c);
     if (cls_is_meta(c)) {
         *out = cls_meta_call(c, args, nargs, kn, kv, nkw);
@@ -630,7 +630,7 @@ static rt_val ond_repr(rt_val *a, int64_t n)
     ond_argc(n, 0);
     if (a[0].tag == RT_T_OBJ) {
         char buf[256];
-        int len = snprintf(buf, sizeof buf, "<%s object at %p>", a[0].v.o->cls->qual ? a[0].v.o->cls->qual : a[0].v.o->cls->name, (void *)a[0].v.o);
+        int len = snprintf(buf, sizeof buf, "<__main__.%s object at %p>", tag_name(a[0]), (void *)a[0].v.o);
         if (len < 0) len = 0;
         char *p = rt_alloc((size_t)len);
         memcpy(p, buf, (size_t)len);

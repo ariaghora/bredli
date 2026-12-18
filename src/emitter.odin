@@ -1493,8 +1493,11 @@ em_function :: proc(fn: u32, cname := "") {
 	em_ln("rt_enter();")
 	params := list_get(n.b)
 	em_cbody_ns_sym = 0
-	if len(params) >= 3 && strings.has_prefix(intern_get(params[0]), "__canopy_ns") {
-		em_cbody_ns_sym = params[2]
+	for p_idx in 0 ..< len(params) / 3 {
+		if strings.has_prefix(intern_get(params[3 * p_idx]), "__canopy_ns") {
+			em_cbody_ns_sym = params[3 * p_idx + 2]
+			break
+		}
 	}
 	declared := make([dynamic]u32, context.temp_allocator)
 	for k in 0 ..< len(params) / 3 {

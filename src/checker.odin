@@ -1262,7 +1262,6 @@ CK_NEW_BUILTINS := [?]struct {
 	{"slice", .Slice_Cls},
 	{"sentinel", .Sentinel_Cls},
 	{"vars", .Vars},
-	{"eval", .Eval_Lib},
 	{"map", .Map},
 	{"open", .Open},
 	{"__canopy_prepare", .Cls_Prepare},
@@ -2666,8 +2665,11 @@ ck_check_func :: proc(fi: int) {
 			ck_slot_of[sym] = Ck_Slot{key = ck_key(fn.node, pname), allowed = fn.pallowed[i]}
 		}
 	}
-	if len(ptypes) > 0 && ck_has_prefix(intern_get(params[0]), "__canopy_ns") {
-		ck_cbody_ns_sym = params[2]
+	for p_idx in 0 ..< len(ptypes) {
+		if ck_has_prefix(intern_get(params[3 * p_idx]), "__canopy_ns") {
+			ck_cbody_ns_sym = params[3 * p_idx + 2]
+			break
+		}
 	}
 	ck_scan_locals(node.c)
 	ck_block(node.c)
@@ -4750,6 +4752,12 @@ ck_call :: proc(n: u32) -> Type_Id {
 	}
 	#partial switch callee.kind {
 	case .Name:
+		if source_is_combined && ld_in_lib(path_at(nd.pos)) && intern_get(callee.a) == "eval" {
+			if _, bound := ck_lookup_opt(callee.a); !bound {
+				nodes[n].builtin = .Eval_Lib
+				return ck_builtin_call(n, .Eval_Lib, "eval")
+			}
+		}
 		if ck_cbody_ns_sym != 0 && len(ck_comp_vars) == 0 {
 			text := intern_get(callee.a)
 			if !ck_has_prefix(text, "__canopy_") && !(callee.a in ld_display_names) {
