@@ -7785,6 +7785,7 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
 
 static double ev_math_arg(rt_val v, const char *fn)
 {
+    (void)fn;
     if (v.tag == RT_T_FLOAT) return v.v.f;
     if (v.tag == RT_T_INT) return (double)v.v.i;
     if (v.tag == RT_T_BOOL) return v.v.i ? 1.0 : 0.0;
