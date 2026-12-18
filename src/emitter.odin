@@ -539,6 +539,19 @@ emf_thunks :: proc() {
 }
 
 // In main, before the module statements: create the rt_func records (defaults are boxed constants).
+em_func_co_flags :: proc(flags: Node_Flags) -> int {
+	if .Async_Gen in flags {
+		return 0x200
+	}
+	if .Coroutine in flags {
+		return 0x80
+	}
+	if .Generator in flags {
+		return 0x20
+	}
+	return 0
+}
+
 emf_init :: proc() {
 	for tm in ck_tmpls {
 		if !emf_needs_record(tm) {
@@ -567,6 +580,9 @@ emf_init :: proc() {
 		} else {
 			em_ln(inst.cname, "__fn = rt_func_new_pn(", inst.cname, "__thunk, ", emf_c_lit(display_qual(tm.name, "")),
 				fmt.tprintf(", %d, %d, ", count, defaults), dflt, ", ", pnames, ");")
+		}
+		if cf := em_func_co_flags(nodes[inst.node].flags); cf != 0 {
+			em_ln(inst.cname, fmt.tprintf("__fn->co_flags = %d;", cf))
 		}
 	}
 	free_all(context.temp_allocator)
@@ -4912,6 +4928,9 @@ emc_class_stmt :: proc(n: Node) {
 		} else {
 			em_ln(cn, "__fn = rt_func_new_pn(", cn, "__thunk, ", emf_c_lit(display_qual(cm.name, cls)),
 				fmt.tprintf(", %d, %d, ", count, defaults), dflt, ", ", cn, "__pn);")
+		}
+		if cf := em_func_co_flags(nodes[cm.node].flags); cf != 0 {
+			em_ln(cn, fmt.tprintf("__fn->co_flags = %d;", cf))
 		}
 		em_ln(fmt.tprintf("funcs[%d] = rt_val_func(", k), cn, "__fn);")
 	}

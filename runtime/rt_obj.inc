@@ -363,6 +363,7 @@ rt_func *rt_func_new_pn(rt_val (*fn)(rt_val *args, int64_t nargs), const char *n
     f->sig = NULL;
     f->env = rt_val_none();
     f->has_env = 0;
+    f->co_flags = 0;
     return f;
 }
 
@@ -944,7 +945,7 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
         ntab_put((ntab **)&co->extra, rt_name_c("co_posonlyargcount"), rt_val_int(f->sig ? f->sig->nposonly : 0));
         ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(nkw));
         ntab_put((ntab **)&co->extra, rt_name_c("co_nlocals"), rt_val_int(nvars));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int((has_va ? 4 : 0) | (has_vkw ? 8 : 0)));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int((has_va ? 4 : 0) | (has_vkw ? 8 : 0) | f->co_flags));
         ntab_put((ntab **)&co->extra, rt_name_c("co_varnames"), rt_val_tuple(vnames));
         ntab_put((ntab **)&co->extra, rt_name_c("co_consts"), empty_t);
         ntab_put((ntab **)&co->extra, rt_name_c("co_names"), empty_t);

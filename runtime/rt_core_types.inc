@@ -294,6 +294,7 @@ static void ty_init_classes(void)
     static int done;
     if (done) return;
     done = 1;
+    rt_gen_init_props();
     static const char *const mp_names[] = {
         "__getitem__", "__setitem__", "__delitem__", "__contains__", "__len__", "__iter__",
         "__eq__", "__ne__", "__repr__", "__str__", "get", "keys", "values", "items", "copy",

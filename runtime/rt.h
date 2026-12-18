@@ -282,7 +282,7 @@ typedef struct rt_sig {
     const rt_val *kwvals;
 } rt_sig;
 #define RT_FUNC_NOBIND 2
-struct rt_func { rt_val (*fn)(rt_val *args, int64_t nargs); const char *name; int64_t nparams, ndefaults; rt_val *defaults; const char *const *pnames; rt_val env; int has_env; const rt_sig *sig; };
+struct rt_func { rt_val (*fn)(rt_val *args, int64_t nargs); const char *name; int64_t nparams, ndefaults; rt_val *defaults; const char *const *pnames; rt_val env; int has_env; const rt_sig *sig; int32_t co_flags; };
 struct rt_bound { rt_val self; rt_val fn; };                           /* o.m as a value; calling it calls fn with self prepended */
 #define RT_IT_BYTES 32              /* bytes / bytearray / memoryview: u.by, pos = the next index (live for a bytearray) */
 
@@ -1143,9 +1143,15 @@ struct rt_gen {
     const char *name;       /* __qualname__ */
     int ag_hooks_inited;    /* async generator: firstiter/finalizer hooks initialized */
     rt_val ag_finalizer;    /* async generator: captured sys.get_asyncgen_hooks().finalizer */
+    rt_val waiting;         /* currently delegated sub-iterator / awaitable (gi_yieldfrom / cr_await / ag_await) */
+    rt_val frame_obj;       /* lazy frame object while not GEN_DONE */
+    rt_val code_obj;        /* lazy code object */
+    rt_val name_val;        /* __name__ override (RT_T_NONE: derive from name) */
+    rt_val qual_val;        /* __qualname__ override (RT_T_NONE: derive from name) */
 };
 extern rt_class rt_gen_class;
 void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), const char *name);
+void rt_gen_init_props(void);
 void rt_gen_resume_check(int mode, rt_val sent);
 rt_bool rt_gen_yield_from(rt_iter *it, int mode, rt_val sent, rt_val *out);   /* one step of `yield from` (see rt_gen.inc) */
 rt_val rt_iter_builtin(rt_val x, int has_sentinel, rt_val sentinel);   /* iter(x), iter(callable, sentinel) */

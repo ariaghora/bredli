@@ -7254,6 +7254,7 @@ static rt_val ev_make_func(EvFrame *F, EvNode *fn)
         : rt_func_new_pn(ev_func_trampoline, sc->qualname, ps->npos, npos_dflt, pos_dflts, pnames_arg);
     f->env = rt_val_obj(&fenv->hdr);
     f->has_env = 1;
+    if (fn->u.func.is_async) f->co_flags |= 0x80;
     return rt_val_func(f);
 }
 

@@ -61,6 +61,7 @@ static rt_gen *gen_self(rt_val *a, int64_t n, const char *meth)
 
 void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), const char *name)
 {
+    rt_gen_init_props();
     g->resume = resume;
     g->pc = 0;
     g->state = GEN_CREATED;
@@ -68,6 +69,11 @@ void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), cons
     g->name = name;
     g->ag_hooks_inited = 0;
     g->ag_finalizer = rt_val_none();
+    g->waiting = rt_val_none();
+    g->frame_obj = rt_val_none();
+    g->code_obj = rt_val_none();
+    g->name_val = rt_val_none();
+    g->qual_val = rt_val_none();
 }
 
 /* Raised at the point where a suspended generator resumes: throw(exc) raises exc there, close() raises GeneratorExit there. */
@@ -91,11 +97,14 @@ static bool gen_run(rt_gen *g, int mode, rt_val sent, rt_val *out)
         g->handled = rt_handled;
         rt_handled = saved;
         g->state = y ? GEN_SUSPENDED : GEN_DONE;
+        if (!y) { g->waiting = rt_val_none(); g->frame_obj = rt_val_none(); }
         return y != 0;
     }
     rt_val exc = rt_try_caught(&t);
     g->state = GEN_DONE;
     g->handled = rt_val_none();
+    g->waiting = rt_val_none();
+    g->frame_obj = rt_val_none();
     rt_handled = saved;
     if (rt_exc_match(exc, &rt_exc_StopIteration)) {
         /* PEP 479: a StopIteration that leaves the body is a RuntimeError caused by it */
@@ -134,6 +143,8 @@ static void gen_close_impl(rt_gen *g)
     rt_val out;
     if (g->state == GEN_CREATED) {
         g->state = GEN_DONE;
+        g->waiting = rt_val_none();
+        g->frame_obj = rt_val_none();
         return;
     }
     if (g->state == GEN_DONE) return;
@@ -503,8 +514,201 @@ typedef struct rt_agen_wrapped {
     rt_obj base;
     rt_val v;
 } rt_agen_wrapped;
+typedef struct rt_coro_wrap {
+    rt_obj base;
+    rt_gen *g;
+} rt_coro_wrap;
 
-static rt_class aw_class, agen_wrapped_class;
+static rt_class aw_class, agen_wrapped_class, coro_wrap_class;
+static rt_class gen_frame_class = { .name = "frame", .size = sizeof(rt_obj) };
+
+static rt_coro_wrap *cw_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &coro_wrap_class)
+        rt_fail_fmt("TypeError", "descriptor '%s' for 'coroutine_wrapper' objects doesn't apply to a '%s' object", meth, n < 1 ? "?" : tag_name(a[0]));
+    return (rt_coro_wrap *)a[0].v.o;
+}
+
+static rt_val cw_next_slot(rt_val *a, int64_t n)
+{
+    rt_coro_wrap *w = cw_self(a, n, "__next__");
+    rt_val out;
+    if (gen_step(w->g, RT_GEN_SEND, rt_val_none(), &out)) return out;
+    gen_raise_stop(out);
+}
+
+static rt_val cw_send_slot(rt_val *a, int64_t n)
+{
+    rt_coro_wrap *w = cw_self(a, n, "send");
+    if (n != 2) rt_fail_fmt("TypeError", "coroutine_wrapper.send() takes exactly one argument (%d given)", (int)(n - 1));
+    rt_val out;
+    if (gen_step(w->g, RT_GEN_SEND, a[1], &out)) return out;
+    gen_raise_stop(out);
+}
+
+static rt_val cw_throw_slot(rt_val *a, int64_t n)
+{
+    rt_coro_wrap *w = cw_self(a, n, "throw");
+    if (n < 2 || n > 4) rt_fail_fmt("TypeError", "throw expected at most 3 arguments, got %d", (int)(n - 1));
+    rt_val e = gen_throw_exc(a, n);
+    if (e.tag != RT_T_OBJ || !rt_class_is_subclass(e.v.o->cls, &rt_exc_BaseException)) {
+        rt_fail("TypeError", "exceptions must be classes or instances deriving from BaseException, not object");
+    }
+    rt_val out;
+    if (gen_step(w->g, RT_GEN_THROW, e, &out)) return out;
+    gen_raise_stop(out);
+}
+
+static rt_val cw_close_slot(rt_val *a, int64_t n)
+{
+    rt_coro_wrap *w = cw_self(a, n, "close");
+    gen_close_impl(w->g);
+    return rt_val_none();
+}
+
+static rt_val coro_await_slot(rt_val *a, int64_t n)
+{
+    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_coro_class)
+        rt_fail("TypeError", "descriptor '__await__' requires a 'coroutine' object");
+    rt_coro_wrap *w = (rt_coro_wrap *)rt_obj_new(&coro_wrap_class, sizeof(rt_coro_wrap));
+    w->g = (rt_gen *)a[0].v.o;
+    return rt_val_obj(&w->base);
+}
+
+static const char *gen_short_name(const char *qual)
+{
+    if (!qual) return "?";
+    const char *dot = strrchr(qual, '.');
+    return dot ? dot + 1 : qual;
+}
+
+static rt_val gen_cstr(const char *s) { return rt_val_str(make_str(s, strlen(s))); }
+
+static rt_val gen_prop_running(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "running");
+    return rt_val_bool(g->state == GEN_RUNNING);
+}
+
+static rt_val gen_prop_suspended(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "suspended");
+    return rt_val_bool(g->state == GEN_SUSPENDED);
+}
+
+static rt_val gen_prop_state(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "state");
+    if (g->base.cls == &rt_coro_class) {
+        switch (g->state) {
+        case GEN_CREATED: return gen_cstr("CORO_CREATED");
+        case GEN_RUNNING: return gen_cstr("CORO_RUNNING");
+        case GEN_SUSPENDED: return gen_cstr("CORO_SUSPENDED");
+        default: return gen_cstr("CORO_CLOSED");
+        }
+    }
+    if (g->base.cls == &rt_agen_class) {
+        switch (g->state) {
+        case GEN_CREATED: return gen_cstr("AGEN_CREATED");
+        case GEN_RUNNING: return gen_cstr("AGEN_RUNNING");
+        case GEN_SUSPENDED: return gen_cstr("AGEN_SUSPENDED");
+        default: return gen_cstr("AGEN_CLOSED");
+        }
+    }
+    switch (g->state) {
+    case GEN_CREATED: return gen_cstr("GEN_CREATED");
+    case GEN_RUNNING: return gen_cstr("GEN_RUNNING");
+    case GEN_SUSPENDED: return gen_cstr("GEN_SUSPENDED");
+    default: return gen_cstr("GEN_CLOSED");
+    }
+}
+
+static rt_val gen_prop_waiting(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "waiting");
+    return g->state == GEN_DONE ? rt_val_none() : g->waiting;
+}
+
+static rt_val gen_prop_origin(rt_val *a, int64_t n)
+{
+    (void)gen_self(a, n, "cr_origin");
+    return rt_val_none();
+}
+
+static rt_val gen_prop_code(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "code");
+    if (g->code_obj.tag != RT_T_NONE) return g->code_obj;
+    rt_obj *co = rt_obj_new(&rt_type_code, sizeof(rt_obj));
+    int64_t flags = g->base.cls == &rt_agen_class ? 0x200 : g->base.cls == &rt_coro_class ? 0x80 : 0x20;
+    rt_val empty_t = rt_val_tuple(rt_tuple_empty());
+    ntab_put((ntab **)&co->extra, rt_name_c("co_name"), gen_cstr(gen_short_name(g->name)));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_qualname"), gen_cstr(g->name ? g->name : "?"));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_filename"), gen_cstr("<compiled>"));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_firstlineno"), rt_val_int(1));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_argcount"), rt_val_int(0));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_posonlyargcount"), rt_val_int(0));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(0));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_nlocals"), rt_val_int(0));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int(flags));
+    ntab_put((ntab **)&co->extra, rt_name_c("co_varnames"), empty_t);
+    ntab_put((ntab **)&co->extra, rt_name_c("co_consts"), empty_t);
+    ntab_put((ntab **)&co->extra, rt_name_c("co_names"), empty_t);
+    ntab_put((ntab **)&co->extra, rt_name_c("co_freevars"), empty_t);
+    ntab_put((ntab **)&co->extra, rt_name_c("co_cellvars"), empty_t);
+    ntab_put((ntab **)&co->extra, rt_name_c("co_code"), rt_bytes_lit("", 0));
+    g->code_obj = rt_val_obj(co);
+    return g->code_obj;
+}
+
+static rt_val gen_prop_frame(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "frame");
+    if (g->state == GEN_DONE) return rt_val_none();
+    if (g->frame_obj.tag == RT_T_NONE) {
+        rt_class_init(&gen_frame_class);
+        rt_obj *fr = rt_obj_new(&gen_frame_class, sizeof(rt_obj));
+        rt_val co = gen_prop_code(a, n);
+        ntab_put((ntab **)&fr->extra, rt_name_c("f_code"), co);
+        ntab_put((ntab **)&fr->extra, rt_name_c("f_lineno"), rt_val_int(1));
+        ntab_put((ntab **)&fr->extra, rt_name_c("f_back"), rt_val_none());
+        ntab_put((ntab **)&fr->extra, rt_name_c("f_locals"), rt_val_dict(rt_dict_new()));
+        ntab_put((ntab **)&fr->extra, rt_name_c("f_globals"), rt_val_dict(rt_globals_dict()));
+        g->frame_obj = rt_val_obj(fr);
+    }
+    ntab_put((ntab **)&g->frame_obj.v.o->extra, rt_name_c("f_lasti"), rt_val_int(g->state == GEN_CREATED ? -1 : g->pc));
+    return g->frame_obj;
+}
+
+static rt_val gen_prop_name_get(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__name__");
+    if (g->name_val.tag != RT_T_NONE) return g->name_val;
+    return gen_cstr(gen_short_name(g->name));
+}
+
+static rt_val gen_prop_name_set(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__name__");
+    if (n != 2 || a[1].tag != RT_T_STR) rt_fail("TypeError", "__name__ must be set to a string object");
+    g->name_val = a[1];
+    return rt_val_none();
+}
+
+static rt_val gen_prop_qual_get(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__qualname__");
+    if (g->qual_val.tag != RT_T_NONE) return g->qual_val;
+    return gen_cstr(g->name ? g->name : "?");
+}
+
+static rt_val gen_prop_qual_set(rt_val *a, int64_t n)
+{
+    rt_gen *g = gen_self(a, n, "__qualname__");
+    if (n != 2 || a[1].tag != RT_T_STR) rt_fail("TypeError", "__qualname__ must be set to a string object");
+    g->qual_val = a[1];
+    return rt_val_none();
+}
 
 rt_val rt_agen_wrap(rt_val v)
 {
@@ -628,6 +832,10 @@ rt_iter rt_await_iter(rt_val x)
             it.u.o = x.v.o;
             return it;
         }
+        if (c == &coro_wrap_class) {
+            it.u.o = &((rt_coro_wrap *)x.v.o)->g->base;
+            return it;
+        }
         if (obj_find(x, rt_name_c("__await__"), &f, &bind)) {
             rt_val r = rt_obj_call_method(x, rt_name_c("__await__"), NULL, 0);
             if (r.tag != RT_T_OBJ || !mro_method(r.v.o->cls, rt_name_c("__next__"), &f)) {
@@ -716,13 +924,78 @@ GEN_FUNC(cof_awsend, aw_send_slot, "async_generator_asend.send");
 GEN_FUNC(cof_awthrow, aw_throw_slot, "async_generator_asend.throw");
 GEN_FUNC(cof_awclose, aw_close_slot, "async_generator_asend.close");
 GEN_FUNC(cof_awiter, gen_iter_slot, "async_generator_asend.__iter__");
-static rt_slot coro_slots[] = { GEN_SLOT("send", gnf_send), GEN_SLOT("throw", gnf_throw), GEN_SLOT("close", gnf_close), GEN_SLOT("__repr__", gnf_repr) };
+GEN_FUNC(cof_await, coro_await_slot, "coroutine.__await__");
+GEN_FUNC(cwf_iter, gen_iter_slot, "coroutine_wrapper.__iter__");
+GEN_FUNC(cwf_next, cw_next_slot, "coroutine_wrapper.__next__");
+GEN_FUNC(cwf_send, cw_send_slot, "coroutine_wrapper.send");
+GEN_FUNC(cwf_throw, cw_throw_slot, "coroutine_wrapper.throw");
+GEN_FUNC(cwf_close, cw_close_slot, "coroutine_wrapper.close");
+GEN_FUNC(gnf_p_running, gen_prop_running, "running");
+GEN_FUNC(gnf_p_suspended, gen_prop_suspended, "suspended");
+GEN_FUNC(gnf_p_state, gen_prop_state, "state");
+GEN_FUNC(gnf_p_waiting, gen_prop_waiting, "waiting");
+GEN_FUNC(gnf_p_origin, gen_prop_origin, "cr_origin");
+GEN_FUNC(gnf_p_code, gen_prop_code, "code");
+GEN_FUNC(gnf_p_frame, gen_prop_frame, "frame");
+GEN_FUNC(gnf_p_name_get, gen_prop_name_get, "__name__");
+GEN_FUNC(gnf_p_name_set, gen_prop_name_set, "__name__");
+GEN_FUNC(gnf_p_qual_get, gen_prop_qual_get, "__qualname__");
+GEN_FUNC(gnf_p_qual_set, gen_prop_qual_set, "__qualname__");
+static rt_slot coro_slots[] = { GEN_SLOT("__await__", cof_await), GEN_SLOT("send", gnf_send), GEN_SLOT("throw", gnf_throw), GEN_SLOT("close", gnf_close), GEN_SLOT("__repr__", gnf_repr) };
+static rt_slot cw_slots[] = { GEN_SLOT("__iter__", cwf_iter), GEN_SLOT("__next__", cwf_next), GEN_SLOT("send", cwf_send), GEN_SLOT("throw", cwf_throw), GEN_SLOT("close", cwf_close) };
 static rt_slot agen_slots[] = { GEN_SLOT("__aiter__", cof_aiter), GEN_SLOT("__anext__", cof_anext), GEN_SLOT("asend", cof_asend),
                                 GEN_SLOT("athrow", cof_athrow), GEN_SLOT("aclose", cof_aclose), GEN_SLOT("__repr__", gnf_repr),
                                 GEN_SLOT("__del__", cof_adel) };
 static rt_slot aw_slots[] = { GEN_SLOT("__await__", cof_awiter), GEN_SLOT("__iter__", cof_awiter), GEN_SLOT("__next__", cof_awnext),
                               GEN_SLOT("send", cof_awsend), GEN_SLOT("throw", cof_awthrow), GEN_SLOT("close", cof_awclose) };
-rt_class rt_coro_class = { .name = "coroutine", .slots = coro_slots, .nslots = 4, .size = sizeof(rt_gen) };
+rt_class rt_coro_class = { .name = "coroutine", .slots = coro_slots, .nslots = 5, .size = sizeof(rt_gen) };
 rt_class rt_agen_class = { .name = "async_generator", .slots = agen_slots, .nslots = 7, .size = sizeof(rt_gen) };
 static rt_class aw_class = { .name = "async_generator_asend", .slots = aw_slots, .nslots = 6, .size = sizeof(rt_aw) };
 static rt_class agen_wrapped_class = { .name = "async_generator_wrapped_value", .slots = wrapped_slots, .nslots = 1, .size = sizeof(rt_agen_wrapped) };
+static rt_class coro_wrap_class = { .name = "coroutine_wrapper", .slots = cw_slots, .nslots = 5, .size = sizeof(rt_coro_wrap) };
+
+static void gen_set_ro_prop(rt_class *cls, const char *name, rt_func *getter)
+{
+    rt_val p = rt_property_new(rt_val_func(getter), rt_val_none(), rt_val_none(), rt_val_none());
+    ntab_put((ntab **)&cls->extra, rt_name_c(name), p);
+}
+
+static void gen_set_rw_prop(rt_class *cls, const char *name, rt_func *getter, rt_func *setter)
+{
+    rt_val p = rt_property_new(rt_val_func(getter), rt_val_func(setter), rt_val_none(), rt_val_none());
+    ntab_put((ntab **)&cls->extra, rt_name_c(name), p);
+}
+
+void rt_gen_init_props(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    gen_set_ro_prop(&rt_gen_class, "gi_running", &gnf_p_running);
+    gen_set_ro_prop(&rt_gen_class, "gi_suspended", &gnf_p_suspended);
+    gen_set_ro_prop(&rt_gen_class, "gi_state", &gnf_p_state);
+    gen_set_ro_prop(&rt_gen_class, "gi_frame", &gnf_p_frame);
+    gen_set_ro_prop(&rt_gen_class, "gi_code", &gnf_p_code);
+    gen_set_ro_prop(&rt_gen_class, "gi_yieldfrom", &gnf_p_waiting);
+    gen_set_rw_prop(&rt_gen_class, "__name__", &gnf_p_name_get, &gnf_p_name_set);
+    gen_set_rw_prop(&rt_gen_class, "__qualname__", &gnf_p_qual_get, &gnf_p_qual_set);
+
+    gen_set_ro_prop(&rt_coro_class, "cr_running", &gnf_p_running);
+    gen_set_ro_prop(&rt_coro_class, "cr_suspended", &gnf_p_suspended);
+    gen_set_ro_prop(&rt_coro_class, "cr_state", &gnf_p_state);
+    gen_set_ro_prop(&rt_coro_class, "cr_frame", &gnf_p_frame);
+    gen_set_ro_prop(&rt_coro_class, "cr_code", &gnf_p_code);
+    gen_set_ro_prop(&rt_coro_class, "cr_await", &gnf_p_waiting);
+    gen_set_ro_prop(&rt_coro_class, "cr_origin", &gnf_p_origin);
+    gen_set_rw_prop(&rt_coro_class, "__name__", &gnf_p_name_get, &gnf_p_name_set);
+    gen_set_rw_prop(&rt_coro_class, "__qualname__", &gnf_p_qual_get, &gnf_p_qual_set);
+
+    gen_set_ro_prop(&rt_agen_class, "ag_running", &gnf_p_running);
+    gen_set_ro_prop(&rt_agen_class, "ag_suspended", &gnf_p_suspended);
+    gen_set_ro_prop(&rt_agen_class, "ag_state", &gnf_p_state);
+    gen_set_ro_prop(&rt_agen_class, "ag_frame", &gnf_p_frame);
+    gen_set_ro_prop(&rt_agen_class, "ag_code", &gnf_p_code);
+    gen_set_ro_prop(&rt_agen_class, "ag_await", &gnf_p_waiting);
+    gen_set_rw_prop(&rt_agen_class, "__name__", &gnf_p_name_get, &gnf_p_name_set);
+    gen_set_rw_prop(&rt_agen_class, "__qualname__", &gnf_p_qual_get, &gnf_p_qual_set);
+}

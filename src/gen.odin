@@ -128,7 +128,9 @@ emg_yield_from :: proc(n: Node) -> string {
 	v := em_lower(args[0])
 	f := emg_field("rt_iter")
 	make_iter := "rt_await_iter" if n.builtin == .Await else "rt_val_iter"
-	em_ln(f, " = ", make_iter, "(", em_box(v, nodes[args[0]].type), ");")
+	v_box := em_temp(TY_VALUE, em_box(v, nodes[args[0]].type))
+	em_ln(f, " = ", make_iter, "(", v_box, ");")
+	em_ln("fr->g.waiting = ", v_box, ";")
 	k := emg_point(n.pos)
 	em_ln("ym = RT_GEN_SEND;")
 	em_ln("ys = rt_val_none();")
@@ -150,6 +152,7 @@ emg_yield_from :: proc(n: Node) -> string {
 	em_ln("ys = sent;")
 	em_ind -= 1
 	em_ln("}")
+	em_ln("fr->g.waiting = rt_val_none();")
 	return em_temp(TY_VALUE, "yo")
 }
 

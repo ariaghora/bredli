@@ -573,6 +573,11 @@ CODE_VALUE_ATTRS := [?]string{
 	"co_filename", "co_name", "co_qualname", "co_firstlineno",
 	"co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
 	"co_flags", "co_code", "co_consts", "co_varnames", "co_names", "co_freevars", "co_cellvars",
+	"gi_running", "gi_suspended", "gi_state", "gi_frame", "gi_code", "gi_yieldfrom",
+	"cr_running", "cr_suspended", "cr_state", "cr_frame", "cr_code", "cr_await", "cr_origin",
+	"ag_running", "ag_suspended", "ag_state", "ag_frame", "ag_code", "ag_await",
+	"f_code", "f_lasti", "f_lineno", "f_back", "f_locals", "f_globals",
+	"__await__", "__aiter__", "__anext__", "asend", "athrow", "aclose", "send", "throw", "close",
 }
 
 native_sys_has :: proc(name: string) -> bool {
