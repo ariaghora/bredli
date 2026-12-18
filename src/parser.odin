@@ -2112,6 +2112,36 @@ p_parse_simple_stmt :: proc() -> u32 {
 		nodes[lazy_stmt].flags += {.Lazy}
 		return lazy_stmt
 	}
+	if p_kind() == .Name && p_text() == "type" && p_tok_kind(p_tok + 1) == .Name {
+		// PEP 695 type alias statement: `type Name[params] = expr`
+		j := p_tok + 2
+		if p_tok_kind(j) == .Op && p_tok_text(j) == "[" {
+			depth := 1
+			j += 1
+			for j < len(tokens) && depth > 0 {
+				if p_tok_kind(j) == .Op {
+					t := p_tok_text(j)
+					if t == "[" || t == "(" || t == "{" {
+						depth += 1
+					} else if t == "]" || t == ")" || t == "}" {
+						depth -= 1
+					}
+				}
+				j += 1
+			}
+		}
+		if p_tok_kind(j) == .Op && p_tok_text(j) == "=" {
+			p_advance() // consume soft keyword 'type'
+			alias_pos := p_pos()
+			alias_name := p_expect_ident()
+			if p_is_op("[") {
+				p_skip_type_params()
+			}
+			p_advance() // consume '='
+			val := p_parse_exprs()
+			return p_mk(.Assign, start, p_mk(.Name, alias_pos, alias_name), val)
+		}
+	}
 	e := p_parse_exprs()
 	if p_is_op("=") {
 		p_check_target(e)
@@ -2565,6 +2595,22 @@ p_parse_for :: proc(out: ^[dynamic]u32) {
 	p_finish_loop(out, p_mk(.For, pos, target, iter, body), base)
 }
 
+p_skip_type_params :: proc() {
+	p_advance() // consume '['
+	depth := 1
+	for p_kind() != .Endmarker && depth > 0 {
+		if p_kind() == .Op {
+			t := p_text()
+			if t == "[" || t == "(" || t == "{" {
+				depth += 1
+			} else if t == "]" || t == ")" || t == "}" {
+				depth -= 1
+			}
+		}
+		p_advance()
+	}
+}
+
 p_parse_def :: proc() -> u32 {
 	pos := p_pos()
 	was_func := p_in_func
@@ -2579,7 +2625,7 @@ p_parse_def :: proc() -> u32 {
 	}
 	name := p_expect_ident()
 	if p_is_op("[") {
-		p_fail(p_pos(), "type parameters are not supported")
+		p_skip_type_params()
 	}
 	if !p_is_op("(") {
 		p_fail(p_pos(), "expected '('")
@@ -2728,7 +2774,7 @@ p_parse_class :: proc(out: ^[dynamic]u32, decs: []u32) {
 	p_advance()
 	name := p_expect_ident()
 	if p_is_op("[") {
-		p_fail(p_pos(), "type parameters are not supported")
+		p_skip_type_params()
 	}
 	bases: u32
 	kws: u32
