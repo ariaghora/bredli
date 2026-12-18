@@ -5727,10 +5727,13 @@ ck_class_prepare :: proc() {
 	ck_class_hierarchy()
 }
 
+ck_methods_by_name: map[u32][dynamic]u32 // method name -> indices into cmethods (rebuilt each round)
+
 // Start of a round: the class symbols (before the functions are collected: their annotations may name classes) and empty tables.
 ck_collect_class_syms :: proc() {
 	clear(&cmethods)
 	append(&cmethods, Class_Method{})
+	clear(&ck_methods_by_name)
 	defs := make(map[u32]int, 16, context.temp_allocator)
 	counts := make(map[u32]int, 16, context.temp_allocator)
 	ck_count_bindings(nodes[module_root].a, &counts, &defs)
@@ -5896,6 +5899,12 @@ ck_collect_method :: proc(cid: int, stmt: u32) {
 		live      = true,
 		needs_slot = true,
 	})
+	mlist := &ck_methods_by_name[nd.a]
+	if mlist == nil {
+		ck_methods_by_name[nd.a] = make([dynamic]u32, 0, 2)
+		mlist = &ck_methods_by_name[nd.a]
+	}
+	append(mlist, mi)
 	append(&cls.methods, mi)
 	if is_init {
 		cls.init = mi
@@ -6487,8 +6496,9 @@ ck_dynamic_args_maybe_force :: proc(nd: Node, name: u32) {
 
 // A call that is resolved by name at run time: it may run any method of that name, or any function stored in an attribute.
 ck_note_dynamic :: proc(name: u32, pos: u32) {
-	for mi in 1 ..< len(cmethods) {
-		if cmethods[mi].name == name {
+	if mlist, ok := ck_methods_by_name[name]; ok {
+		for m_idx in mlist {
+			mi := int(m_idx)
 			if ck_cur_func != 0 {
 				// no instance of a class exists before its class statement has run, so a call by name made earlier cannot run its methods
 				named := &ck_funcs[ck_cur_fi].named
