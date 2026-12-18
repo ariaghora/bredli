@@ -5020,6 +5020,21 @@ rw_globals_pop :: proc(s: u32) -> u32 {
 
 rw_assign_target :: proc(t: u32) {
 	nd := nodes[t]
+	if nd.kind == .Name {
+		if rw_f.on {
+			if _, is_alias := rw_f.alias[nd.a]; is_alias {
+				return
+			}
+		}
+		if !rw_is_shadow(nd.a) {
+			if _, is_alias := ld_modules[rw_mi].user_aliases[nd.a]; is_alias {
+				if m, ok := ld_modules[rw_mi].rename[nd.a]; ok {
+					nodes[t].a = m
+				}
+				return
+			}
+		}
+	}
 	if nd.kind == .Subscript {
 		is_globals_call := nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0
 		if !is_globals_call || (rw_mi > 0 && ld_allows_c_fallback(rw_mi)) {
