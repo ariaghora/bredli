@@ -786,6 +786,293 @@ ITL_FUNC(itf_prod_next, prod_next, "product.__next__");
 static rt_slot itl_prod_slots[] = { ITL_SLOT("__init__", itf_prod_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_prod_next) };
 static rt_class itc_product = { .name = "product", .slots = itl_prod_slots, .nslots = 3, .size = sizeof(rt_prod_obj) };
 
+/* ---------- combinations(iterable, r) & combinations_with_replacement(iterable, r) ---------- */
+
+typedef struct rt_comb_obj {
+    rt_obj base;
+    rt_tuple *pool;
+    int64_t *indices;
+    int64_t r;
+    int ready;
+    int with_repl;
+} rt_comb_obj;
+
+static rt_class itc_combinations;
+static rt_class itc_cwr;
+
+static rt_comb_obj *comb_self(rt_val *a, int64_t n, rt_class *cls, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, cls)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.%s' object", meth, cls->name);
+    }
+    return (rt_comb_obj *)a[0].v.o;
+}
+
+static rt_val comb_init_common(rt_val *a, int64_t n, rt_class *cls, int with_repl)
+{
+    rt_comb_obj *s = comb_self(a, n, cls, "__init__");
+    if (n != 3) rt_fail_fmt("TypeError", "%s() takes exactly 2 arguments (%lld given)", cls->name, (long long)(n - 1));
+    if (!itl_is_int(a[2])) rt_fail("TypeError", "Expected int as r");
+    int64_t r = a[2].v.i;
+    if (r < 0) rt_fail("ValueError", "r must be non-negative");
+    rt_list *lst = rt_list_new();
+    rt_iter it = rt_val_iter(a[1]);
+    rt_val item;
+    while (rt_iter_next(&it, &item)) rt_list_append(lst, item);
+    rt_tuple *pool = rt_tuple_new(lst->len);
+    for (int64_t i = 0; i < lst->len; i++) pool->items[i] = rt_list_get(lst, i);
+    s->pool = pool;
+    s->r = r;
+    s->with_repl = with_repl;
+    if ((!with_repl && r > pool->len) || (with_repl && pool->len == 0 && r > 0)) {
+        s->indices = NULL;
+        s->ready = 0;
+        return rt_val_none();
+    }
+    s->indices = r > 0 ? (int64_t *)rt_alloc_atomic((size_t)r * sizeof(int64_t)) : NULL;
+    for (int64_t i = 0; i < r; i++) s->indices[i] = with_repl ? 0 : i;
+    s->ready = 1;
+    return rt_val_none();
+}
+
+static rt_val comb_init(rt_val *a, int64_t n) { return comb_init_common(a, n, &itc_combinations, 0); }
+static rt_val cwr_init(rt_val *a, int64_t n) { return comb_init_common(a, n, &itc_cwr, 1); }
+
+static rt_val comb_next_common(rt_val *a, int64_t n, rt_class *cls)
+{
+    rt_comb_obj *s = comb_self(a, n, cls, "__next__");
+    if (!s->ready) itl_stop();
+    int64_t r = s->r;
+    int64_t plen = s->pool->len;
+    rt_tuple *t = rt_tuple_new(r);
+    for (int64_t i = 0; i < r; i++) t->items[i] = s->pool->items[s->indices[i]];
+    if (r == 0) {
+        s->ready = 0;
+        return rt_val_tuple(t);
+    }
+    if (!s->with_repl) {
+        int64_t i = r - 1;
+        while (i >= 0 && s->indices[i] == i + plen - r) i--;
+        if (i < 0) {
+            s->ready = 0;
+        } else {
+            s->indices[i]++;
+            for (int64_t j = i + 1; j < r; j++) s->indices[j] = s->indices[j - 1] + 1;
+        }
+    } else {
+        int64_t i = r - 1;
+        while (i >= 0 && s->indices[i] == plen - 1) i--;
+        if (i < 0) {
+            s->ready = 0;
+        } else {
+            int64_t v = s->indices[i] + 1;
+            for (int64_t j = i; j < r; j++) s->indices[j] = v;
+        }
+    }
+    return rt_val_tuple(t);
+}
+
+static rt_val comb_next(rt_val *a, int64_t n) { return comb_next_common(a, n, &itc_combinations); }
+static rt_val cwr_next(rt_val *a, int64_t n) { return comb_next_common(a, n, &itc_cwr); }
+
+static const char *const itl_comb_names[3] = { "self", "iterable", "r" };
+ITL_FUNC_KW(itf_comb_init, comb_init, "combinations.__init__", 3, 0, NULL, itl_comb_names);
+ITL_FUNC(itf_comb_next, comb_next, "combinations.__next__");
+static rt_slot itl_comb_slots[] = { ITL_SLOT("__init__", itf_comb_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_comb_next) };
+static rt_class itc_combinations = { .name = "combinations", .slots = itl_comb_slots, .nslots = 3, .size = sizeof(rt_comb_obj) };
+
+ITL_FUNC_KW(itf_cwr_init, cwr_init, "combinations_with_replacement.__init__", 3, 0, NULL, itl_comb_names);
+ITL_FUNC(itf_cwr_next, cwr_next, "combinations_with_replacement.__next__");
+static rt_slot itl_cwr_slots[] = { ITL_SLOT("__init__", itf_cwr_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_cwr_next) };
+static rt_class itc_cwr = { .name = "combinations_with_replacement", .slots = itl_cwr_slots, .nslots = 3, .size = sizeof(rt_comb_obj) };
+
+/* ---------- zip_longest(*iterables, fillvalue=None) ---------- */
+
+typedef struct rt_zipl_obj {
+    rt_obj base;
+    rt_iter *iters;
+    uint8_t *active;
+    int64_t niters;
+    int64_t nactive;
+    rt_val fillvalue;
+} rt_zipl_obj;
+
+static rt_class itc_zip_longest;
+
+static rt_zipl_obj *zipl_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_zip_longest)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.zip_longest' object", meth);
+    }
+    return (rt_zipl_obj *)a[0].v.o;
+}
+
+static rt_val zipl_init(rt_val *a, int64_t n)
+{
+    /* rt_sig: nparams=1 (self), nkwonly=1 (fillvalue), varargs=1 (*iterables) -> a[0]=self, a[1]=fillvalue, a[2]=iterables tuple */
+    (void)n;
+    rt_zipl_obj *s = zipl_self(a, 1, "__init__");
+    s->fillvalue = (a[1].tag != RT_T_DUMMY) ? a[1] : rt_val_none();
+    rt_tuple *args = a[2].v.t;
+    int64_t niters = args->len;
+    s->niters = niters;
+    s->nactive = niters;
+    s->iters = niters > 0 ? (rt_iter *)rt_alloc((size_t)niters * sizeof(rt_iter)) : NULL;
+    s->active = niters > 0 ? (uint8_t *)rt_alloc_atomic((size_t)niters) : NULL;
+    for (int64_t i = 0; i < niters; i++) {
+        s->iters[i] = rt_val_iter(args->items[i]);
+        s->active[i] = 1;
+    }
+    return rt_val_none();
+}
+
+static rt_val zipl_next(rt_val *a, int64_t n)
+{
+    rt_zipl_obj *s = zipl_self(a, n, "__next__");
+    if (s->nactive == 0) itl_stop();
+    rt_tuple *t = rt_tuple_new(s->niters);
+    int yielded = 0;
+    for (int64_t i = 0; i < s->niters; i++) {
+        if (s->active[i]) {
+            rt_val v;
+            if (rt_iter_next(&s->iters[i], &v)) {
+                t->items[i] = v;
+                yielded = 1;
+            } else {
+                s->active[i] = 0;
+                s->nactive--;
+                t->items[i] = s->fillvalue;
+            }
+        } else {
+            t->items[i] = s->fillvalue;
+        }
+    }
+    if (!yielded) itl_stop();
+    return rt_val_tuple(t);
+}
+
+static const char *const itl_zipl_names[2] = { "self", "fillvalue" };
+static const uint8_t itl_zipl_kwdef[1] = { 1 };
+static const rt_sig itl_zipl_sig = { .nposonly = 1, .nkwonly = 1, .varargs = 1, .varkw = 0, .kwhasdef = itl_zipl_kwdef };
+static rt_func itf_zipl_init = { .fn = zipl_init, .name = "zip_longest.__init__", .nparams = 1, .pnames = itl_zipl_names, .sig = &itl_zipl_sig };
+ITL_FUNC(itf_zipl_next, zipl_next, "zip_longest.__next__");
+static rt_slot itl_zipl_slots[] = { ITL_SLOT("__init__", itf_zipl_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_zipl_next) };
+static rt_class itc_zip_longest = { .name = "zip_longest", .slots = itl_zipl_slots, .nslots = 3, .size = sizeof(rt_zipl_obj) };
+
+/* ---------- groupby(iterable, key=None) ---------- */
+
+typedef struct rt_groupby_obj {
+    rt_obj base;
+    rt_iter it;
+    rt_val keyfunc;
+    rt_val tgtkey;
+    rt_val currkey;
+    rt_val currvalue;
+    int64_t id;
+    int has_curr;
+    int has_tgt;
+    int done;
+} rt_groupby_obj;
+
+typedef struct rt_grouper_obj {
+    rt_obj base;
+    rt_groupby_obj *parent;
+    int64_t id;
+} rt_grouper_obj;
+
+static rt_class itc_groupby;
+static rt_class itc_grouper;
+
+static rt_groupby_obj *gb_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_groupby)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.groupby' object", meth);
+    }
+    return (rt_groupby_obj *)a[0].v.o;
+}
+
+static void gb_step(rt_groupby_obj *s)
+{
+    rt_val v;
+    if (s->done || !rt_iter_next(&s->it, &v)) {
+        s->done = 1;
+        s->has_curr = 0;
+        return;
+    }
+    s->currvalue = v;
+    s->currkey = (s->keyfunc.tag != RT_T_NONE) ? rt_val_call(s->keyfunc, &v, 1) : v;
+    s->has_curr = 1;
+}
+
+static rt_val gb_init(rt_val *a, int64_t n)
+{
+    rt_groupby_obj *s = gb_self(a, n, "__init__");
+    if (n < 2 || n > 3) rt_fail_fmt("TypeError", "groupby() takes 1 or 2 arguments (%lld given)", (long long)(n - 1));
+    s->it = rt_val_iter(a[1]);
+    s->keyfunc = (n == 3) ? a[2] : rt_val_none();
+    s->tgtkey = rt_val_none();
+    s->currkey = rt_val_none();
+    s->currvalue = rt_val_none();
+    s->id = 0;
+    s->has_curr = 0;
+    s->has_tgt = 0;
+    s->done = 0;
+    return rt_val_none();
+}
+
+static rt_val grouper_next(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_grouper)) {
+        rt_fail("TypeError", "descriptor '__next__' requires a 'itertools._grouper' object");
+    }
+    rt_grouper_obj *g = (rt_grouper_obj *)a[0].v.o;
+    rt_groupby_obj *p = g->parent;
+    if (!p || p->id != g->id) itl_stop();
+    if (!p->has_curr) {
+        gb_step(p);
+        if (!p->has_curr) itl_stop();
+    }
+    if (!rt_val_eq(p->currkey, p->tgtkey)) itl_stop();
+    rt_val r = p->currvalue;
+    p->has_curr = 0;
+    return r;
+}
+
+ITL_FUNC(itf_grouper_next, grouper_next, "_grouper.__next__");
+static rt_slot itl_grouper_slots[] = { ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_grouper_next) };
+static rt_class itc_grouper = { .name = "_grouper", .slots = itl_grouper_slots, .nslots = 2, .size = sizeof(rt_grouper_obj) };
+
+static rt_val gb_next(rt_val *a, int64_t n)
+{
+    rt_groupby_obj *s = gb_self(a, n, "__next__");
+    s->id++;
+    for (;;) {
+        if (!s->has_curr) {
+            gb_step(s);
+            if (!s->has_curr) itl_stop();
+        }
+        if (!s->has_tgt || !rt_val_eq(s->currkey, s->tgtkey)) break;
+        s->has_curr = 0;
+    }
+    s->tgtkey = s->currkey;
+    s->has_tgt = 1;
+    rt_class_init(&itc_grouper);
+    rt_grouper_obj *g = (rt_grouper_obj *)rt_obj_new(&itc_grouper, sizeof(rt_grouper_obj));
+    g->parent = s;
+    g->id = s->id;
+    rt_tuple *pair = rt_tuple_new(2);
+    pair->items[0] = s->currkey;
+    pair->items[1] = rt_val_obj(&g->base);
+    return rt_val_tuple(pair);
+}
+
+static rt_val itl_gb_defaults[1] = { { RT_T_NONE, { 0 } } };
+static const char *const itl_gb_names[3] = { "self", "iterable", "key" };
+ITL_FUNC_KW(itf_gb_init, gb_init, "groupby.__init__", 3, 1, itl_gb_defaults, itl_gb_names);
+ITL_FUNC(itf_gb_next, gb_next, "groupby.__next__");
+static rt_slot itl_gb_slots[] = { ITL_SLOT("__init__", itf_gb_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_gb_next) };
+static rt_class itc_groupby = { .name = "groupby", .slots = itl_gb_slots, .nslots = 3, .size = sizeof(rt_groupby_obj) };
+
 static void nm_build_itertools(rt_obj *m)
 {
     nm_set(m, "count", rt_val_class(&itc_count));
@@ -801,6 +1088,10 @@ static void nm_build_itertools(rt_obj *m)
     nm_set(m, "cycle", rt_val_class(&itc_cycle));
     nm_set(m, "permutations", rt_val_class(&itc_permutations));
     nm_set(m, "product", rt_val_class(&itc_product));
+    nm_set(m, "combinations", rt_val_class(&itc_combinations));
+    nm_set(m, "combinations_with_replacement", rt_val_class(&itc_cwr));
+    nm_set(m, "zip_longest", rt_val_class(&itc_zip_longest));
+    nm_set(m, "groupby", rt_val_class(&itc_groupby));
 }
 
 void rt_reg_mod_itertools(void) { rt_native_register("itertools", nm_build_itertools); }

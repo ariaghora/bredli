@@ -27,7 +27,7 @@ NATIVE_MODULES := [?]Native_Module {
 	{name = "_random", exports = []string{"Random"}, methods = []string{"random", "seed", "getstate", "setstate", "getrandbits"}},
 	{
 		name = "itertools",
-		exports = []string{"count", "repeat", "accumulate", "chain", "compress", "filterfalse", "takewhile", "dropwhile", "starmap", "islice", "cycle", "permutations", "product"},
+		exports = []string{"count", "repeat", "accumulate", "chain", "compress", "filterfalse", "takewhile", "dropwhile", "starmap", "islice", "cycle", "permutations", "product", "combinations", "combinations_with_replacement", "zip_longest", "groupby"},
 		methods = []string{"from_iterable"},
 	},
 	{
