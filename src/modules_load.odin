@@ -964,17 +964,47 @@ ld_version_guard :: proc(cond: u32) -> int {
 	op := Op(words[0])
 	rhs := nodes[words[1]]
 	lhs := nodes[nd.a]
-	// `sys.platform == <str>` / `sys.platform != <str>`
+	// `sys.platform == <str>` / `sys.platform != <str>` / `_sys.platform in [<str>, ...]`
 	if lhs.kind == .Attribute && nodes[lhs.a].kind == .Name &&
-	   intern_get(nodes[lhs.a].a) == "sys" && intern_get(lhs.b) == "platform" &&
-	   rhs.kind == .Str_Lit && (op == .Eq || op == .Ne) {
+	   (intern_get(nodes[lhs.a].a) == "sys" || intern_get(nodes[lhs.a].a) == "_sys") && intern_get(lhs.b) == "platform" {
 		plat := "linux"
 		when ODIN_OS == .Darwin {
 			plat = "darwin"
 		} else when ODIN_OS == .Windows {
 			plat = "win32"
 		}
-		eq := intern_get(rhs.a) == plat
+		if rhs.kind == .Str_Lit && (op == .Eq || op == .Ne) {
+			eq := intern_get(rhs.a) == plat
+			res := eq if op == .Eq else !eq
+			return 2 if res else 1
+		}
+		if (rhs.kind == .List_Display || rhs.kind == .Tuple_Display) && (op == .In || op == .Not_In) {
+			found := false
+			all_str := true
+			for item in list_get(rhs.a) {
+				if nodes[item].kind != .Str_Lit {
+					all_str = false
+					break
+				}
+				if intern_get(nodes[item].a) == plat {
+					found = true
+				}
+			}
+			if all_str {
+				res := found if op == .In else !found
+				return 2 if res else 1
+			}
+		}
+	}
+	// `os.name == <str>` / `_os.name == <str>` / `!= <str>`
+	if lhs.kind == .Attribute && nodes[lhs.a].kind == .Name &&
+	   (intern_get(nodes[lhs.a].a) == "os" || intern_get(nodes[lhs.a].a) == "_os") && intern_get(lhs.b) == "name" &&
+	   rhs.kind == .Str_Lit && (op == .Eq || op == .Ne) {
+		os_name := "posix"
+		when ODIN_OS == .Windows {
+			os_name = "nt"
+		}
+		eq := intern_get(rhs.a) == os_name
 		res := eq if op == .Eq else !eq
 		return 2 if res else 1
 	}
