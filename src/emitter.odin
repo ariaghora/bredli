@@ -3174,11 +3174,24 @@ em_call :: proc(n: Node) -> string {
 		it := em_iterable_arg(args[0])
 		return em_temp(TY_TUPLE, fmt.tprintf("rt_val_as_tuple(rt_val_to_tuple(%s))", it))
 	case .Sum:
-		if len(args) == 1 && nodes[args[0]].kind == .Gen_Exp {
+		kws := list_get(n.c)
+		start_node: u32 = args[1] if len(args) == 2 else 0
+		for k := 0; k + 1 < len(kws); k += 2 {
+			if intern_get(kws[k]) == "start" {
+				start_node = kws[k + 1]
+			}
+		}
+		if start_node == 0 && len(args) == 1 && nodes[args[0]].kind == .Gen_Exp {
 			return emg_sum(n, nodes[args[0]])
 		}
 		it := em_iterable_arg(args[0])
-		r := em_temp(TY_VALUE, fmt.tprintf("rt_val_sum(%s)", it))
+		r: string
+		if start_node != 0 {
+			sv := em_box(em_lower(start_node), nodes[start_node].type)
+			r = em_temp(TY_VALUE, fmt.tprintf("rt_val_sum_start(%s, %s)", it, sv))
+		} else {
+			r = em_temp(TY_VALUE, fmt.tprintf("rt_val_sum(%s)", it))
+		}
 		return em_coerce_atom(r, TY_VALUE, n.type, n.pos)
 	case .Ord:
 		a := em_lower(args[0])

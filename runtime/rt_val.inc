@@ -1372,6 +1372,34 @@ void rt_sum_init(rt_sum_acc *a)
     a->phase = 0;
 }
 
+void rt_sum_init_start(rt_sum_acc *a, rt_val start)
+{
+    if (start.tag == RT_T_STR) rt_fail("TypeError", "sum() can't sum strings [use ''.join(seq) instead]");
+    if (start.tag == RT_T_BYTES) rt_fail("TypeError", "sum() can't sum bytes [use b''.join(seq) instead]");
+    if (start.tag == RT_T_BYTEARRAY) rt_fail("TypeError", "sum() can't sum bytearray [use b''.join(seq) instead]");
+    rt_sum_init(a);
+    if (start.tag == RT_T_INT || start.tag == RT_T_BOOL) {
+        rt_wide_add_i64(&a->isum, start.v.i);
+    } else if (start.tag == RT_T_FLOAT) {
+        a->hi = start.v.f;
+        a->lo = 0.0;
+        a->phase = 1;
+    } else {
+        a->res = start;
+        a->phase = 2;
+    }
+}
+
+rt_val rt_val_sum_start(rt_val iterable, rt_val start)
+{
+    rt_sum_acc a;
+    rt_sum_init_start(&a, start);
+    rt_iter it = rt_val_iter(iterable);
+    rt_val x;
+    while (rt_iter_next(&it, &x)) rt_sum_step(&a, x);
+    return rt_sum_done(&a);
+}
+
 static rt_val sum_float_value(const rt_sum_acc *a)
 {
     return rt_val_float((a->lo != 0.0 && isfinite(a->lo)) ? a->hi + a->lo : a->hi);

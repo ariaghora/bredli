@@ -7826,8 +7826,31 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 	case .Misc_Fn:
 		return ck_misc_builtin(nd, name)
 	case .Sum:
-		args := ck_args(nd, name, 1, 1)
+		args := list_get(nd.b)
+		kws := list_get(nd.c)
+		start_node: u32 = 0
+		if len(args) < 1 {
+			fatal(nd.pos, "sum() takes at least 1 positional argument (0 given)")
+		}
+		if len(args) > 2 {
+			fatal(nd.pos, "sum() takes at most 2 arguments (%d given)", len(args))
+		}
+		if len(args) == 2 {
+			start_node = args[1]
+		}
+		for k := 0; k + 1 < len(kws); k += 2 {
+			if intern_get(kws[k]) != "start" {
+				fatal(nd.pos, "sum() got an unexpected keyword argument '%s'", intern_get(kws[k]))
+			}
+			if start_node != 0 {
+				fatal(nd.pos, "argument for sum() given by name ('start') and position (2)")
+			}
+			start_node = kws[k + 1]
+		}
 		ck_iterable(args[0], true, name)
+		if start_node != 0 {
+			ck_expr(start_node, false)
+		}
 		return TY_VALUE
 	case .Sorted:
 		return ck_sorted(n)

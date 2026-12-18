@@ -746,6 +746,7 @@ void rt_write_val(rt_val a);                                             /* prin
 rt_str rt_val_type_name(rt_val a);                                       /* int float bool str NoneType list dict tuple function type range dict_keys ... class name */
 rt_bool rt_val_isinstance_kind(rt_val v, int kind);                      /* kind is an RT_T_* tag; RT_T_INT also accepts a bool */
 rt_val rt_val_sum(rt_val iterable);                                      /* sum(iterable), start 0, CPython's float summation */
+rt_val rt_val_sum_start(rt_val iterable, rt_val start);                  /* sum(iterable, start): rejects str/bytes/bytearray start as in CPython */
 rt_val rt_val_min(rt_val iterable);  rt_val rt_val_max(rt_val iterable); /* min(iterable) / max(iterable); ValueError when empty */
 
 /* sum / min / max one item at a time. A generator expression that is the sole argument of sum, min or max is not built as a list: the
@@ -759,6 +760,7 @@ typedef struct {
     int phase;
 } rt_sum_acc;
 void rt_sum_init(rt_sum_acc *a);
+void rt_sum_init_start(rt_sum_acc *a, rt_val start);
 void rt_sum_slow(rt_sum_acc *a, rt_val x);
 rt_val rt_sum_done(rt_sum_acc *a);                                       /* OverflowError when an all-int sum does not fit in 64 bits */
 static inline void rt_sum_step(rt_sum_acc *a, rt_val x)
