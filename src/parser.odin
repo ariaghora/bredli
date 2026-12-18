@@ -2128,7 +2128,38 @@ p_parse_simple_stmt :: proc() -> u32 {
 		case .List_Display:
 			p_fail(nodes[e].pos, "only single target (not list) can be annotated")
 		case .Attribute, .Subscript:
-			p_fail(nodes[e].pos, "annotated assignment to an attribute or a subscript is not supported")
+			// PEP 526: annotated assignment to an attribute or subscript (`self.x: T = v`, `d[k]: T = v`, `obj.x: T`).
+			// Attribute and subscript annotations are never added to __annotations__.
+			p_advance()
+			_ = p_parse_annotation()
+			if p_is_op("=") {
+				p_advance()
+				value: u32
+				if p_is_kw(.Yield) {
+					value = p_parse_yield()
+				} else {
+					value = p_parse_exprs()
+				}
+				if p_is_op("=") {
+					p_fail(start, "chained assignment is not supported with an annotation")
+				}
+				return node_add(Node{kind = .Assign, pos = start, a = e, b = value, c = 0})
+			}
+			// Annotation without value: evaluate base (and subscript key/slice bounds) for side effects.
+			if nodes[e].kind == .Attribute {
+				return p_mk(.Expr_Stmt, start, nodes[e].a)
+			}
+			evals := make([dynamic]u32, 0, 4, context.temp_allocator)
+			append(&evals, nodes[e].a)
+			idx := nodes[e].b
+			if nodes[idx].kind == .Slice {
+				if nodes[idx].a != 0 { append(&evals, nodes[idx].a) }
+				if nodes[idx].b != 0 { append(&evals, nodes[idx].b) }
+				if nodes[idx].c != 0 { append(&evals, nodes[idx].c) }
+			} else {
+				append(&evals, idx)
+			}
+			return p_mk(.Expr_Stmt, start, p_mk(.Tuple_Display, start, list_add(evals[:])))
 		case:
 			p_fail(nodes[e].pos, "illegal target for annotation")
 		}
