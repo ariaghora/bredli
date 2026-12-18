@@ -832,6 +832,21 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
         *out = ad;
         return true;
     }
+    if (is_name(n, "__code__")) {
+        rt_obj *co = rt_obj_new(&rt_type_code, sizeof(rt_obj));
+        rt_val cv = rt_val_obj(co);
+        ntab_put((ntab **)&co->extra, rt_name_c("co_name"), cstr_val(func_short_name(f)));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_qualname"), cstr_val(f->name ? f->name : "?"));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_filename"), cstr_val("<compiled>"));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_firstlineno"), rt_val_int(1));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_argcount"), rt_val_int(f->nparams > 0 ? f->nparams : 0));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_posonlyargcount"), rt_val_int(f->sig ? f->sig->nposonly : 0));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(f->sig ? f->sig->nkwonly : 0));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int((f->sig && f->sig->varargs ? 4 : 0) | (f->sig && f->sig->varkw ? 8 : 0)));
+        ntab_put(func_attrs(f, true), n, cv);
+        *out = cv;
+        return true;
+    }
     if (is_name(n, "__get__")) { *out = rt_bound_new(rt_val_func((rt_func *)f), rt_val_func(&func_fn_get)); return true; }
     return false;
 }
