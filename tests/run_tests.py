@@ -609,6 +609,7 @@ def _canopy_build_and_run(
     canopy_flags: list[str] | None = None,
 ) -> tuple[Proc | None, str]:
     """Build `script` with canopy (with optional `env` prefix args and extra CLI flags) and run the binary."""
+    wd.mkdir(parents=True, exist_ok=True)
     exe = wd / "prog.bin"
     cmd = ["env", "-u", "PYTHONPATH", "-u", "VIRTUAL_ENV", *(env_args or []),
            str(ctx.canopy), str(script), "-o", str(exe), "--cc", ctx.cc, *(canopy_flags or [])]
@@ -891,7 +892,7 @@ def test_multi_third_party_cache(ctx: Ctx) -> Result:
     if tu_warm != tu_cold:
         return Result("multi", name, "fail", f"warm rebuild created {len(tu_warm - tu_cold)} unexpected tu-*.o entries")
     warm_err = text(p2.err)
-    if "0 compiled" not in warm_err or "from cache" not in warm_err:
+    if "0 compiled" not in warm_err or "reused from the cache" not in warm_err:
         return Result("multi", name, "fail", f"expected full cache hit in warm progress output:\n{warm_err}")
 
     # Second program importing the same third-party package: reuses third-party tu-*.o files
