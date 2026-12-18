@@ -3299,6 +3299,10 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	case .Global:
 		if ck_cur_func != 0 {
 			ck_note_read(sym)
+			if ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_getmod_") {
+				nodes[n].flags += {.Maybe_Unbound}
+				symbols[sym].needs_set_flag = true
+			}
 		} else {
 			ck_check_assigned(n, sym)
 		}
