@@ -7536,15 +7536,16 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 		nodes[n].type = TY_VALUE
 		return TY_VALUE
 	case .Dict:
-		if nd.c != 0 {
-			fatal(nd.pos, "dict() with keyword arguments is not supported: write a dict display {{...}}")
-		}
 		dict_args := list_get(nd.b)
 		if len(dict_args) > 1 {
 			fatal(nd.pos, "dict expected at most 1 argument, got %d", len(dict_args))
 		}
 		for a in dict_args {
 			ck_expr_view(a, true)
+		}
+		dkws := list_get(nd.c)
+		for k := 0; k + 1 < len(dkws); k += 2 {
+			ck_expr_view(dkws[k + 1], true)
 		}
 		return TY_VALUE
 	case .Map:

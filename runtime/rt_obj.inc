@@ -1240,6 +1240,8 @@ rt_val call_func_kw(const rt_func *fn, rt_val *pos, int64_t npos, const char *co
     return invoke_func(fn, full, n);
 }
 
+static rt_val type_construct_dict(rt_val *a, int64_t n);
+
 rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw)
 {
     if (nkw == 0) return rt_val_call(f, args, nargs);
@@ -1265,6 +1267,15 @@ rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, 
         }
         if (c->is_exc && !rt_exc_inited) rt_exc_init();
         if (c == &rt_type_complex) return rt_complex_construct_kw(args, nargs, kn, kv, nkw);
+        if (c == &rt_type_dict || c == &rt_type_frozendict) {
+            rt_val dv = type_construct_dict(args, nargs);
+            for (int64_t i = 0; i < nkw; i++) {
+                rt_str ks = { kn[i], (int64_t)strlen(kn[i]) };
+                rt_dict_set(dv.v.d, rt_val_str(ks), kv[i]);
+            }
+            if (c == &rt_type_frozendict) dv.v.d->proxy = true;
+            return dv;
+        }
         bool has_init = !c->construct && mro_method(c, init_name, &init_fn);
         if (!has_init) rt_fail_fmt("TypeError", "%s() takes no arguments", c->name);
         rt_val self = c->is_exc ? exc_new_instance(c, args, nargs) : rt_cls_ops ? rt_cls_ops->alloc(c, args, nargs) : rt_val_obj(rt_obj_new(c, c->size));
