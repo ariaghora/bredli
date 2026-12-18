@@ -4912,7 +4912,7 @@ ld_const_expr :: proc(n: u32) -> bool {
 	}
 	nd := nodes[n]
 	#partial switch nd.kind {
-	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit:
+	case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit, .Ellipsis_Lit:
 		return true
 	case .Name:
 		return name_is_hidden_default(nd.a) || nd.a == intern("Ellipsis")
@@ -4959,7 +4959,7 @@ ld_check_hoistable :: proc(n: u32) {
 					ok = false
 				}
 			case .Expr_Stmt:
-				if nodes[sd.a].kind != .Str_Lit && !(nodes[sd.a].kind == .Name && nodes[sd.a].a == intern("Ellipsis")) {
+				if nodes[sd.a].kind != .Str_Lit && nodes[sd.a].kind != .Ellipsis_Lit && !(nodes[sd.a].kind == .Name && nodes[sd.a].a == intern("Ellipsis")) {
 					ok = false
 				}
 			case .Assign:

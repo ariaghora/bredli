@@ -2809,6 +2809,16 @@ p_class_attrs :: proc(out: ^[dynamic]u32, cls: u32) {
 			attr := node_add(Node{kind = .Attribute, pos = nodes[sn.a].pos, a = p_mk(.Name, nodes[sn.a].pos, cname), b = nodes[sn.a].a})
 			append(&moved, node_add(Node{kind = .Aug_Assign, pos = sn.pos, op = sn.op, a = attr, b = sn.b}))
 			continue
+		} else if sn.kind == .Expr_Stmt && nodes[sn.a].kind != .Str_Lit && nodes[sn.a].kind != .Ellipsis_Lit && !(nodes[sn.a].kind == .Name && nodes[sn.a].a == intern("Ellipsis")) {
+			// Non-docstring expression statement in class body (e.g. Lib/calendar.py `_months.insert(0, ...)`): run after the class.
+			cb_rewrite(sn.a, bound[:], cname)
+			append(&moved, s)
+			continue
+		} else if sn.kind == .Assign && len(list_get(sn.c)) == 0 && (nodes[sn.a].kind == .Subscript || nodes[sn.a].kind == .Attribute) {
+			cb_rewrite(sn.a, bound[:], cname)
+			cb_rewrite(sn.b, bound[:], cname)
+			append(&moved, s)
+			continue
 		} else {
 			if sn.kind == .Func_Def {
 				append(&bound, sn.a)
