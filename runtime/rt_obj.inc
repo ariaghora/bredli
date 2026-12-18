@@ -545,6 +545,50 @@ rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs)     /* fn(
     return rt_val_call(fn, buf, nargs + 1);
 }
 
+/* Bind and call a special method (`__neg__`, `__call__`, `__init__`, ...) looked up on class `c` for receiver `o`.
+ * Respects staticmethod, classmethod, property, custom __get__ descriptors, RT_FUNC_NOBIND, and non-descriptor callables. */
+static rt_val call_special(rt_val o, rt_class *c, rt_val fn, rt_val *args, int64_t nargs)
+{
+    if (fn.tag == RT_T_FUNC) {
+        if (fn.v.fn->has_env & RT_FUNC_NOBIND) return rt_val_call(fn, args, nargs);
+        return call_self(fn, o, args, nargs);
+    }
+    if (fn.tag == RT_T_OBJ) {
+        if (descr_live && descr_kind(fn) != 0) {
+            return rt_val_call(descr_get(fn, o, true, c), args, nargs);
+        }
+        rt_val get_fn;
+        if (cls_live && mro_method(fn.v.o->cls, rt_name_c("__get__"), &get_fn)) {
+            rt_val gargs[2] = { o, rt_val_class(c) };
+            return rt_val_call(call_self(get_fn, fn, gargs, 2), args, nargs);
+        }
+    }
+    return rt_val_call(fn, args, nargs);
+}
+
+static rt_val call_special_kw(rt_val o, rt_class *c, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    if (nkw == 0) return call_special(o, c, fn, args, nargs);
+    if (fn.tag == RT_T_FUNC) {
+        if (fn.v.fn->has_env & RT_FUNC_NOBIND) return rt_call_kw(fn, args, nargs, kn, kv, nkw);
+        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        buf[0] = o;
+        for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
+        return rt_call_kw(fn, buf, nargs + 1, kn, kv, nkw);
+    }
+    if (fn.tag == RT_T_OBJ) {
+        if (descr_live && descr_kind(fn) != 0) {
+            return rt_call_kw(descr_get(fn, o, true, c), args, nargs, kn, kv, nkw);
+        }
+        rt_val get_fn;
+        if (cls_live && mro_method(fn.v.o->cls, rt_name_c("__get__"), &get_fn)) {
+            rt_val gargs[2] = { o, rt_val_class(c) };
+            return rt_call_kw(call_self(get_fn, fn, gargs, 2), args, nargs, kn, kv, nkw);
+        }
+    }
+    return rt_call_kw(fn, args, nargs, kn, kv, nkw);
+}
+
 rt_val class_construct(rt_class *c, rt_val *args, int64_t nargs)
 {
     class_ready(c);
@@ -568,7 +612,7 @@ rt_val class_construct_plain(rt_class *c, rt_val *args, int64_t nargs)
     rt_val self = c->is_exc ? exc_new_instance(c, args, nargs) : rt_cls_ops ? rt_cls_ops->alloc(c, args, nargs) : rt_val_obj(rt_obj_new(c, c->size));
     if (has_init) {
         rt_enter();   /* CPython 3.13+ runs __init__ behind a shim frame: a constructor call uses two frames (see emc_construct) */
-        rt_val r = call_self(init_fn, self, args, nargs);
+        rt_val r = call_special(self, c, init_fn, args, nargs);
         rt_leave();
         if (r.tag != RT_T_NONE) rt_fail_fmt("TypeError", "__init__() should return None, not '%s'", tag_name(r));
     }
@@ -585,8 +629,7 @@ rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs)
         rt_val fn;
         if (descr_live && descr_kind(f) == 3) return rt_val_call(descr_static_fn(f), args, nargs);   /* a staticmethod object is callable */
         if (mro_method(f.v.o->cls, rt_name_c("__call__"), &fn)) {
-            if (fn.tag == RT_T_FUNC && (fn.v.fn->has_env & RT_FUNC_NOBIND)) return rt_val_call(fn, args, nargs);
-            return call_self(fn, f, args, nargs);
+            return call_special(f, f.v.o->cls, fn, args, nargs);
         }
         rt_fail_fmt("TypeError", "'%s' object is not callable", tag_name(f));
     }
@@ -601,7 +644,7 @@ bool obj_dunder(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val 
     rt_class *c = o.tag == RT_T_OBJ ? o.v.o->cls : (o.tag == RT_T_CLASS && cls_live ? cls_meta(o.v.c) : NULL);
     if (!c || (o.tag == RT_T_CLASS && c == &rt_type_type)) return false;
     if (!mro_method(c, rt_name_c(name), &fn)) return false;
-    *out = call_self(fn, o, args, nargs);
+    *out = call_special(o, c, fn, args, nargs);
     return true;
 }
 
@@ -1441,14 +1484,19 @@ rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, 
         bool has_init = !c->construct && mro_method(c, init_name, &init_fn);
         if (!has_init) rt_fail_fmt("TypeError", "%s() takes no arguments", c->name);
         rt_val self = c->is_exc ? exc_new_instance(c, args, nargs) : rt_cls_ops ? rt_cls_ops->alloc(c, args, nargs) : rt_val_obj(rt_obj_new(c, c->size));
-        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
-        buf[0] = self;
-        for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
         rt_enter();
-        rt_val r = rt_call_kw(init_fn, buf, nargs + 1, kn, kv, nkw);
+        rt_val r = call_special_kw(self, c, init_fn, args, nargs, kn, kv, nkw);
         rt_leave();
         if (r.tag != RT_T_NONE) rt_fail_fmt("TypeError", "__init__() should return None, not '%s'", tag_name(r));
         return self;
+    }
+    case RT_T_OBJ: {
+        rt_val fn;
+        if (descr_live && descr_kind(f) == 3) return rt_call_kw(descr_static_fn(f), args, nargs, kn, kv, nkw);
+        if (mro_method(f.v.o->cls, rt_name_c("__call__"), &fn)) {
+            return call_special_kw(f, f.v.o->cls, fn, args, nargs, kn, kv, nkw);
+        }
+        rt_fail_fmt("TypeError", "'%s' object is not callable", tag_name(f));
     }
     default: rt_fail_fmt("TypeError", "'%s' object is not callable", tag_name(f));
     }
