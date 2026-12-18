@@ -53,7 +53,8 @@ print("int_bytes1:", int(b"123456789012345678901234567890"))
 
 u = uuid.UUID("12345678-1234-5678-1234-567812345678")
 u4 = uuid.uuid4()
-print("uuid:", str(u), u.int, getattr(u, "hex"), len(str(u4)), u4.version)
+k_hex = "hex"
+print("uuid:", str(u), u.int, getattr(u, k_hex), len(str(u4)), u4.version)
 
 # 3. ForwardRef.__forward_code__ & evaluate
 fr = typing.ForwardRef("list[int]")

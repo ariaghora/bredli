@@ -73,8 +73,8 @@ atexit.register(on_exit)
 
 
 class ShutdownCheck:
-    def __del__(self, _fin=sys.is_finalizing, _pr=print):
-        _pr("del_finalizing:", _fin())
+    def __del__(self, _fin=sys.is_finalizing, _write=sys.stdout.write):
+        _write("del_finalizing: " + ("True\n" if _fin() else "False\n"))
 
 
 _keep_for_shutdown = ShutdownCheck()
