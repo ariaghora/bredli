@@ -60,5 +60,5 @@ parse_counters_reset :: proc() {
 
 // For the tests of this file's idea: the C name prefix of a module.
 ld_prefix_text :: proc(mi: int) -> string {
-	return fmt.tprintf("__canopy_m%d_", ld_tag(mi))
+	return fmt.aprintf("__canopy_m%d_", ld_tag(mi))
 }
