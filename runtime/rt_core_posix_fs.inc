@@ -234,7 +234,7 @@ static rt_val posix_fspath(rt_val *a, int64_t n)
 
 /* ---------- scandir ---------- */
 
-typedef struct { rt_obj hdr; char *path; int d_type; uint64_t ino; } pfs_entry;
+typedef struct { rt_obj hdr; char *path; int d_type; uint64_t ino; int dir_fd; } pfs_entry;
 typedef struct { rt_obj hdr; rt_list *entries; int64_t pos; } pfs_scan;
 
 static rt_val pfs_entry_fn(rt_val *a, int64_t n, const char *meth, rt_class *cls, pfs_entry **out)
@@ -249,7 +249,7 @@ static rt_class pfs_entry_class;
 static rt_val pfs_entry_stat_val(pfs_entry *e, rt_val self, int follow)
 {
     struct stat st;
-    int r = follow ? stat(e->path, &st) : lstat(e->path, &st);
+    int r = e->dir_fd >= 0 ? fstatat(e->dir_fd, e->path, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) : (follow ? stat(e->path, &st) : lstat(e->path, &st));
     if (r != 0) pfs_error(errno, rt_val_getattr(self, rt_name_c("path")), rt_val_none());
     return pfs_stat_val(&st);
 }
@@ -264,7 +264,7 @@ static rt_val pfs_entry_test(rt_val *a, int64_t n, const char *meth, int dt_want
     if (symlink_test) follow = 0;
     if (e->d_type != DT_UNKNOWN && !(e->d_type == DT_LNK && follow)) return rt_val_bool(e->d_type == dt_want);
     struct stat st;
-    int r = follow ? stat(e->path, &st) : lstat(e->path, &st);
+    int r = e->dir_fd >= 0 ? fstatat(e->dir_fd, e->path, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) : (follow ? stat(e->path, &st) : lstat(e->path, &st));
     if (r != 0) {
         if (errno == ENOENT) return rt_val_bool(0);
         pfs_error(errno, rt_val_getattr(self, rt_name_c("path")), rt_val_none());
@@ -368,26 +368,41 @@ static rt_val posix_scandir(rt_val *a, int64_t n)
     pfs_argc("scandir", n, 0, 1);
     pfs_path path;
     if (n == 0 || a[0].tag == RT_T_NONE) pfs_get_path(rt_val_str(make_str(".", 1)), "scandir", "path", 0, &path);
-    else pfs_get_path(a[0], "scandir", "path", 0, &path);
-    DIR *d = opendir(path.p);
-    if (!d) pfs_error(errno, path.orig, rt_val_none());
+    else pfs_get_path(a[0], "scandir", "path", 1, &path);
+    DIR *d = NULL;
+    if (path.is_fd) {
+        int dfd = dup(path.fd);
+        if (dfd >= 0) {
+            d = fdopendir(dfd);
+            if (!d) close(dfd);
+        }
+    } else {
+        d = opendir(path.p);
+    }
+    if (!d) pfs_error(errno, path.is_fd ? rt_val_none() : path.orig, rt_val_none());
     rt_list *entries = rt_list_new();
-    size_t plen = (size_t)path.len;
+    size_t plen = path.is_fd ? 0 : (size_t)path.len;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         const char *nm = de->d_name;
         if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) continue;
         size_t nlen = strlen(nm);
         pfs_entry *e = (pfs_entry *)rt_obj_new(&pfs_entry_class, sizeof(pfs_entry));
-        int slash = plen > 0 && path.p[plen - 1] != '/';
-        e->path = rt_alloc(plen + (size_t)slash + nlen + 1);
-        memcpy(e->path, path.p, plen);
-        if (slash) e->path[plen] = '/';
-        memcpy(e->path + plen + (size_t)slash, nm, nlen + 1);
+        e->dir_fd = path.is_fd ? path.fd : -1;
+        if (path.is_fd) {
+            e->path = rt_alloc(nlen + 1);
+            memcpy(e->path, nm, nlen + 1);
+        } else {
+            int slash = plen > 0 && path.p[plen - 1] != '/';
+            e->path = rt_alloc(plen + (size_t)slash + nlen + 1);
+            memcpy(e->path, path.p, plen);
+            if (slash) e->path[plen] = '/';
+            memcpy(e->path + plen + (size_t)slash, nm, nlen + 1);
+        }
         e->d_type = de->d_type;
         e->ino = (uint64_t)de->d_ino;
         pfs_put(&e->hdr, "name", pfs_text(nm, (int64_t)nlen, path.is_bytes));
-        pfs_put(&e->hdr, "path", pfs_text(e->path, (int64_t)(plen + (size_t)slash + nlen), path.is_bytes));
+        pfs_put(&e->hdr, "path", pfs_text(e->path, (int64_t)strlen(e->path), path.is_bytes));
         rt_list_append(entries, rt_val_obj(&e->hdr));
     }
     closedir(d);
@@ -630,7 +645,11 @@ static rt_val posix_listdir(rt_val *a, int64_t n)
     closedir(d);
     return rt_val_list(out);
 }
-SYS_FUNC(posixf_open, posix_open, "open");
+static const char *const pfs_open_pnames[] = { "path", "flags", "mode", "dir_fd" };
+static rt_val pfs_open_dflts[1] = { { RT_T_INT, { 0777 } } };
+static const uint8_t pfs_open_kwdef[1] = { 1 };
+static const rt_sig pfs_open_sig = { .nposonly = 0, .nkwonly = 1, .kwhasdef = pfs_open_kwdef };
+static rt_func posixf_open = { .fn = posix_open, .name = "open", .nparams = 3, .ndefaults = 1, .defaults = pfs_open_dflts, .pnames = pfs_open_pnames, .sig = &pfs_open_sig };
 SYS_FUNC(posixf_close, posix_close, "close");
 SYS_FUNC(posixf_read, posix_read, "read");
 SYS_FUNC(posixf_write, posix_write, "write");
