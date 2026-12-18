@@ -5397,7 +5397,7 @@ ck_collect_method :: proc(cid: int, stmt: u32) {
 	nd := nodes[stmt]
 	mname := intern_get(nd.a)
 	is_init := nd.a == ck_init_name
-	if !is_init && ck_is_dunder(nd.a) && !ck_is_special(nd.a) {
+	if !is_init && ck_is_dunder(nd.a) && !ck_is_special(nd.a) && !(source_is_combined && ld_in_lib(path_at(nd.pos))) {
 		fatal(nd.pos, "special method '%s' is not supported", mname)
 	}
 	for existing in cls.methods {
