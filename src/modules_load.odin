@@ -1703,9 +1703,7 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 					add_target(t, m)
 				}
 			case .Ann_Assign:
-				if nd.c != 0 {
-					add_target(nd.a, m)
-				}
+				add_target(nd.a, m)
 			case .Aug_Assign:
 				add_target(nd.a, m)
 			case .Import:
@@ -5107,14 +5105,14 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 		if ld_modules[mi].name_text == "typing" {
 			sn := nodes[stmt]
 			cand: u32 = 0
-			if sn.kind == .Func_Def {
+			if sn.kind == .Func_Def || sn.kind == .Class_Def {
 				cand = sn.a
 			} else if sn.kind == .Assign && nodes[sn.a].kind == .Name {
 				cand = nodes[sn.a].a
 			}
 			if cand != 0 {
 				ct := intern_get(cand)
-				if ct == "_type_check" || ct == "_generic_class_getitem" || ct == "_generic_init_subclass" || ct == "Unpack" {
+				if ct == "_type_check" || ct == "_generic_class_getitem" || ct == "_generic_init_subclass" || ct == "Unpack" || ct == "ClassVar" || ct == "get_origin" || ct == "Any" {
 					sync_typing_nm = cand
 				}
 			}
