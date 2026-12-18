@@ -19,7 +19,7 @@ print("sc:", sorted({fsum_it((x + y for y in range(2))) for x in range(4)}))
 print("dc:", {k: fsum_it((k + i for i in range(3))) for k in range(3)})
 
 # Generator expression inside the FIRST iterable (evaluated in enclosing scope)
-print("first-iter:", [v * 10 for v in fsum_it((i for i in range(4))) if False] + [v for v in (i * 2 for i in range(3))])
+print("first-iter:", [v * 10 for v in range(fsum_it((i for i in range(4)))) if v < 3] + [v for v in (i * 2 for i in range(3))])
 
 # Triple-nested comprehension with generator expression at the leaf
 print("nested:", [[fsum_it((x + y + z for z in range(2))) for y in range(2)] for x in range(2)])

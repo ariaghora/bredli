@@ -1,7 +1,9 @@
 class Grid:
     def __init__(self) -> None:
-        self.log: list[str] = []
-        self.store: dict[tuple[object, ...], object] = {}
+        log: list[str] = []
+        store: dict[object, object] = {}
+        self.log = log
+        self.store = store
 
     def __getitem__(self, key: object) -> object:
         self.log.append("get:" + repr(key))

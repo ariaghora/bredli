@@ -26,8 +26,8 @@ try:
 except RuntimeError:
     print("double-reset: RuntimeError")
 
+t_other = v2.set(77)
 try:
-    t_other = v2.set(77)
     v1.reset(t_other)
 except ValueError:
     print("wrong-var: ValueError")
