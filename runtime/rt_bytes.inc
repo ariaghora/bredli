@@ -1628,6 +1628,21 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
             for (int64_t i = 0; i < fn; i++) rt_list_append(l, rt_val_int(fp[i]));
             return rt_val_list(l);
         }
+        if (BYM("cast")) {
+            by_argc(name, nargs, 1, 2);
+            if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "cast() argument 'format' must be str, not %s", tag_name(args[0]));
+            if (by_strided(recv)) rt_fail("TypeError", "memoryview: casts are restricted to C-contiguous views");
+            const char *fmt = args[0].v.s->p;
+            int64_t flen = args[0].v.s->len;
+            if (flen == 2 && fmt[0] == '@') { fmt++; flen = 1; }
+            if (flen != 1 || (fmt[0] != 'B' && fmt[0] != 'b' && fmt[0] != 'c'))
+                rt_fail_fmt("ValueError", "memoryview: destination format must be a native single character format prefixed with an optional '@'");
+            rt_bytes *v = rt_alloc(sizeof *v);
+            *v = *recv.v.by;
+            v->exports = 0;
+            if (v->owner) v->owner->exports++;
+            return by_val(RT_T_MEMVIEW, v);
+        }
         rt_attr_err_suffix_hook = sg_fallback_suffix;
         rt_fail_fmt("AttributeError", "'memoryview' object has no attribute '%s'", name);
     }
