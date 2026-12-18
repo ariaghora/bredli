@@ -2793,11 +2793,13 @@ static EvNode *ev_parse_slice_item(EvParser *P)
 static EvNode *ev_parse_primary(EvParser *P)
 {
     rt_nest_enter();
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *n = ev_parse_atom(P);
     for (;;) {
         if (ev_match(P, EV_TOK_DOT)) {
             if (P->lex.cur.kind != EV_TOK_IDENT) ev_syntax_err(P->filename, P->lex.cur.line, "expected attribute name");
-            EvNode *a = ev_node_at(EV_N_ATTR, n->line, n->col);
+            EvNode *a = ev_node_at(EV_N_ATTR, sline, scol);
             a->u.attr.obj = n;
             a->u.attr.attr = P->lex.cur.text;
             ev_lex_step(&P->lex);
@@ -2807,7 +2809,7 @@ static EvNode *ev_parse_primary(EvParser *P)
             int nargs = 0;
             EvCallArg *args = ev_parse_call_args(P, &nargs);
             ev_expect(P, EV_TOK_RPAREN, "expected ')'");
-            EvNode *c = ev_node_at(EV_N_CALL, n->line, n->col);
+            EvNode *c = ev_node_at(EV_N_CALL, sline, scol);
             c->u.call.callee = n;
             c->u.call.args = args;
             c->u.call.nargs = nargs;
@@ -2830,7 +2832,7 @@ static EvNode *ev_parse_primary(EvParser *P)
                 idx = tup;
             }
             ev_expect(P, EV_TOK_RBRACK, "expected ']'");
-            EvNode *s = ev_node_at(EV_N_SUBSCRIPT, n->line, n->col);
+            EvNode *s = ev_node_at(EV_N_SUBSCRIPT, sline, scol);
             s->u.sub.obj = n;
             s->u.sub.idx = idx;
             ev_node_end(P, s);
@@ -2882,15 +2884,17 @@ static EvNode *ev_parse_await_primary(EvParser *P)
 
 static EvNode *ev_parse_power(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_await_primary(P);
     if (P->lex.cur.kind == EV_TOK_DSTAR) {
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_factor(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = EV_OP_POW;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         return n;
     }
     return left;
@@ -2914,6 +2918,8 @@ static EvNode *ev_parse_factor(EvParser *P)
 
 static EvNode *ev_parse_term(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_factor(P);
     for (;;) {
         EvTokKind k = P->lex.cur.kind;
@@ -2926,11 +2932,11 @@ static EvNode *ev_parse_term(EvParser *P)
         else break;
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_factor(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = op;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -2938,16 +2944,18 @@ static EvNode *ev_parse_term(EvParser *P)
 
 static EvNode *ev_parse_arith(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_term(P);
     while (P->lex.cur.kind == EV_TOK_PLUS || P->lex.cur.kind == EV_TOK_MINUS) {
         EvOp op = (P->lex.cur.kind == EV_TOK_PLUS) ? EV_OP_ADD : EV_OP_SUB;
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_term(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = op;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -2955,16 +2963,18 @@ static EvNode *ev_parse_arith(EvParser *P)
 
 static EvNode *ev_parse_shift(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_arith(P);
     while (P->lex.cur.kind == EV_TOK_LSHIFT || P->lex.cur.kind == EV_TOK_RSHIFT) {
         EvOp op = (P->lex.cur.kind == EV_TOK_LSHIFT) ? EV_OP_LSHIFT : EV_OP_RSHIFT;
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_arith(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = op;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -2972,15 +2982,17 @@ static EvNode *ev_parse_shift(EvParser *P)
 
 static EvNode *ev_parse_bitand(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_shift(P);
     while (P->lex.cur.kind == EV_TOK_AMP) {
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_shift(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = EV_OP_BITAND;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -2988,15 +3000,17 @@ static EvNode *ev_parse_bitand(EvParser *P)
 
 static EvNode *ev_parse_bitxor(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_bitand(P);
     while (P->lex.cur.kind == EV_TOK_CARET) {
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_bitand(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = EV_OP_BITXOR;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -3004,15 +3018,17 @@ static EvNode *ev_parse_bitxor(EvParser *P)
 
 static EvNode *ev_parse_bitor(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_bitxor(P);
     while (P->lex.cur.kind == EV_TOK_PIPE) {
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_bitxor(P);
-        EvNode *n = ev_node(EV_N_BINOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BINOP, sline, scol);
         n->u.op.op = EV_OP_BITOR;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -3020,11 +3036,12 @@ static EvNode *ev_parse_bitor(EvParser *P)
 
 static EvNode *ev_parse_comparison(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_bitor(P);
     EvOp *ops = NULL;
     EvNode **comps = NULL;
     int len = 0, cap = 0;
-    int line = left->line;
 
     for (;;) {
         EvTokKind k = P->lex.cur.kind;
@@ -3065,12 +3082,12 @@ static EvNode *ev_parse_comparison(EvParser *P)
         len++;
     }
     if (len == 0) return left;
-    EvNode *n = ev_node(EV_N_COMPARE, line);
+    EvNode *n = ev_node_at(EV_N_COMPARE, sline, scol);
     n->u.cmp.left = left;
     n->u.cmp.ops = ops;
     n->u.cmp.comparators = comps;
     n->u.cmp.len = len;
-    ev_node_span(n, left, comps[len - 1]);
+    ev_node_end(P, n);
     return n;
 }
 
@@ -3091,15 +3108,17 @@ static EvNode *ev_parse_not(EvParser *P)
 
 static EvNode *ev_parse_and(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_not(P);
     while (P->lex.cur.kind == EV_TOK_AND) {
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_not(P);
-        EvNode *n = ev_node(EV_N_BOOLOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BOOLOP, sline, scol);
         n->u.op.op = EV_OP_AND;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -3107,15 +3126,17 @@ static EvNode *ev_parse_and(EvParser *P)
 
 static EvNode *ev_parse_or(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     EvNode *left = ev_parse_and(P);
     while (P->lex.cur.kind == EV_TOK_OR) {
         ev_lex_step(&P->lex);
         EvNode *right = ev_parse_and(P);
-        EvNode *n = ev_node(EV_N_BOOLOP, left->line);
+        EvNode *n = ev_node_at(EV_N_BOOLOP, sline, scol);
         n->u.op.op = EV_OP_OR;
         n->u.op.a = left;
         n->u.op.b = right;
-        ev_node_span(n, left, right);
+        ev_node_end(P, n);
         left = n;
     }
     return left;
@@ -3123,14 +3144,14 @@ static EvNode *ev_parse_or(EvParser *P)
 
 static EvNode *ev_parse_expr(EvParser *P)
 {
+    int sline = P->lex.cur.line;
+    int scol = P->lex.cur.col;
     if (P->lex.cur.kind == EV_TOK_LAMBDA) {
-        int line = P->lex.cur.line;
-        int col = P->lex.cur.col;
         ev_lex_step(&P->lex);
         EvParams ps = ev_parse_params(P, EV_TOK_COLON, 0);
         ev_expect(P, EV_TOK_COLON, "expected ':' in lambda");
         EvNode *body = ev_parse_expr(P);
-        EvNode *n = ev_node_at(EV_N_LAMBDA, line, col);
+        EvNode *n = ev_node_at(EV_N_LAMBDA, sline, scol);
         n->u.func.name = "<lambda>";
         n->u.func.params = ps;
         n->u.func.body = body;
@@ -3144,11 +3165,11 @@ static EvNode *ev_parse_expr(EvParser *P)
         EvNode *cond = ev_parse_or(P);
         ev_expect(P, EV_TOK_ELSE, "expected 'else' after 'if' expression");
         EvNode *orelse = ev_parse_expr(P);
-        EvNode *n = ev_node(EV_N_IFEXP, body->line);
+        EvNode *n = ev_node_at(EV_N_IFEXP, sline, scol);
         n->u.ifexp.cond = cond;
         n->u.ifexp.body = body;
         n->u.ifexp.orelse = orelse;
-        ev_node_span(n, body, orelse);
+        ev_node_end(P, n);
         return n;
     }
     return body;
