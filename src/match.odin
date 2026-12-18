@@ -410,38 +410,41 @@ pm_attr_pat :: proc(pos: u32, subj: u32, attr: u32, names: ^[dynamic]u32) -> u32
 pm_class :: proc(pos: u32, subj: u32, cls: u32, names: ^[dynamic]u32) -> Pm_Pat {
 	is_name := nodes[cls].kind == .Name
 	builtin := is_name && pm_is_builtin_class(nodes[cls].a)
-	margs: []u32
-	if is_name {
-		margs = pm_match_args[nodes[cls].a]
-	}
+	Pm_Pos_Pat :: struct { apos: u32, h: u32, pat: Pm_Pat }
+	Pm_Kw_Pat  :: struct { apos: u32, kw: u32, h: u32, pat: Pm_Pat }
+	pos_pats := make([dynamic]Pm_Pos_Pat, 0, 4, context.temp_allocator)
+	kw_pats  := make([dynamic]Pm_Kw_Pat, 0, 4, context.temp_allocator)
 	p_advance() // (
-	test := pm_call(pos, "isinstance", pm_name(pos, subj), cls)
-	npos := 0
 	seen_kw := false
 	for !p_is_op(")") {
 		apos := p_pos()
 		if p_kind() == .Name && p_tok_kind(p_tok + 1) == .Op && p_tok_text(p_tok + 1) == "=" {
 			kw := p_expect_ident()
 			p_advance() // =
+			for prev in kw_pats {
+				if prev.kw == kw {
+					p_failf(apos, "attribute name repeated in class pattern: '%s'", intern_get(kw))
+				}
+			}
 			seen_kw = true
-			test = pm_and(apos, test, pm_attr_pat(apos, subj, kw, names))
+			h := p_hidden_id()
+			pat := pm_pattern(h, names)
+			append(&kw_pats, Pm_Kw_Pat{apos = apos, kw = kw, h = h, pat = pat})
 		} else {
 			if seen_kw {
 				p_fail(apos, "positional patterns follow keyword patterns")
 			}
 			if builtin {
-				if npos >= 1 {
+				if len(pos_pats) >= 1 {
 					p_failf(apos, "the class pattern of '%s' takes at most 1 positional sub-pattern", intern_get(nodes[cls].a))
 				}
 				pat := pm_pattern(subj, names)
-				test = pm_and(apos, test, pat.test)
+				append(&pos_pats, Pm_Pos_Pat{apos = apos, h = subj, pat = pat})
 			} else {
-				if npos >= len(margs) {
-					p_fail(apos, "a class pattern with positional sub-patterns needs the class to define __match_args__ as a tuple of str literals in its body, with a name for each of them")
-				}
-				test = pm_and(apos, test, pm_attr_pat(apos, subj, margs[npos], names))
+				h := p_hidden_id()
+				pat := pm_pattern(h, names)
+				append(&pos_pats, Pm_Pos_Pat{apos = apos, h = h, pat = pat})
 			}
-			npos += 1
 		}
 		if !p_is_op(",") {
 			break
@@ -452,6 +455,41 @@ pm_class :: proc(pos: u32, subj: u32, cls: u32, names: ^[dynamic]u32) -> Pm_Pat 
 		p_unexpected()
 	}
 	p_advance()
+	test: u32
+	if builtin || len(pos_pats) == 0 {
+		test = pm_call(pos, "isinstance", pm_name(pos, subj), cls)
+		for pp in pos_pats {
+			test = pm_and(pp.apos, test, pp.pat.test)
+		}
+	} else {
+		h_cls := p_hidden_id()
+		h_ma := p_hidden_id()
+		test = pm_and(pos, pm_bind(pos, h_cls, cls), pm_call(pos, "isinstance", pm_name(pos, subj), pm_name(pos, h_cls)))
+		ma_call := pm_call(pos, "__canopy_match_args", pm_name(pos, h_cls), p_int_node(pos, i64(len(pos_pats))))
+		test = pm_and(pos, test, pm_bind(pos, h_ma, ma_call))
+		for pp, i in pos_pats {
+			if i == 0 {
+				an0a := p_mk(.Subscript, pp.apos, pm_name(pp.apos, h_ma), p_int_node(pp.apos, 0))
+				an0b := p_mk(.Subscript, pp.apos, pm_name(pp.apos, h_ma), p_int_node(pp.apos, 0))
+				is_self1 := pm_cmp(pp.apos, pm_name(pp.apos, h_ma), .Is, p_mk(.None_Lit, pp.apos))
+				is_self2 := pm_cmp(pp.apos, pm_name(pp.apos, h_ma), .Is, p_mk(.None_Lit, pp.apos))
+				has := p_mk(.If_Exp, pp.apos, is_self1, p_mk(.Bool_Lit, pp.apos, 1), pm_call(pp.apos, "hasattr", pm_name(pp.apos, subj), an0a))
+				val := p_mk(.If_Exp, pp.apos, is_self2, pm_name(pp.apos, subj), pm_call(pp.apos, "getattr", pm_name(pp.apos, subj), an0b))
+				test = pm_and(pp.apos, test, pm_and(pp.apos, has, pm_sub(pp.apos, pp.pat, pp.h, val)))
+			} else {
+				ania := p_mk(.Subscript, pp.apos, pm_name(pp.apos, h_ma), p_int_node(pp.apos, i64(i)))
+				anib := p_mk(.Subscript, pp.apos, pm_name(pp.apos, h_ma), p_int_node(pp.apos, i64(i)))
+				has := pm_call(pp.apos, "hasattr", pm_name(pp.apos, subj), ania)
+				val := pm_call(pp.apos, "getattr", pm_name(pp.apos, subj), anib)
+				test = pm_and(pp.apos, test, pm_and(pp.apos, has, pm_sub(pp.apos, pp.pat, pp.h, val)))
+			}
+		}
+	}
+	for kp in kw_pats {
+		has := pm_call(kp.apos, "hasattr", pm_name(kp.apos, subj), p_mk(.Str_Lit, kp.apos, kp.kw))
+		val := p_mk(.Attribute, kp.apos, pm_name(kp.apos, subj), kp.kw)
+		test = pm_and(kp.apos, test, pm_and(kp.apos, has, pm_sub(kp.apos, kp.pat, kp.h, val)))
+	}
 	return Pm_Pat{test = test}
 }
 

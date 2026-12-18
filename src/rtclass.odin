@@ -321,7 +321,7 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32) {
 // attributes), `__init_subclass__` and `__class_getitem__` (implicit classmethods), `__set_name__` (called for the attributes) and the
 // metaclass checks of isinstance / issubclass.
 rtc_marker_name :: proc(text: string) -> bool {
-	return text == "__slots__" || text == "__init_subclass__" || text == "__class_getitem__" || text == "__set_name__" || text == "__instancecheck__" || text == "__subclasscheck__"
+	return text == "__slots__" || text == "__init_subclass__" || text == "__class_getitem__" || text == "__set_name__" || text == "__instancecheck__" || text == "__subclasscheck__" || text == "__match_args__"
 }
 
 p_set_name_seen: int // 0: the tokens were not scanned yet, 1: no `__set_name__` or `__dict__` in the file, 2: the file mentions one

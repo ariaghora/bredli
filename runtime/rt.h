@@ -1120,6 +1120,7 @@ rt_val rt_iter_builtin(rt_val x, int has_sentinel, rt_val sentinel);   /* iter(x
 rt_val rt_iter_wrap(rt_iter it, int kind);                             /* enumerate / zip / reversed as a value (kind 0, 1, 2) */
 rt_val rt_zip_val(void);                                               /* zip(*iterables, strict=False) as a callable value */
 rt_val rt_with_enter(rt_val mgr);                                      /* with: mgr.__enter__() (TypeError when the protocol is missing) */
+rt_val rt_match_args(rt_val cls, rt_val npos);                         /* match class pattern: validate & return cls.__match_args__ (None for self-match builtins) */
 extern rt_class rt_coro_class, rt_agen_class;                          /* the classes `coroutine` and `async_generator` (runtime/rt_gen.inc) */
 rt_iter rt_await_iter(rt_val x);                                       /* await x: the iterator the awaiting frame delegates to */
 rt_val rt_agen_wrap(rt_val v);                                         /* `yield v` of an async generator: the value the driver unwraps */

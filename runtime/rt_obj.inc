@@ -2299,3 +2299,34 @@ void rt_globals_delitem(rt_val key)
     }
     rt_globals_del(*key.v.s);
 }
+
+rt_val rt_match_args(rt_val cls, rt_val npos_v)
+{
+    int64_t npos = rt_val_as_int(npos_v);
+    if (cls.tag != RT_T_CLASS) rt_fail("TypeError", "called match pattern must be a type");
+    rt_class *c = cls.v.c;
+    if (c == &rt_type_bool || c == &rt_type_bytearray || c == &rt_type_bytes || c == &rt_type_complex ||
+        c == &rt_type_dict || c == &rt_type_float || c == &rt_type_frozenset || c == &rt_type_int ||
+        c == &rt_type_list || c == &rt_type_set || c == &rt_type_str || c == &rt_type_tuple) {
+        if (npos > 1) {
+            rt_fail_fmt("TypeError", "%s() accepts 1 positional sub-pattern (%lld given)", c->name, (long long)npos);
+        }
+        return rt_val_none();
+    }
+    rt_val empty = rt_val_tuple(rt_tuple_new(0));
+    rt_val ma = rt_val_getattr_default(cls, rt_name_c("__match_args__"), empty);
+    if (ma.tag != RT_T_TUPLE) {
+        rt_fail_fmt("TypeError", "%s.__match_args__ must be a tuple (got %s)", c->name, tag_name(ma));
+    }
+    if (ma.v.t->len < npos) {
+        rt_fail_fmt("TypeError", "%s() accepts %lld positional sub-pattern%s (%lld given)",
+                    c->name, (long long)ma.v.t->len, ma.v.t->len == 1 ? "" : "s", (long long)npos);
+    }
+    for (int64_t i = 0; i < npos; i++) {
+        if (ma.v.t->items[i].tag != RT_T_STR) {
+            rt_fail_fmt("TypeError", "%s.__match_args__[%lld] must be a str (got %s)",
+                        c->name, (long long)i, tag_name(ma.v.t->items[i]));
+        }
+    }
+    return ma;
+}

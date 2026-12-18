@@ -1269,6 +1269,7 @@ CK_NEW_BUILTINS := [?]struct {
 	{"__canopy_with_enter", .With_Fn}, {"__canopy_with_exit", .With_Fn}, {"__canopy_with_exit_none", .With_Fn},
 	{"__canopy_with_aenter", .With_Fn}, {"__canopy_with_aexit", .With_Fn}, {"__canopy_with_aexit_none", .With_Fn},
 	{"__canopy_aiter", .With_Fn}, {"__canopy_anext", .With_Fn}, {"__canopy_await", .Await},
+	{"__canopy_match_args", .With_Fn},
 	{"frozendict", .Frozendict},
 	{"complex", .Complex_Cls},
 	{"super", .Super_Cls},
@@ -7101,7 +7102,7 @@ ck_is_loadable_dunder :: proc(name: u32) -> bool {
 		text == "__get__" || text == "__set__" || text == "__delete__" || text == "__notes__" ||
 		text == "__doc__" ||
 		text == "__all__" ||
-		text == "__cause__" || text == "__context__" || text == "__suppress_context__" || text == "__dict__" || text == "__slots__" ||
+		text == "__cause__" || text == "__context__" || text == "__suppress_context__" || text == "__dict__" || text == "__slots__" || text == "__match_args__" ||
 		text == "__bound__" || text == "__constraints__" || text == "__covariant__" || text == "__contravariant__" ||
 		text == "__infer_variance__" || text == "__default__" || text == "__type_params__" || text == "__value__" ||
 		text == "__orig_bases__" || text == "__orig_class__" || text == "__annotations__" || text == "__annotate__" ||
