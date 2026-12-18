@@ -121,6 +121,7 @@ Loaded_Module :: struct {
 	has_all:      bool,
 	all_bad:      bool,
 	parent:       int,
+	replaced_by:  int, // module that replaced this one via `sys.modules[__name__] = other` (-1 if none)
 	progress:     int,
 	inert:        int, // 0 not decided, 1 yes, 2 no, 3 being decided
 	from_mod:     int, // the module whose import loaded this one (-1 for the main file)
@@ -199,11 +200,11 @@ ld_ext_cache:     map[string][]string // dir -> sorted .so/.pyd filenames in tha
 ld_guarded_depth: int // > 0 while speculatively loading a module for a guarded try/except ImportError fallback
 ld_guarded_abort: bool // set when a speculatively loaded module hits an unguarded C module or C extension
 
-ld_math_names := [47]string{
+ld_math_names := [48]string{
 	"sqrt", "floor", "ceil", "trunc", "fabs", "pow", "exp", "log", "log2", "log10",
 	"sin", "cos", "tan", "sinh", "cosh", "tanh", "asin", "acos", "atan", "atan2", "hypot", "degrees", "radians",
 	"isnan", "isinf", "isfinite", "isclose", "copysign", "fmod", "modf", "frexp", "ldexp", "gcd", "lcm",
-	"isqrt", "factorial", "comb", "perm", "prod", "fsum", "dist", "lgamma",
+	"isqrt", "factorial", "comb", "perm", "prod", "fsum", "dist", "lgamma", "ulp",
 	"pi", "e", "tau", "inf", "nan",
 }
 
@@ -794,6 +795,7 @@ ld_new_module :: proc(name_id: u32, f: Ld_Found, parent: int) -> Loaded_Module {
 		is_third_party = f.third_party,
 		ns_third_party = ns_tp,
 		parent = parent,
+		replaced_by = -1,
 		from_mod = -1,
 		rename = make(map[u32]u32),
 		exports = make(map[u32]Ld_Export),
@@ -926,6 +928,11 @@ ld_defines :: proc(mi: int, name: u32, depth: int) -> bool {
 		return true
 	}
 	if depth < 6 {
+		if rep := ld_modules[mi].replaced_by; rep >= 0 && rep != mi {
+			if ld_defines(rep, name, depth + 1) {
+				return true
+			}
+		}
 		for s in ld_modules[mi].star_from {
 			if ld_defines(s, name, depth + 1) {
 				return true
@@ -2092,7 +2099,15 @@ ld_register_module_alias :: proc(ctx: Ld_Ctx, s: u32) -> bool {
 		return false
 	}
 	target, value := nodes[nd.a], nodes[nd.b]
-	if target.kind != .Subscript || value.kind != .Name || nodes[target.b].kind != .Str_Lit {
+	if target.kind != .Subscript || value.kind != .Name {
+		return false
+	}
+	key_id: u32
+	if nodes[target.b].kind == .Str_Lit {
+		key_id = nodes[target.b].a
+	} else if nodes[target.b].kind == .Name && nodes[target.b].a == u32(Name_Id.Dunder_Name) {
+		key_id = ld_modules[ctx.mi].name
+	} else {
 		return false
 	}
 	obj := nodes[target.a]
@@ -2112,7 +2127,10 @@ ld_register_module_alias :: proc(ctx: Ld_Ctx, s: u32) -> bool {
 	if found < 0 {
 		return false
 	}
-	ld_by_name[nodes[target.b].a] = found
+	ld_by_name[key_id] = found
+	if key_id == ld_modules[ctx.mi].name && found != ctx.mi {
+		ld_modules[ctx.mi].replaced_by = found
+	}
 	nodes[s] = Node{kind = .Pass, pos = nd.pos}
 	return true
 }
@@ -2856,6 +2874,28 @@ ld_compute :: proc(mi: int) {
 	for stmt in ld_modules[mi].sites {
 		ld_compute_site(mi, stmt, ld_sites[stmt])
 	}
+	if rep := ld_modules[mi].replaced_by; rep >= 0 && rep != mi {
+		ld_compute(rep)
+		for nm in ld_modules[rep].export_order {
+			if exp, ok := ld_modules[rep].exports[nm]; ok {
+				if _, exists := ld_modules[mi].exports[nm]; !exists {
+					ld_modules[mi].exports[nm] = exp
+					append(&ld_modules[mi].export_order, nm)
+				}
+			}
+		}
+		for nm, v in ld_modules[rep].dyn_attrs {
+			if v {
+				ld_modules[mi].dyn_attrs[nm] = true
+			}
+		}
+		if ld_modules[rep].has_all && !ld_modules[mi].has_all {
+			ld_modules[mi].has_all = true
+			for nm in ld_modules[rep].all_names {
+				append(&ld_modules[mi].all_names, nm)
+			}
+		}
+	}
 	ld_modules[mi].computed = true
 	ld_modules[mi].computing = false
 }
@@ -3439,7 +3479,7 @@ rw_module_attr :: proc(n: u32, target: int) {
 		nodes[n] = Node{kind = .Call, pos = nd.pos, a = callee, b = list_add([]u32{arg})}
 		return
 	}
-	if rw_in_func != 0 && ld_allows_c_fallback(rw_mi) {
+	if (rw_in_func != 0 || rw_cond > 0) && ld_allows_c_fallback(rw_mi) {
 		read := ld_unbound_read(nd.pos, fmt.aprintf("module '%s' has no attribute '%s'", ld_modules[target].name_text, intern_get(nd.b)))
 		nodes[n] = nodes[read]
 		return

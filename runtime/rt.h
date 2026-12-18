@@ -1006,6 +1006,7 @@ rt_float rt_math_const(int which);
 rt_float rt_math_sqrt(rt_val x);
 rt_float rt_math_fabs(rt_val x);
 rt_float rt_math_lgamma(rt_val x);
+rt_float rt_math_ulp(rt_val x);
 rt_pint rt_math_floor(rt_val x);
 rt_pint rt_math_ceil(rt_val x);
 rt_pint rt_math_trunc(rt_val x);

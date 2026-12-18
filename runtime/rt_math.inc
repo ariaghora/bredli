@@ -276,6 +276,16 @@ rt_float rt_math_log(rt_val x, int has_base, rt_val base)
 rt_float rt_math_log2(rt_val x) { return rt_math_loghelper(x, rt_m_log2); }
 rt_float rt_math_log10(rt_val x) { return rt_math_loghelper(x, rt_m_log10); }
 
+rt_float rt_math_ulp(rt_val v)
+{
+    double x = rt_math_double(v);
+    if (isnan(x)) return x;
+    x = fabs(x);
+    if (isinf(x)) return x;
+    if (x == DBL_MAX) return x - nextafter(x, 0.0);
+    return nextafter(x, INFINITY) - x;
+}
+
 rt_float rt_math_sin(rt_val x) { return rt_math_unary(x, sin, 0, "expected a finite input"); }
 rt_float rt_math_cos(rt_val x) { return rt_math_unary(x, cos, 0, "expected a finite input"); }
 rt_float rt_math_tan(rt_val x) { return rt_math_unary(x, tan, 0, "expected a finite input"); }

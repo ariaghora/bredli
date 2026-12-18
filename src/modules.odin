@@ -58,6 +58,7 @@ Math_Fn :: enum u32 {
 	Fsum,
 	Dist,
 	Lgamma,
+	Ulp,
 }
 
 Math_Const :: enum u32 {
@@ -113,6 +114,7 @@ math_fn_from_name :: proc(name: u32) -> (Math_Fn, bool) {
 	case "fsum": return .Fsum, true
 	case "dist": return .Dist, true
 	case "lgamma": return .Lgamma, true
+	case "ulp": return .Ulp, true
 	}
 	return .Sqrt, false
 }
@@ -161,6 +163,7 @@ math_fn_text :: proc(fn: Math_Fn) -> string {
 	case .Fsum: return "fsum"
 	case .Dist: return "dist"
 	case .Lgamma: return "lgamma"
+	case .Ulp: return "ulp"
 	}
 	return "?"
 }
@@ -208,7 +211,7 @@ module_call_info :: proc(id: u32) -> Module_Call_Info {
 	case .Sqrt, .Floor, .Ceil, .Trunc, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan,
 	     .Sinh, .Cosh, .Tanh,
 	     .Asin, .Acos, .Atan, .Degrees, .Radians, .Isnan, .Isinf, .Isfinite,
-	     .Modf, .Frexp, .Isqrt, .Factorial, .Fsum, .Lgamma:
+	     .Modf, .Frexp, .Isqrt, .Factorial, .Fsum, .Lgamma, .Ulp:
 		return Module_Call_Info{fname, MOD_P_X[:], 1, -1, 0, false, false}
 	case .Pow, .Atan2, .Copysign, .Fmod, .Ldexp, .Comb, .Dist:
 		return Module_Call_Info{fname, MOD_P_XY[:], 2, -1, 0, false, false}
@@ -237,7 +240,7 @@ math_call_result_type :: proc(fn: Math_Fn) -> Type_Id {
 	case .Prod:
 		return TY_VALUE
 	case .Sqrt, .Fabs, .Pow, .Exp, .Log, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh,
-	     .Asin, .Acos, .Atan, .Atan2, .Hypot, .Degrees, .Radians, .Copysign, .Fmod, .Ldexp, .Fsum, .Dist, .Lgamma:
+	     .Asin, .Acos, .Atan, .Atan2, .Hypot, .Degrees, .Radians, .Copysign, .Fmod, .Ldexp, .Fsum, .Dist, .Lgamma, .Ulp:
 		return TY_FLOAT
 	}
 	return TY_INVALID
@@ -422,7 +425,7 @@ emm_module_call :: proc(n: Node) -> string {
 	atoms, present := em_bind_module_values(n, info)
 	fn := Math_Fn(id)
 	#partial switch fn {
-	case .Sqrt, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh, .Asin, .Acos, .Atan, .Degrees, .Radians, .Fsum, .Lgamma:
+	case .Sqrt, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh, .Asin, .Acos, .Atan, .Degrees, .Radians, .Fsum, .Lgamma, .Ulp:
 		name := "rt_math_sqrt"
 		#partial switch fn {
 		case .Sqrt: name = "rt_math_sqrt"
@@ -443,6 +446,7 @@ emm_module_call :: proc(n: Node) -> string {
 		case .Radians: name = "rt_math_radians"
 		case .Fsum: name = "rt_math_fsum"
 		case .Lgamma: name = "rt_math_lgamma"
+		case .Ulp: name = "rt_math_ulp"
 		case: em_internal(n.pos, "unexpected unary math function")
 		}
 		return em_temp(TY_FLOAT, fmt.tprintf("%s(%s)", name, atoms[0]))

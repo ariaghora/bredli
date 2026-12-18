@@ -1811,7 +1811,7 @@ ck_math_value_lambda :: proc(n: u32, fn: Math_Fn) -> bool {
 	case .Pow, .Atan2, .Copysign, .Fmod, .Ldexp, .Comb, .Dist:
 		return ck_value_lambda(n, 2)
 	case .Sqrt, .Floor, .Ceil, .Trunc, .Fabs, .Exp, .Log2, .Log10, .Sin, .Cos, .Tan, .Sinh, .Cosh, .Tanh, .Asin, .Acos, .Atan,
-	     .Degrees, .Radians, .Isnan, .Isinf, .Isfinite, .Modf, .Frexp, .Isqrt, .Factorial, .Fsum, .Lgamma:
+	     .Degrees, .Radians, .Isnan, .Isinf, .Isfinite, .Modf, .Frexp, .Isqrt, .Factorial, .Fsum, .Lgamma, .Ulp:
 		return ck_value_lambda(n, 1)
 	case .Log:
 		// `lambda x, base=None: log(x) if base is None else log(x, base)`
