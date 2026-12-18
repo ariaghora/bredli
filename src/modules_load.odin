@@ -1936,7 +1936,7 @@ ld_expand_importlib_bootstrap :: proc(root: u32) {
 			pos := nd.pos
 			sys_n := node_add(Node{kind = .Name, pos = pos, a = intern("sys")})
 			mp := node_add(Node{kind = .Attribute, pos = pos, a = sys_n, b = intern("meta_path")})
-			cond := node_add(Node{kind = .Unary, pos = pos, a = u32(Op.Not), b = mp})
+			cond := node_add(Node{kind = .Unary, pos = pos, op = .Not, a = mp})
 			mp2 := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), b = intern("meta_path")})
 			app := node_add(Node{kind = .Attribute, pos = pos, a = mp2, b = intern("append")})
 			bi := node_add(Node{kind = .Name, pos = pos, a = intern("BuiltinImporter")})
