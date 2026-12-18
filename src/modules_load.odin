@@ -1634,6 +1634,9 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 		ld_expand_makecodes(module_root)
 		ld_expand_global_enum(module_root, intern_get(name_id))
 		ld_declare_lib_func_globals(module_root)
+		if intern_get(name_id) == "importlib._bootstrap" {
+			ld_expand_importlib_bootstrap(module_root)
+		}
 	}
 	ld_modules[idx].root = module_root
 	ld_modules[idx].node_end = u32(len(nodes))
@@ -1911,6 +1914,42 @@ ld_declare_lib_dead_names :: proc(mi: int) {
 }
 
 // Expand CPython Lib `def _makecodes(*names): ... globals().update(...); return items` followed by `OPCODES = _makecodes('A', 'B', ...)`.
+ld_expand_importlib_bootstrap :: proc(root: u32) {
+	stmts := list_get(nodes[root].a)
+	out := make([dynamic]u32, 0, len(stmts), context.temp_allocator)
+	for s in stmts {
+		nd := nodes[s]
+		if nd.kind == .Assign && nd.c == 0 && nodes[nd.a].kind == .Name && nodes[nd.b].kind == .None_Lit {
+			nm := intern_get(nodes[nd.a].a)
+			if nm == "_thread" || nm == "_warnings" || nm == "_weakref" {
+				imp_list := list_add([]u32{nodes[nd.a].a, 0})
+				append(&out, node_add(Node{kind = .Import, pos = nd.pos, a = imp_list}))
+				continue
+			}
+		}
+		if nd.kind == .Func_Def && intern_get(nd.a) == "_setup" {
+			body := list_get(nd.c)
+			nbody := make([dynamic]u32, 0, len(body) + 1, context.temp_allocator)
+			for bs in body {
+				append(&nbody, bs)
+			}
+			pos := nd.pos
+			sys_n := node_add(Node{kind = .Name, pos = pos, a = intern("sys")})
+			mp := node_add(Node{kind = .Attribute, pos = pos, a = sys_n, b = intern("meta_path")})
+			cond := node_add(Node{kind = .Unary, pos = pos, a = u32(Op.Not), b = mp})
+			mp2 := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), b = intern("meta_path")})
+			app := node_add(Node{kind = .Attribute, pos = pos, a = mp2, b = intern("append")})
+			bi := node_add(Node{kind = .Name, pos = pos, a = intern("BuiltinImporter")})
+			call := node_add(Node{kind = .Call, pos = pos, a = app, b = list_add([]u32{bi})})
+			if_stmt := node_add(Node{kind = .If, pos = pos, a = cond, b = list_add([]u32{node_add(Node{kind = .Expr_Stmt, pos = pos, a = call})})})
+			append(&nbody, if_stmt)
+			nodes[s].c = list_add(nbody[:])
+		}
+		append(&out, s)
+	}
+	nodes[root].a = list_add(out[:])
+}
+
 ld_expand_makecodes :: proc(root: u32) {
 	stmts := list_get(nodes[root].a)
 	helpers := make(map[u32]bool, 4, context.temp_allocator)
