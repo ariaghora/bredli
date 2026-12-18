@@ -2,6 +2,7 @@
 import builtins
 import itertools
 
+print("direct:", list(itertools.islice([10, 20, 30], 2)))
 m1 = builtins.__import__("itertools")
 print("mod:", m1.__name__, list(getattr(m1, "islice")([10, 20, 30], 2)))
 

@@ -132,7 +132,7 @@ static bool bi_import_inited;
 static rt_val bi_import_fn(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "__import__() argument 1 must be str, not %s", tag_name(a[0]));
+    if (a[0].tag != RT_T_STR) rt_fail("TypeError", "module name must be a string");
     rt_str name = *a[0].v.s;
     int64_t level = 0;
     if (a[4].tag == RT_T_INT) level = a[4].v.i;
