@@ -684,7 +684,17 @@ rt_iter rt_dict_iter(rt_dict *d) { return dict_iter_kind(d, RT_IT_KEYS); }
 
 rt_pint rt_range_arg(rt_val v)                                           /* a range() argument held in a Value or a Num */
 {
-    if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);      /* an instance of an int subclass counts as its value (__index__) */
+    if (v.tag == RT_T_OBJ) {
+        if (rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
+        if (v.tag == RT_T_OBJ) {
+            rt_val idx;
+            if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
+                if (idx.tag == RT_T_INT || idx.tag == RT_T_BIG) return idx;
+                if (idx.tag == RT_T_BOOL) return rt_val_int(idx.v.i);
+                rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));
+            }
+        }
+    }
     if (v.tag == RT_T_INT || v.tag == RT_T_BIG) return v;
     if (v.tag == RT_T_BOOL) return rt_val_int(v.v.i);
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));

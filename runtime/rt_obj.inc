@@ -1197,8 +1197,11 @@ bool attr_lookup(rt_val recv, const rt_name *n, rt_val *out)      /* out == NULL
         }
         return false;
     }
-    case RT_T_FUNC: return func_find(recv.v.fn, n, out);
+    case RT_T_FUNC:
+        if (is_name(n, "__class__")) { *out = rt_val_class(&rt_type_function); return true; }
+        return func_find(recv.v.fn, n, out);
     case RT_T_BOUND:
+        if (is_name(n, "__class__")) { *out = rt_val_class(&rt_type_method); return true; }
         if (is_name(n, "__self__")) { *out = recv.v.m->self; return true; }
         if (is_name(n, "__func__")) { *out = recv.v.m->fn; return true; }
         return recv.v.m->fn.tag == RT_T_FUNC && func_find(recv.v.m->fn.v.fn, n, out);
