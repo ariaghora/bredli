@@ -58,6 +58,7 @@ emit_c :: proc() -> string {
 	em_need_check_num = false
 	clear(&em_cast_used)
 	clear(&em_native_mods)
+	clear(&em_dflt_links)
 	stmts := list_get(nodes[module_root].a)
 	emf_index_tmpls()
 	prune_program()
@@ -85,7 +86,6 @@ emit_c :: proc() -> string {
 		}
 	}
 	em_ln()
-	clear(&em_dflt_links)
 	emf_decls()
 	em_ln()
 	em_progress_done = 0
@@ -4774,6 +4774,17 @@ emc_decl_class :: proc(cid: u32) {
 		defaults := emf_param_defaults(cm.node)
 		if defaults > 0 {
 			em_ln("static rt_val ", cn, fmt.tprintf("__dflt[%d];", defaults))
+			params := list_get(nodes[cm.node].b)
+			npos := param_npos(params)
+			first := npos - defaults
+			for k in first ..< npos {
+				_, def := param_split(params[3 * k + 1])
+				if nodes[def].kind == .Name && nodes[def].b != 0 && symbols[nodes[def].b].kind == .Global {
+					links := em_dflt_links[nodes[def].b]
+					append(&links, Em_Dflt_Link{cname = cn, slot = k - first})
+					em_dflt_links[nodes[def].b] = links
+				}
+			}
 		}
 	}
 }
