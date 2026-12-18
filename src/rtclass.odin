@@ -378,7 +378,11 @@ rn_stmt :: proc(s: u32, top: bool, out: ^[dynamic]u32, track_uncond := false) {
 			dot := strings.index_byte(mod_text, '.')
 			orig: u32
 			local_name: u32
-			if alias_id != 0 {
+			if mod_text == "sys" {
+				orig = alias_id if alias_id != 0 else mod_id
+				words[i + 1] = 0
+				local_name = mod_id
+			} else if alias_id != 0 {
 				orig = alias_id
 				if !rn_hidden(orig) && !rn_skip[orig] {
 					local_name = rn_mangle(orig)

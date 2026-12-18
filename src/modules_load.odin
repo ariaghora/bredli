@@ -254,7 +254,7 @@ LD_BLOCKED :: [?]string{}
 
 // Lib modules canopy cannot compile yet (docs/GAPS.md): a function-level import of one of them, written in a CPython Lib
 // module, raises ImportError when it runs, and the rest of the program compiles. A program's own code gets the compile error.
-LD_LAZY_UNCOMPILABLE :: [?]string{"inspect", "warnings", "subprocess", "io", "tarfile", "zipfile", "zlib", "urllib", "traceback", "tracemalloc", "linecache", "sysconfig", "xml", "runpy"}
+LD_LAZY_UNCOMPILABLE :: [?]string{"inspect", "warnings", "subprocess", "io", "tarfile", "zipfile", "zlib", "urllib", "traceback", "tracemalloc", "linecache", "sysconfig", "xml", "runpy", "multiprocessing", "concurrent.futures.process", "concurrent.futures.interpreter"}
 
 // Pure-Python Lib wrappers around C extensions canopy does not implement: inside a Lib try/except ImportError, run the except branch.
 LD_GUARDED_C_WRAPPERS :: [?]string{"bz2", "lzma", "compression"}
@@ -3353,15 +3353,15 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 			ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'", prefix))
 			return -1
 		}
-		if k == 0 && (ctx.func != 0 || .Lazy in nodes[stmt].flags) && ld_in_lib(found_file.path) && ld_allows_c_fallback(ctx.mi) {
+		if (ctx.func != 0 || .Lazy in nodes[stmt].flags) && ld_in_lib(found_file.path) && ld_allows_c_fallback(ctx.mi) {
 			for lazy in LD_LAZY_UNCOMPILABLE {
-				if lazy == part {
+				if (k == 0 && lazy == part) || lazy == prefix {
 					progress_clear()
-					ld_lib_note(ld_modules[ctx.mi].path, part)
+					ld_lib_note(ld_modules[ctx.mi].path, prefix)
 					if ctx.func == 0 && .Lazy in nodes[stmt].flags {
 						site.lazy_deferred = true
 					}
-					ld_site_fail(site, "ImportError", fmt.aprintf("canopy cannot compile Lib/%s.py yet", part))
+					ld_site_fail(site, "ImportError", fmt.aprintf("canopy cannot compile Lib/%s.py yet", prefix))
 					return -1
 				}
 			}
@@ -3740,13 +3740,13 @@ ld_record_mod_get :: proc(stmt: u32, dest: u32, mod_name: u32, attr: u32) {
 }
 
 ld_ensure_sys_natmod :: proc() -> u32 {
-	alias_nm := intern("__canopy_natmod_sys")
-	key := fmt.tprintf("sys|0|%d|false", alias_nm)
+	sys_id := intern("sys")
+	key := "sys|0|0|false"
 	if !ld_native_done[key] {
 		ld_native_done[strings.clone(key)] = true
-		append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{intern("sys"), alias_nm})}))
+		append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{sys_id, 0})}))
 	}
-	return alias_nm
+	return sys_id
 }
 
 ld_sys_mod_getattr_expr :: proc(pos: u32, mod_name: u32, attr: u32) -> u32 {

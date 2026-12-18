@@ -7040,7 +7040,8 @@ ck_attr_builtin :: proc(n: u32, b: Builtin, fname: string) -> Type_Id {
 		// dunders that a load may read are accepted there
 		in_lib := ld_pos_is_lib_or_tp(nd.pos)
 		special_read_ok := b == .Hasattr || in_lib
-		if ck_is_dunder(cname) && !in_lib && !((b == .Hasattr || b == .Getattr) && (ck_is_loadable_dunder(cname) || (ck_is_special(cname) && special_read_ok))) {
+		is_mod_init := b == .Setattr && nodes[args[0]].kind == .Name && intern_get(nodes[args[0]].a) == "__canopy_m"
+		if ck_is_dunder(cname) && !in_lib && !is_mod_init && !((b == .Hasattr || b == .Getattr) && (ck_is_loadable_dunder(cname) || (ck_is_special(cname) && special_read_ok))) {
 			fatal(nodes[args[1]].pos, "dunder attributes are not supported: '%s'", intern_get(cname))
 		}
 		nodes[n].d = ATTR_DYNAMIC
