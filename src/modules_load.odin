@@ -530,6 +530,25 @@ ld_main_guard :: proc(mi: int, cond: u32) -> int {
 	if guard := ld_names_guard(mi, cond); guard != 0 {
 		return guard
 	}
+	if nd.kind == .Name && ld_in_lib(ld_modules[mi].path) {
+		assigned_false := false
+		other := false
+		for s in list_get(nodes[ld_modules[mi].root].a) {
+			sn := nodes[s]
+			if sn.kind == .Assign && sn.c == 0 && nodes[sn.a].kind == .Name && nodes[sn.a].a == nd.a {
+				vn := nodes[sn.b]
+				if !assigned_false && ((vn.kind == .Int_Lit && vn.a == 0 && .Big_Lit not_in vn.flags) || (vn.kind == .Bool_Lit && vn.a == 0)) {
+					assigned_false = true
+				} else {
+					other = true
+					break
+				}
+			}
+		}
+		if assigned_false && !other {
+			return 1
+		}
+	}
 	if nd.kind != .Compare || nodes[nd.a].kind != .Name || nodes[nd.a].a != u32(Name_Id.Dunder_Name) {
 		return 0
 	}
