@@ -33,6 +33,8 @@ em_vol_temps: bool // the temporaries of the code being emitted are volatile too
 em_need_check_num: bool
 em_cast_used: [dynamic]u32 // the classes whose cls_<C>_cast helper the code calls: emit_c defines exactly those (an unused static function is a -Wunused-function error under clang)
 em_native_mods: map[string]bool // native core modules referenced by this program; main() registers only these
+em_progress_done: int
+em_progress_total: int
 
 em_use_native_mod :: proc(name: string) {
 	em_native_mods[name] = true
@@ -85,6 +87,22 @@ emit_c :: proc() -> string {
 	clear(&em_dflt_links)
 	emf_decls()
 	em_ln()
+	em_progress_done = 0
+	em_progress_total = 0
+	if progress_mode != .Off {
+		for inst in ck_insts {
+			if inst.used {
+				em_progress_total += 1
+			}
+		}
+		for ci in classes {
+			for m in ci.methods {
+				if cmethods[m].live {
+					em_progress_total += 1
+				}
+			}
+		}
+	}
 	emf_bodies(stmts)
 	emf_thunks()
 	emc_bodies()
@@ -100,7 +118,10 @@ emit_c :: proc() -> string {
 	}
 	emf_init()
 	emf_globals_register()
-	for s in stmts {
+	for s, si in stmts {
+		if (si & 63) == 0 && progress_stage_due() {
+			progress_stage_update("module init (%d/%d statements)", si + 1, len(stmts))
+		}
 		em_init_switch(em_stmt_owner(s))
 		if nodes[s].kind == .Func_Def {
 			emf_def_stmt(s)
@@ -385,6 +406,10 @@ emf_bodies :: proc(stmts: []u32) {
 	_ = stmts
 	for inst in ck_insts {
 		if inst.used {
+			em_progress_done += 1
+			if progress_stage_due() {
+				progress_stage_update("%d/%d functions", em_progress_done, em_progress_total)
+			}
 			em_function(inst.node, inst.cname)
 			free_all(context.temp_allocator)
 		}
@@ -4711,6 +4736,10 @@ emc_bodies :: proc() {
 	for ci in classes {
 		for m in ci.methods {
 			if cmethods[m].live {
+				em_progress_done += 1
+				if progress_stage_due() {
+					progress_stage_update("%d/%d functions", em_progress_done, em_progress_total)
+				}
 				em_function(cmethods[m].node, emc_cnames[m])
 				free_all(context.temp_allocator)
 			}

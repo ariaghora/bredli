@@ -158,6 +158,9 @@ split_program :: proc(c_text: string) -> (units: []Split_Unit, ok: bool) {
 	front := make([dynamic]string) // `#define` lines and comments that wait for the item they belong to
 	i := 0
 	for i < len(lines) {
+		if (len(items) & 255) == 0 && progress_stage_due() {
+			progress_stage_update("splitting C (%d/%d lines)", i, len(lines))
+		}
 		line := lines[i]
 		if line == "" {
 			i += 1
@@ -344,7 +347,13 @@ split_program :: proc(c_text: string) -> (units: []Split_Unit, ok: bool) {
 	slice_sort_ints(owners[:])
 
 	out := make([dynamic]Split_Unit)
-	for o in owners {
+	if progress_mode != .Off && len(owners) > 1 {
+		progress_stage_update("splitting %d modules", len(owners))
+	}
+	for o, oi in owners {
+		if progress_stage_due() {
+			progress_stage_update("%d/%d modules", oi + 1, len(owners))
+		}
 		body := strings.builder_make()
 		for it in items {
 			if (it.kind == .Func || it.kind == .Var) && it.owner == o {

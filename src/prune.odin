@@ -1505,6 +1505,9 @@ prune_program :: proc() {
 	n_insts := len(ck_insts)
 	n_meths := len(cmethods)
 	n_classes := len(classes)
+	if progress_mode != .Off && (n_insts > 0 || n_meths > 1) {
+		progress_stage_update("pruning")
+	}
 
 	st := Prune_State {
 		inst_live         = make([]bool, n_insts, context.temp_allocator),
@@ -1552,7 +1555,10 @@ prune_program :: proc() {
 
 	// Root 1: module top-level statements.
 	st.cur_ret_type = TY_INVALID
-	for s in top_stmts {
+	for s, si in top_stmts {
+		if (si & 63) == 0 && progress_stage_due() {
+			progress_stage_update("pruning")
+		}
 		pr_scan_stmt(&st, s)
 	}
 
@@ -1570,6 +1576,7 @@ prune_program :: proc() {
 	}
 
 	// Fixed-point propagation across functions, static class methods, and runtime class methods.
+	prune_scanned := 0
 	for {
 		st.changed = false
 
@@ -1638,6 +1645,10 @@ prune_program :: proc() {
 				continue
 			}
 			st.meth_scanned[mi] = true
+			prune_scanned += 1
+			if (prune_scanned & 63) == 0 && progress_stage_due() {
+				progress_stage_update("pruning (%d scanned)", prune_scanned)
+			}
 			cm := cmethods[mi]
 			fn := nodes[cm.node]
 			saved_ret := st.cur_ret_type
@@ -1654,6 +1665,10 @@ prune_program :: proc() {
 				continue
 			}
 			st.inst_scanned[ii] = true
+			prune_scanned += 1
+			if (prune_scanned & 63) == 0 && progress_stage_due() {
+				progress_stage_update("pruning (%d scanned)", prune_scanned)
+			}
 			if rc_idx, is_cb := st.cbody_of_inst[ii]; is_cb {
 				pr_scan_cbody(&st, rc_idx)
 			} else {

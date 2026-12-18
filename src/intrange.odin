@@ -1378,12 +1378,18 @@ ir_analyze :: proc(stmts: []u32) {
 	// Pass 2: record exact proven ranges for every function, method, and module-level statement
 	for inst in ck_insts {
 		if inst.used {
+			if progress_stage_due() {
+				progress_stage_update("analyzing int ranges")
+			}
 			_ = ir_analyze_func(inst.node, true)
 			free_all(context.temp_allocator)
 		}
 	}
 	for ci in classes {
 		for m in ci.methods {
+			if progress_stage_due() {
+				progress_stage_update("analyzing int ranges")
+			}
 			_ = ir_analyze_func(cmethods[m].node, true)
 			free_all(context.temp_allocator)
 		}
