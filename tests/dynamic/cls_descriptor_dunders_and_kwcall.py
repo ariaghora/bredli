@@ -19,6 +19,8 @@ class StaticDunder:
 
 
 class Desc:
+    __slots__ = ("tag",)
+
     def __init__(self, tag):
         self.tag = tag
 

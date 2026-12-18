@@ -1602,8 +1602,12 @@ rt_val rt_val_call_method(rt_val recv, const char *name, rt_val *args, int64_t n
         known = str_methods;
         break;
     case RT_T_TUPLE: known = tuple_methods; break;
-    case RT_T_SET: return rt_set_ops->call_method(recv, name, args, nargs);
-    case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: return rt_bytes_ops->call_method(recv, name, args, nargs);
+    case RT_T_SET:
+        if (strcmp(name, "__iter__") == 0) break;
+        return rt_set_ops->call_method(recv, name, args, nargs);
+    case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW:
+        if (strcmp(name, "__iter__") == 0 && recv.tag != RT_T_MEMVIEW) break;
+        return rt_bytes_ops->call_method(recv, name, args, nargs);
     case RT_T_COMPLEX: return rt_complex_ops->call_method(recv, name, args, nargs);
     default: break;
     }
