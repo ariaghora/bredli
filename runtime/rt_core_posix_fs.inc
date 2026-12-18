@@ -591,10 +591,17 @@ static rt_val posix_write(rt_val *a, int64_t n)
 {
     pfs_argc("write", n, 2, 2);
     int fd = pfs_int_arg(a[0]);
-    if (a[1].tag != RT_T_BYTES && a[1].tag != RT_T_BYTEARRAY) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[1]));
+    if (!RT_BYTESLIKE_P(a[1])) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[1]));
+    const unsigned char *ptr = a[1].v.by->p;
+    int64_t blen = a[1].v.by->len;
+    if (by_strided(a[1])) {
+        unsigned char *tmp = blen > 0 ? (unsigned char *)rt_alloc_atomic((size_t)blen) : NULL;
+        for (int64_t i = 0; i < blen; i++) tmp[i] = a[1].v.by->p[i * a[1].v.by->stride];
+        ptr = tmp;
+    }
     ssize_t put;
     do {
-        put = write(fd, a[1].v.by->p, (size_t)a[1].v.by->len);
+        put = write(fd, ptr, (size_t)blen);
     } while (put < 0 && errno == EINTR);
     if (put < 0) pfs_error(errno, rt_val_none(), rt_val_none());
     return rt_val_int((rt_int)put);
