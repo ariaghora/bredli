@@ -38,6 +38,10 @@ p_class_decorated: bool // the class body being parsed had a decorated member
 
 // The name of a function as __qualname__ shows it: `f`, or `C.m` for a method (`cls` is the class when the function is a method of it).
 display_qual :: proc(id: u32, cls: string) -> string {
+	id := id
+	for orig, mangled := ld_display_names[id]; mangled; orig, mangled = ld_display_names[id] {
+		id = orig
+	}
 	if base, hidden := deco_base[id]; hidden {
 		owner := deco_owner[id]
 		if owner == "" {
@@ -56,6 +60,10 @@ display_qual :: proc(id: u32, cls: string) -> string {
 
 // The name of a function in the source: the hidden name of a decorated def reads as the original.
 display_name :: proc(id: u32) -> string {
+	id := id
+	for orig, mangled := ld_display_names[id]; mangled; orig, mangled = ld_display_names[id] {
+		id = orig
+	}
 	if base, hidden := deco_base[id]; hidden {
 		return base
 	}
