@@ -3169,7 +3169,7 @@ em_call :: proc(n: Node) -> string {
 		if len(args) == 0 {
 			return em_temp(TY_LIST, "rt_list_new()")
 		}
-		if nodes[args[0]].kind == .Gen_Exp || nodes[args[0]].kind == .List_Comp {
+		if nodes[args[0]].kind == .Gen_Exp || (nodes[args[0]].kind == .List_Comp && nodes[args[0]].c == 0) {
 			return em_lower(args[0]) // already a fresh list
 		}
 		it := em_iterable_arg(args[0])
