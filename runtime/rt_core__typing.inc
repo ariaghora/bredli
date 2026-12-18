@@ -1385,7 +1385,7 @@ SYS_FUNC(typf_fref_repr, typ_fref_repr, "ForwardRef.__repr__");
 SYS_FUNC(typf_fref_eq, typ_fref_eq, "ForwardRef.__eq__");
 SYS_FUNC(typf_fref_hash, typ_fref_hash, "ForwardRef.__hash__");
 
-SYS_FUNC(typf_idfunc, typ_idfunc, "_idfunc");
+static rt_func typf_idfunc = { .fn = typ_idfunc, .name = "_idfunc", .nparams = -1, .has_env = RT_FUNC_NOBIND };
 SYS_FUNC(typf_nd_repr, typ_nodefault_repr, "NoDefaultType.__repr__");
 SYS_FUNC(typf_nd_reduce, typ_nodefault_reduce, "NoDefaultType.__reduce__");
 

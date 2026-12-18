@@ -40,6 +40,16 @@ static void ga_repr_item(ga_buf *b, rt_val v)
         ga_put_str(b, *qual.v.s);
         return;
     }
+    if (v.tag == RT_T_OBJ && strcmp(v.v.o->cls->name, "TypeAliasType") == 0) {
+        rt_val qual = rt_val_getattr_default(v, ga_nm("__qualname__"), rt_val_getattr(v, ga_nm("__name__")));
+        rt_val mod = rt_val_getattr_default(v, ga_nm("__module__"), rt_val_none());
+        if (mod.tag == RT_T_STR && !(mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
+            ga_put_str(b, *mod.v.s);
+            ga_put_c(b, ".");
+        }
+        if (qual.tag == RT_T_STR) ga_put_str(b, *qual.v.s);
+        return;
+    }
     if (rt_is_ellipsis(v)) {
         ga_put_c(b, "...");
         return;

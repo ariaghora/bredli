@@ -584,7 +584,10 @@ rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs)
     case RT_T_OBJ: {
         rt_val fn;
         if (descr_live && descr_kind(f) == 3) return rt_val_call(descr_static_fn(f), args, nargs);   /* a staticmethod object is callable */
-        if (mro_method(f.v.o->cls, rt_name_c("__call__"), &fn)) return call_self(fn, f, args, nargs);
+        if (mro_method(f.v.o->cls, rt_name_c("__call__"), &fn)) {
+            if (fn.tag == RT_T_FUNC && (fn.v.fn->has_env & RT_FUNC_NOBIND)) return rt_val_call(fn, args, nargs);
+            return call_self(fn, f, args, nargs);
+        }
         rt_fail_fmt("TypeError", "'%s' object is not callable", tag_name(f));
     }
     default: rt_fail_fmt("TypeError", "'%s' object is not callable", tag_name(f));
