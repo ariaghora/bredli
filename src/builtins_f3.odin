@@ -51,10 +51,15 @@ ck_misc_builtin :: proc(nd: Node, name: string) -> Type_Id {
 		return TY_LIST
 	case "divmod":
 		args := ck_args(nd, name, 2, 2)
-		for arg in args {
-			ck_expr(arg, false)
+		t0 := ck_expr(args[0], false)
+		t1 := ck_expr(args[1], false)
+		if t0 == TY_INVALID || t1 == TY_INVALID {
+			return TY_INVALID
 		}
-		return TY_TUPLE
+		if (t0 == TY_INT || t0 == TY_BOOL || t0 == TY_FLOAT) && (t1 == TY_INT || t1 == TY_BOOL || t1 == TY_FLOAT) {
+			return TY_TUPLE
+		}
+		return TY_VALUE
 	case "pow":
 		args := ck_args(nd, name, 2, 3)
 		arg_types: [3]Type_Id
