@@ -188,10 +188,10 @@ pm_literal :: proc() -> (expr: u32, singleton: bool) {
 // NAME ('.' NAME)* at the current token, as a Name / Attribute chain.
 pm_dotted :: proc() -> u32 {
 	pos := p_pos()
-	expr := p_mk(.Name, pos, p_expect_ident())
+	expr := p_mk(.Name, pos, p_mangle_name(p_expect_ident()))
 	for p_is_op(".") {
 		p_advance()
-		expr = p_mk(.Attribute, pos, expr, p_expect_ident())
+		expr = p_mk(.Attribute, pos, expr, p_mangle_name(p_expect_ident()))
 	}
 	return expr
 }
@@ -270,7 +270,7 @@ pm_elems :: proc(close: string, names: ^[dynamic]u32) -> []Pm_Elem {
 		if p_is_op("*") {
 			spos := p_pos()
 			p_advance()
-			id := p_expect_ident()
+			id := p_mangle_name(p_expect_ident())
 			e := Pm_Elem{star = true}
 			if intern_get(id) != "_" {
 				pm_add_name(names, id, spos)
@@ -503,7 +503,7 @@ pm_name_pattern :: proc(pos: u32, subj: u32, names: ^[dynamic]u32) -> Pm_Pat {
 		}
 		return pm_class(pos, subj, cls, names)
 	}
-	id := p_expect_ident()
+	id := p_mangle_name(p_expect_ident())
 	if intern_get(id) == "_" {
 		return Pm_Pat{kind = .Wild}
 	}
@@ -587,7 +587,7 @@ pm_pattern :: proc(subj: u32, names: ^[dynamic]u32) -> Pm_Pat {
 	}
 	p_advance()
 	npos := p_pos()
-	id := p_expect_ident()
+	id := p_mangle_name(p_expect_ident())
 	if intern_get(id) == "_" {
 		p_fail(npos, "cannot use '_' as a target")
 	}

@@ -119,6 +119,27 @@ static bool cls_provides(rt_class *c, int which)
     return false;
 }
 
+/* Private name mangling for a `__slots__` entry of class `cname`: `__x` (not ending in `__`) -> `_<stripped_cname>__x`. */
+static const rt_name *cls_mangle_slot(const char *cname, rt_str s)
+{
+    if (cname && s.len >= 3 && s.p[0] == '_' && s.p[1] == '_' &&
+        !(s.p[s.len - 1] == '_' && s.p[s.len - 2] == '_')) {
+        while (*cname == '_') cname++;
+        size_t clen = strlen(cname);
+        if (clen > 0) {
+            size_t total = 1 + clen + (size_t)s.len;
+            char *buf = rt_alloc(total + 1);
+            buf[0] = '_';
+            memcpy(buf + 1, cname, clen);
+            memcpy(buf + 1 + clen, s.p, (size_t)s.len);
+            buf[total] = '\0';
+            rt_str ms = { buf, (int64_t)total };
+            return rt_name_intern(ms);
+        }
+    }
+    return rt_name_intern(s);
+}
+
 /* What type.__new__ adds to a namespace, in CPython's order: `__module__` (when the body did not set it), `__dict__` and `__weakref__` (unless
  * the first base has them or `__slots__` leaves them out), the member descriptors of `__slots__`, then `__doc__` as None. */
 static void cls_fill_namespace(rt_class *c, rt_val bases)
@@ -137,7 +158,7 @@ static void cls_fill_namespace(rt_class *c, rt_val bases)
     }
     for (int64_t i = 0; i < nitems; i++) {
         if (items[i].tag != RT_T_STR) continue;
-        const rt_name *nm = rt_name_intern(*items[i].v.s);
+        const rt_name *nm = cls_mangle_slot(c->name, *items[i].v.s);
         if (nm == cls_nm("__dict__")) slot_dict = true;
         if (nm == cls_nm("__weakref__")) slot_weak = true;
     }
@@ -149,7 +170,7 @@ static void cls_fill_namespace(rt_class *c, rt_val bases)
         ntab_put((ntab **)&c->extra, cls_nm("__weakref__"), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__weakref__", "")));
     for (int64_t i = 0; i < nitems; i++) {
         if (items[i].tag != RT_T_STR) continue;
-        const rt_name *nm = rt_name_intern(*items[i].v.s);
+        const rt_name *nm = cls_mangle_slot(c->name, *items[i].v.s);
         if (nm == cls_nm("__dict__") || nm == cls_nm("__weakref__") || ntab_find(nt, nm)) continue;
         ntab_put((ntab **)&c->extra, nm, cls_desc_new(&cls_member_cls, cls_text2("member", nm->s.p, c->name)));
     }
@@ -468,7 +489,7 @@ static bool cls_slots_deny(rt_class *c, const rt_name *name)
         else if (e->v.tag == RT_T_LIST) { rt_list_box(e->v.v.l); items = e->v.v.l->u.v; n = e->v.v.l->len; }
         for (int64_t i = 0; i < n; i++) {
             if (items[i].tag != RT_T_STR) continue;
-            const rt_name *nm = rt_name_intern(*items[i].v.s);
+            const rt_name *nm = cls_mangle_slot(c->mro[k]->name, *items[i].v.s);
             if (nm == n_dict) return false;
             if (nm == name) listed = true;
         }

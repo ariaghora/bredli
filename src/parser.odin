@@ -119,6 +119,8 @@ p_in_class: bool // inside the body of a class (classes exist at module level on
 
 p_cur_class: u32 // interned name of the class whose body is being parsed (0 outside a class)
 
+p_mangle_prefix: string // "_ClassName" (leading '_' stripped) for private name mangling inside a class, "" otherwise
+
 p_used_super: bool // a zero-argument super() was parsed in the class body being parsed (Class_Def.f = 1: the class is a hierarchy class)
 
 p_cur_self: u32 // interned name of the first parameter of the method being parsed (0 outside a method)
@@ -266,6 +268,36 @@ p_expect_ident :: proc() -> u32 {
 	}
 	p_advance()
 	return id
+}
+
+// Compute the private-name mangling prefix ("_" + class name with leading "_" stripped) for a class, or "" if all "_".
+p_class_mangle_prefix :: proc(name: u32) -> string {
+	s := intern_get(name)
+	for len(s) > 0 && s[0] == '_' {
+		s = s[1:]
+	}
+	if len(s) == 0 {
+		return ""
+	}
+	return intern_get(intern(strings.concatenate({"_", s}, context.temp_allocator)))
+}
+
+// Python private name mangling inside a class: `__foo` (at least 2 leading '_', at most 1 trailing '_') -> `_Class__foo`.
+p_mangle_name :: proc(id: u32) -> u32 {
+	if p_mangle_prefix == "" {
+		return id
+	}
+	s := intern_get(id)
+	if len(s) < 3 || s[0] != '_' || s[1] != '_' {
+		return id
+	}
+	if s[len(s) - 1] == '_' && s[len(s) - 2] == '_' {
+		return id
+	}
+	if strings.has_prefix(s, "__canopy_") || strings.has_prefix(s, "__genexpr_") {
+		return id
+	}
+	return intern(strings.concatenate({p_mangle_prefix, s}, context.temp_allocator))
 }
 
 // ---------------------------------------------------------------------------
@@ -867,7 +899,7 @@ p_parse_params :: proc(is_lambda: bool) -> u32 {
 			}
 			p_advance()
 			npos := p_pos()
-			name := p_expect_ident()
+			name := p_mangle_name(p_expect_ident())
 			for k := 0; k < len(params); k += 3 {
 				if params[k] == name {
 					p_failf(npos, "duplicate argument '%s' in function definition", intern_get(name))
@@ -922,7 +954,7 @@ p_parse_params :: proc(is_lambda: bool) -> u32 {
 			break
 		}
 		ppos := p_pos()
-		pname := p_expect_ident()
+		pname := p_mangle_name(p_expect_ident())
 		for k := 0; k < len(params); k += 3 {
 			if params[k] == pname {
 				p_failf(ppos, "duplicate argument '%s' in function definition", intern_get(pname))
@@ -1288,7 +1320,7 @@ p_parse_primary :: proc() -> u32 {
 				p_unexpected()
 			}
 			p_advance()
-			node = node_add(Node{kind = .Attribute, pos = start, a = node, b = id})
+			node = node_add(Node{kind = .Attribute, pos = start, a = node, b = p_mangle_name(id)})
 		} else if p_is_op("[") {
 			p_enter()
 			node = p_parse_subscript(node, start)
@@ -1576,7 +1608,7 @@ p_parse_atom :: proc() -> u32 {
 			p_unexpected()
 		}
 		p_advance()
-		return p_mk(.Name, pos, id)
+		return p_mk(.Name, pos, p_mangle_name(id))
 	case .Number:
 		return p_parse_number()
 	case .String:
@@ -2110,10 +2142,10 @@ p_parse_simple_stmt :: proc() -> u32 {
 			}
 			p_advance()
 			decl_names := make([dynamic]u32, 0, 4, context.temp_allocator)
-			append(&decl_names, p_expect_ident())
+			append(&decl_names, p_mangle_name(p_expect_ident()))
 			for p_is_op(",") {
 				p_advance()
-				append(&decl_names, p_expect_ident())
+				append(&decl_names, p_mangle_name(p_expect_ident()))
 			}
 			return node_add(Node{kind = .Pass, pos = start, a = 1 if is_global else 2, b = list_add(decl_names[:])})
 		case .With:
@@ -2158,7 +2190,7 @@ p_parse_simple_stmt :: proc() -> u32 {
 		if p_tok_kind(j) == .Op && p_tok_text(j) == "=" {
 			p_advance() // consume soft keyword 'type'
 			alias_pos := p_pos()
-			alias_name := p_expect_ident()
+			alias_name := p_mangle_name(p_expect_ident())
 			if p_is_op("[") {
 				p_skip_type_params()
 			}
@@ -2309,7 +2341,15 @@ p_parse_import :: proc() -> u32 {
 		alias: u32
 		if p_is_kw(.As) {
 			p_advance()
-			alias = p_expect_ident()
+			alias = p_mangle_name(p_expect_ident())
+		} else if p_mangle_prefix != "" {
+			ms := intern_get(module)
+			if !strings.contains_rune(ms, '.') {
+				mangled := p_mangle_name(module)
+				if mangled != module {
+					alias = mangled
+				}
+			}
 		}
 		append(&words, module, alias)
 		if p_is_op(",") {
@@ -2360,7 +2400,12 @@ p_parse_import_from :: proc() -> u32 {
 		alias: u32
 		if p_is_kw(.As) {
 			p_advance()
-			alias = p_expect_ident()
+			alias = p_mangle_name(p_expect_ident())
+		} else if p_mangle_prefix != "" {
+			mangled := p_mangle_name(name)
+			if mangled != name {
+				alias = mangled
+			}
 		}
 		append(&words, name, alias)
 		if p_is_op(",") {
@@ -2513,7 +2558,7 @@ p_parse_try :: proc() -> u32 {
 			}
 			if p_is_kw(.As) {
 				p_advance()
-				name = p_expect_ident()
+				name = p_mangle_name(p_expect_ident())
 			}
 		}
 		hbody := p_parse_suite("'except' statement", hpos)
@@ -2648,7 +2693,7 @@ p_parse_def :: proc() -> u32 {
 	if p_kind() != .Name {
 		p_unexpected()
 	}
-	name := p_expect_ident()
+	name := p_mangle_name(p_expect_ident())
 	if p_is_op("[") {
 		p_skip_type_params()
 	}
@@ -2797,7 +2842,8 @@ p_make_super :: proc(call: u32, start: u32) -> u32 {
 p_parse_class :: proc(out: ^[dynamic]u32, decs: []u32) {
 	pos := p_pos()
 	p_advance()
-	name := p_expect_ident()
+	raw_name := p_expect_ident()
+	name := p_mangle_name(raw_name)
 	if p_is_op("[") {
 		p_skip_type_params()
 	}
@@ -2815,15 +2861,18 @@ p_parse_class :: proc(out: ^[dynamic]u32, decs: []u32) {
 		}
 	}
 	if len(decs) > 0 || kws != 0 || p_in_func || p_in_class || p_depth != 0 || !p_bases_static(bases) || p_body_has_class() || p_file_has_set_name() {
-		p_rt_class(out, pos, name, bases, kws, decs)
+		p_rt_class(out, pos, name, raw_name, bases, kws, decs)
 		return
 	}
 	p_in_class = true
 	p_cur_class = name
 	p_used_super = false
 	saved_cls_fn := p_cls_fn_depth
+	saved_mangle := p_mangle_prefix
 	p_cls_fn_depth = 0
+	p_mangle_prefix = p_class_mangle_prefix(raw_name)
 	body := p_parse_suite("class definition", pos)
+	p_mangle_prefix = saved_mangle
 	p_cls_fn_depth = saved_cls_fn
 	p_cur_class = 0
 	p_in_class = false
@@ -2960,6 +3009,7 @@ parse :: proc() {
 	p_loops = 0
 	p_nest = 0
 	p_in_class = false
+	p_mangle_prefix = ""
 	// the module's statement list lives in the whole-run arena: the scratch data is freed between statements
 	top := make([dynamic]u32, 0, 64)
 	for p_kind() != .Endmarker {

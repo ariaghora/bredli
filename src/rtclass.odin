@@ -494,8 +494,8 @@ rtc_builtin_type_name :: proc(text: string) -> bool {
 }
 
 // The class statement `class name(bases, kws): body`, whose header has been parsed (the current token is the `:`), as a run-time class.
-// decs are the decorator expressions, top to bottom.
-p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32, decs: []u32) {
+// decs are the decorator expressions, top to bottom. `name` is the enclosing-scope binding name (mangled when nested); `raw_name` is the class name.
+p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, raw_name: u32, bases: u32, kws: u32, decs: []u32) {
 	id := p_rtc_counter
 	p_rtc_counter += 1
 	p_rtc_made = true
@@ -504,7 +504,7 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 			p_fail(nodes[b].pos, fmt.tprintf("unsupported base class '%s': only classes defined in this program, built-in exception classes, 'object' and 'type' can be used as bases", intern_get(nodes[b].a)))
 		}
 	}
-	text := intern_get(name)
+	text := intern_get(raw_name)
 	if rtc_targets == nil {
 		rtc_targets = make(map[u32]bool)
 	}
@@ -548,8 +548,11 @@ p_rt_class :: proc(out: ^[dynamic]u32, pos: u32, name: u32, bases: u32, kws: u32
 	p_cur_self = 0
 	p_cls_fn_depth = 0
 	saved_attrs := p_static_attrs
+	saved_mangle := p_mangle_prefix
 	p_static_attrs = nil
+	p_mangle_prefix = p_class_mangle_prefix(raw_name)
 	body := p_parse_suite("class definition", pos)
+	p_mangle_prefix = saved_mangle
 	used_super := p_used_super
 	static_attrs := p_static_attrs
 	p_static_attrs = saved_attrs
