@@ -3356,7 +3356,7 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 			if !found || exp.mangled == 0 {
 				continue
 			}
-			if ld_in_lib(rec.path) && exp.kind == .Func {
+			if ld_allows_c_fallback(target) && exp.kind == .Func {
 				in_funcs := false
 				is_scanned := false
 				for f in ld_funcs {
@@ -3431,7 +3431,7 @@ rw_module_attr :: proc(n: u32, target: int) {
 		nodes[n] = Node{kind = .Call, pos = nd.pos, a = callee, b = list_add([]u32{arg})}
 		return
 	}
-	if rw_in_func != 0 && ld_in_lib(ld_modules[rw_mi].path) {
+	if rw_in_func != 0 && ld_allows_c_fallback(rw_mi) {
 		read := ld_unbound_read(nd.pos, fmt.aprintf("module '%s' has no attribute '%s'", ld_modules[target].name_text, intern_get(nd.b)))
 		nodes[n] = nodes[read]
 		return
@@ -3500,7 +3500,7 @@ rw_expr :: proc(n: u32) {
 		if rw_module_getattr(n) || rw_callee_unbound(n) {
 			return
 		}
-		if rw_mi > 0 && ld_in_lib(ld_modules[rw_mi].path) && nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "globals" && len(list_get(nd.b)) == 0 && nd.c == 0 {
+		if rw_mi > 0 && ld_allows_c_fallback(rw_mi) && nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "globals" && len(list_get(nd.b)) == 0 && nd.c == 0 {
 			mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_selfmod")})
 			rw_module_value(mod_call, rw_mi)
 			nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = intern("__dict__")}
@@ -3562,7 +3562,7 @@ rw_expr :: proc(n: u32) {
 		}
 		for cl in list_get(nd.b) {
 			cf := nodes[cl]
-			if rw_mi > 0 && !rw_f.on && ld_in_lib(ld_modules[rw_mi].path) && ld_is_globals_call(cf.b) {
+			if rw_mi > 0 && !rw_f.on && ld_allows_c_fallback(rw_mi) && ld_is_globals_call(cf.b) {
 				items := make([dynamic]u32, 0, len(ld_modules[rw_mi].export_order), context.temp_allocator)
 				for exp_name in ld_modules[rw_mi].export_order {
 					append(&items, node_add(Node{kind = .Str_Lit, pos = nodes[cf.b].pos, a = exp_name}))
