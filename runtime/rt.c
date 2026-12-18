@@ -61,3 +61,4 @@
 #include "rt_core_posixsubprocess.c"
 #include "rt_core_termios.c"
 #include "rt_core_fcntl.c"
+#include "rt_core_socket.c"
