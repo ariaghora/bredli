@@ -100,7 +100,7 @@ say "Odin: $(odin version)"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/canopy-install.XXXXXX") || die 'could not create a temporary directory'
 
 say 'Building canopy ...'
-(cd "$TMP" && odin build "$ROOT/src" -out:"$TMP/canopy" -vet -strict-style) || die 'odin build failed'
+(cd "$TMP" && odin build "$ROOT/src" -out:"$TMP/canopy" -o:speed -vet -strict-style) || die 'odin build failed'
 [ -x "$TMP/canopy" ] || die 'odin build did not produce a canopy executable'
 
 choose_sudo
