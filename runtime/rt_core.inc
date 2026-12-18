@@ -211,3 +211,14 @@ rt_val rt_builtin_import_val(void)
     }
     return rt_val_func(&bi_import_func);
 }
+
+rt_val rt_mod_global_get(const char *mod_name, const char *var_name)
+{
+    rt_dict *mods = rt_sys_modules();
+    rt_val mod;
+    if (rt_dict_lookup(mods, rt_val_str((rt_str){ mod_name, (int64_t)strlen(mod_name) }), &mod) && mod.tag == RT_T_OBJ) {
+        rt_val out;
+        if (rt_obj_extra_get(mod.v.o, rt_name_c(var_name), &out)) return out;
+    }
+    rt_fail_fmt("NameError", "name '%s' is not defined", var_name);
+}

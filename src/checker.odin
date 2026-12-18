@@ -3434,6 +3434,12 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	if ld_pos_is_lib_or_tp(nd.pos) && !(ck_sys_imported && nd.a == ck_nm.sys) {
 		if _, is_mod := ck_mod_aliases[nd.a]; !is_mod {
 			if _, found := ck_lookup_opt(nd.a, true); !found {
+				if mod_name := ld_pos_mod_name(nd.pos); mod_name != "" {
+					nodes[n].b = 0
+					nodes[n].c = intern(mod_name)
+					nodes[n].d = ATTR_MOD_GLOBAL
+					return TY_VALUE
+				}
 				text := intern_get(nd.a)
 				nodes[n].flags += {.Rt_Error}
 				ck_rt_errors[n] = Ck_Rt_Error{kind = "NameError", message = fmt.aprintf("name '%s' is not defined", text)}

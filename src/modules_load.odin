@@ -744,6 +744,20 @@ ld_pos_is_lib_or_tp :: proc(pos: u32) -> bool {
 	return res
 }
 
+ld_pos_mod_name :: proc(pos: u32) -> string {
+	if !source_is_combined {
+		return ""
+	}
+	unit := unit_of_pos(pos)
+	if unit <= 0 || unit >= len(ld_modules) {
+		return ""
+	}
+	if ld_modules[unit].shown_name != "" {
+		return ld_modules[unit].shown_name
+	}
+	return ld_modules[unit].name_text
+}
+
 ld_mangle :: proc(mi: int, name: u32) -> u32 {
 	if mi == 0 {
 		return name

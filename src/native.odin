@@ -15,6 +15,7 @@ import "core:fmt"
 // A module can have a missing name in CPython too (`from m import a` is an ImportError there, an AttributeError here: docs/GAPS.md).
 
 ATTR_NATIVE :: u32(40) // `Attribute.d` of `m.name` (c = interned module name) and `Name.d` of the bare alias `m` (c = module name): a native core
+ATTR_MOD_GLOBAL :: u32(41) // `Name.d` of an unbound name in a Lib/third-party module: dynamic lookup in sys.modules[c].__dict__ (NameError if absent)
 
 Native_Module :: struct {
 	name:    string,

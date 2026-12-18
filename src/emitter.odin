@@ -1665,6 +1665,9 @@ em_lower_name_plain :: proc(n: Node) -> string {
 		}
 		return em_temp(TY_VALUE, fmt.tprintf("rt_native_module(%s)", emf_c_lit(mod_name)))
 	}
+	if n.d == ATTR_MOD_GLOBAL && n.b == 0 {
+		return em_temp(TY_VALUE, fmt.tprintf("rt_mod_global_get(%s, %s)", emf_c_lit(intern_get(n.c)), emf_c_lit(intern_get(n.a))))
+	}
 	if n.b != 0 && symbols[n.b].kind == .Builtin && symbols[n.b].builtin == .Exc_Class {
 		return em_temp(TY_VALUE, fmt.tprintf("rt_val_class(&rt_exc_%s)", intern_get(n.a)))
 	}

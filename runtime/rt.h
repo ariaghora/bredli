@@ -1067,6 +1067,7 @@ rt_val rt_native_attr(const char *module, const char *attr);
 rt_val rt_native_import_name(const char *module, const char *attr);    /* `from m import attr` of a native core: ImportError when m has no attr */
 rt_bool rt_native_module_exists(const char *name);
 rt_val rt_builtin_import_val(void);
+rt_val rt_mod_global_get(const char *mod_name, const char *var_name);
 rt_list *rt_get_argv(void);
 void rt_reg_mod__random(void);
 void rt_reg_mod_itertools(void);
