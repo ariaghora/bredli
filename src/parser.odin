@@ -2918,12 +2918,6 @@ p_parse_statement :: proc(out: ^[dynamic]u32) {
 				p_parse_match(out)
 				return
 			}
-			if p_text() == "type" &&
-			   p_tok_kind(p_tok + 1) == .Name &&
-			   p_tok_kind(p_tok + 2) == .Op &&
-			   (p_tok_text(p_tok + 2) == "=" || p_tok_text(p_tok + 2) == "[") {
-				p_fail(pos, "type statements are not supported")
-			}
 		}
 	}
 	p_parse_simple_line(out)
