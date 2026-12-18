@@ -35,7 +35,7 @@ class Meta(type):
 
 
 class CustomDescDunder(metaclass=Meta):
-    __abs__ = Desc("abs")
+    __neg__ = Desc("neg")
 
 
 class CallableObj:
@@ -58,7 +58,7 @@ class WithDefault:
 s = StaticDunder()
 print("neg:", -s)
 print("pos:", +s)
-print("abs:", abs(CustomDescDunder()))
+print("desc_neg:", -CustomDescDunder())
 
 co = CallableObj(5)
 print("call_pos:", co(2))
