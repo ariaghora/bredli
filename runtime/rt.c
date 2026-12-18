@@ -53,3 +53,4 @@
 #include "rt_core_tokenize.c"
 #include "rt_core_unicodedata.c"
 #include "rt_core_array.c"
+#include "rt_core_warnings.c"

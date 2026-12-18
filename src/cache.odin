@@ -107,6 +107,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_tokenize", "rt_core_tokenize.c", {"rt_core_tokenize.c", "rt_core_tokenize.inc"}},
 	{"rt_core_unicodedata", "rt_core_unicodedata.c", {"rt_core_unicodedata.c", "rt_core_unicodedata.inc", "unicodedata_tables.h"}},
 	{"rt_core_array", "rt_core_array.c", {"rt_core_array.c", "rt_core_array.inc"}},
+	{"rt_core_warnings", "rt_core_warnings.c", {"rt_core_warnings.c", "rt_core_warnings.inc"}},
 }
 
 // $CANOPY_CACHE_DIR, else the user's cache folder of the platform plus `canopy`:

@@ -300,6 +300,15 @@ NATIVE_MODULES := [?]Native_Module {
 		},
 		hidden = []string{"_array_reconstructor"},
 	},
+	{
+		name = "_warnings",
+		exports = []string{"warn", "warn_explicit", "filters"},
+		methods = []string{"get", "set", "reset", "name"},
+		hidden = []string{
+			"_defaultaction", "_onceregistry", "_acquire_lock", "_release_lock",
+			"_filters_mutated", "_filters_mutated_lock_held", "_warnings_context",
+		},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
