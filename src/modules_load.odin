@@ -3893,7 +3893,11 @@ rw_f_bind :: proc(stmt: u32) {
 			}
 		case .Native:
 			if (intern_get(b.native) == "math" || native_module_known(intern_get(b.native))) && !b.star {
-				rw_f.rename[b.name] = ld_native_name(site.mi, b.name, false)
+				if b.attr == 0 && native_module_known(intern_get(b.native)) {
+					rw_push_shadow(b.name)
+				} else {
+					rw_f.rename[b.name] = ld_native_name(site.mi, b.name, false)
+				}
 			}
 		case .Star:
 			fatal(nodes[stmt].pos, "import * only allowed at module level")
