@@ -853,14 +853,40 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
     if (is_name(n, "__code__")) {
         rt_obj *co = rt_obj_new(&rt_type_code, sizeof(rt_obj));
         rt_val cv = rt_val_obj(co);
+        int64_t npos = f->nparams > 0 ? f->nparams : 0;
+        int64_t nkw = f->sig ? f->sig->nkwonly : 0;
+        int64_t has_va = (f->sig && f->sig->varargs) ? 1 : 0;
+        int64_t has_vkw = (f->sig && f->sig->varkw) ? 1 : 0;
+        int64_t nvars = npos + nkw + has_va + has_vkw;
+        rt_tuple *vnames = rt_tuple_new(nvars);
+        int64_t vi = 0;
+        for (int64_t i = 0; i < npos + nkw; i++) {
+            if (f->pnames && f->pnames[i]) {
+                vnames->items[vi++] = cstr_val(f->pnames[i]);
+            } else {
+                char buf[32];
+                snprintf(buf, sizeof buf, "arg%lld", (long long)i);
+                vnames->items[vi++] = cstr_val(buf);
+            }
+        }
+        if (has_va) vnames->items[vi++] = cstr_val("args");
+        if (has_vkw) vnames->items[vi++] = cstr_val("kwargs");
+        rt_val empty_t = rt_val_tuple(rt_tuple_empty());
         ntab_put((ntab **)&co->extra, rt_name_c("co_name"), cstr_val(func_short_name(f)));
         ntab_put((ntab **)&co->extra, rt_name_c("co_qualname"), cstr_val(f->name ? f->name : "?"));
         ntab_put((ntab **)&co->extra, rt_name_c("co_filename"), cstr_val("<compiled>"));
         ntab_put((ntab **)&co->extra, rt_name_c("co_firstlineno"), rt_val_int(1));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_argcount"), rt_val_int(f->nparams > 0 ? f->nparams : 0));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_argcount"), rt_val_int(npos));
         ntab_put((ntab **)&co->extra, rt_name_c("co_posonlyargcount"), rt_val_int(f->sig ? f->sig->nposonly : 0));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(f->sig ? f->sig->nkwonly : 0));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int((f->sig && f->sig->varargs ? 4 : 0) | (f->sig && f->sig->varkw ? 8 : 0)));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(nkw));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_nlocals"), rt_val_int(nvars));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int((has_va ? 4 : 0) | (has_vkw ? 8 : 0)));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_varnames"), rt_val_tuple(vnames));
+        ntab_put((ntab **)&co->extra, rt_name_c("co_consts"), empty_t);
+        ntab_put((ntab **)&co->extra, rt_name_c("co_names"), empty_t);
+        ntab_put((ntab **)&co->extra, rt_name_c("co_freevars"), empty_t);
+        ntab_put((ntab **)&co->extra, rt_name_c("co_cellvars"), empty_t);
+        ntab_put((ntab **)&co->extra, rt_name_c("co_code"), rt_bytes_lit("", 0));
         ntab_put(func_attrs(f, true), n, cv);
         *out = cv;
         return true;
