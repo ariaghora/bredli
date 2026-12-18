@@ -20,13 +20,21 @@ static rt_val opx_index(rt_val *a, int64_t n)
     return rt_val_none();
 }
 
-static rt_func opxf_index = { .fn = opx_index, .name = "index", .nparams = -1 };
+static rt_val opx_add(rt_val *a, int64_t n)
+{
+    if (n != 2) rt_fail_fmt("TypeError", "add expected 2 arguments, got %lld", (long long)n);
+    return rt_val_add(a[0], a[1]);
+}
+
+static rt_func opxf_index = { .fn = opx_index, .name = "index", .nparams = -1, .no_bind = 1 };
+static rt_func opxf_add = { .fn = opx_add, .name = "add", .nparams = -1, .no_bind = 1 };
 
 static void nm_build__operator(rt_obj *m)
 {
     static const char doc[] = "Operator interface.\n\nThis module exports a set of functions implemented in C corresponding\nto the intrinsic operators of Python.  For example, operator.add(x, y)\nis equivalent to the expression x+y.  The function names are those\nused for special methods; variants without leading and trailing\n'__' are also provided for convenience.";
     nm_set(m, "__doc__", rt_val_str((rt_str){ doc, (int64_t)(sizeof doc - 1) }));
     nm_set(m, "index", sys_func_val(&opxf_index));
+    nm_set(m, "add", sys_func_val(&opxf_add));
 }
 
 void rt_reg_mod__operator(void) { rt_native_register("_operator", nm_build__operator); }

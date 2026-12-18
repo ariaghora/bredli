@@ -277,7 +277,7 @@ typedef struct rt_sig {
      * (RT_T_DUMMY for the others); bind_sig puts it in the slot of a keyword-only parameter that the call did not pass */
     const rt_val *kwvals;
 } rt_sig;
-struct rt_func { rt_val (*fn)(rt_val *args, int64_t nargs); const char *name; int64_t nparams, ndefaults; rt_val *defaults; const char *const *pnames; rt_val env; int has_env; const rt_sig *sig; };
+struct rt_func { rt_val (*fn)(rt_val *args, int64_t nargs); const char *name; int64_t nparams, ndefaults; rt_val *defaults; const char *const *pnames; rt_val env; int has_env; const rt_sig *sig; int no_bind; };
 struct rt_bound { rt_val self; rt_val fn; };                           /* o.m as a value; calling it calls fn with self prepended */
 #define RT_IT_BYTES 32              /* bytes / bytearray / memoryview: u.by, pos = the next index (live for a bytearray) */
 

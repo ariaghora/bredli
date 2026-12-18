@@ -2881,7 +2881,7 @@ ck_check_calls :: proc() {
 				fn := ck_funcs[fi]
 				fn_name := intern_get(symbols[fn.sym].name)
 				if ck_order_pos(ck_fn_pos(fn)) > ck_order_pos(site.top_pos) {
-					if ck_has_prefix(fn_name, "__canopy_getmod_") {
+					if ck_has_prefix(fn_name, "__canopy_getmod_") || ck_has_prefix(fn_name, "__canopy_init_") {
 						continue
 					}
 					if fi == root {
@@ -2894,7 +2894,7 @@ ck_check_calls :: proc() {
 				}
 				for g in fn.reads {
 					if !ck_bits_has(site.assigned, g) && !ck_bits_has(cond[fi], g) && !cdef_own_binding(fn.sym, g) && !rtc_hidden_cls_var(g) {
-						if ck_has_prefix(fn_name, "__canopy_getmod_") {
+						if ck_has_prefix(fn_name, "__canopy_getmod_") || ck_has_prefix(fn_name, "__canopy_init_") {
 							continue
 						}
 						var_name := intern_get(symbols[g].name)

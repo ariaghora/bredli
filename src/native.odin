@@ -49,7 +49,7 @@ NATIVE_MODULES := [?]Native_Module {
 		exports = []string{"get_cache_token", "_abc_init", "_abc_register", "_abc_instancecheck", "_abc_subclasscheck", "_get_dump", "_reset_registry", "_reset_caches"},
 	},
 	{name = "_bisect", exports = []string{"bisect_left", "bisect_right", "insort_left", "insort_right"}},
-	{name = "_operator", exports = []string{"index"}, hidden = []string{"__doc__"}},
+	{name = "_operator", exports = []string{"index", "add"}, hidden = []string{"__doc__"}},
 	{
 		name = "_sha2",
 		exports = []string{"sha224", "sha256", "sha384", "sha512"},
