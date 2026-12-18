@@ -95,7 +95,7 @@ RT_UNITS := [?]Rt_Unit {
 	{"rt_core_sre", "rt_core_sre.c", {"rt_core_sre.c", "rt_core_sre.inc"}},
 	{"rt_core_types", "rt_core_types.c", {"rt_core_types.c", "rt_core_types.inc"}},
 	{"rt_core_codecs", "rt_core_codecs.c", {"rt_core_codecs.c", "rt_core_codecs.inc"}},
-	{"rt_core_eval", "rt_core_eval.c", {"rt_core_eval.c", "rt_core_eval.inc"}},
+	{"rt_core_eval", "rt_core_eval.c", {"rt_core_eval.c", "rt_core_eval.inc", "rt_core_eval_ast.inc"}},
 	{"rt_core_cmath", "rt_core_cmath.c", {"rt_core_cmath.c", "rt_core_cmath.inc"}},
 	{"rt_core_contextvars", "rt_core_contextvars.c", {"rt_core_contextvars.c", "rt_core_contextvars.inc"}},
 	{"rt_core_string", "rt_core_string.c", {"rt_core_string.c", "rt_core_string.inc"}},
