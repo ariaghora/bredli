@@ -73,7 +73,7 @@ static rt_val ga_make(rt_class *cls, rt_val origin, rt_val args)
     rt_val self = rt_val_obj(rt_obj_new(cls, cls->size));
     rt_val_setattr(self, ga_nm("__origin__"), origin);
     rt_val_setattr(self, ga_nm("__args__"), args);
-    rt_val_setattr(self, ga_nm("__parameters__"), rt_val_tuple(rt_tuple_empty()));
+    rt_val_setattr(self, ga_nm("__parameters__"), rt_typing_ops ? rt_typing_ops->ga_collect_params(args) : rt_val_tuple(rt_tuple_empty()));
     return self;
 }
 
@@ -137,10 +137,23 @@ static rt_val ga_f_mro_entries(rt_val *a, int64_t n)
 static rt_val ga_f_getitem(rt_val *a, int64_t n)
 {
     rt_val self = ga_self(a, n, "__getitem__");
+    if (rt_typing_ops && n == 2) return rt_typing_ops->ga_getitem(self, a[1]);
     rt_val params = rt_val_getattr(self, ga_nm("__parameters__"));
     rt_str r = rt_val_repr(self);
     if (params.tag == RT_T_TUPLE && params.v.t->len == 0) rt_fail_fmt("TypeError", "%.*s is not a generic class", (int)r.len, r.p);
     rt_fail("TypeError", "type variables cannot be substituted: canopy has no typing.TypeVar");
+}
+
+static rt_val ga_f_or(rt_val *a, int64_t n)
+{
+    if (n != 2 || !rt_typing_ops) return rt_not_implemented();
+    return rt_typing_ops->union_make(a[0], a[1]);
+}
+
+static rt_val ga_f_ror(rt_val *a, int64_t n)
+{
+    if (n != 2 || !rt_typing_ops) return rt_not_implemented();
+    return rt_typing_ops->union_make(a[1], a[0]);
 }
 
 #define GA_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
@@ -151,14 +164,17 @@ GA_FUNC(ga_fn_hash, ga_f_hash, "GenericAlias.__hash__");
 GA_FUNC(ga_fn_call, ga_f_call, "GenericAlias.__call__");
 GA_FUNC(ga_fn_mro, ga_f_mro_entries, "GenericAlias.__mro_entries__");
 GA_FUNC(ga_fn_getitem, ga_f_getitem, "GenericAlias.__getitem__");
+GA_FUNC(ga_fn_or, ga_f_or, "GenericAlias.__or__");
+GA_FUNC(ga_fn_ror, ga_f_ror, "GenericAlias.__ror__");
 
 #define GA_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
 static rt_slot ga_slots[] = {
     GA_SLOT("__new__", ga_fn_new),   GA_SLOT("__repr__", ga_fn_repr),         GA_SLOT("__eq__", ga_fn_eq),           GA_SLOT("__hash__", ga_fn_hash),
     GA_SLOT("__call__", ga_fn_call), GA_SLOT("__mro_entries__", ga_fn_mro), GA_SLOT("__getitem__", ga_fn_getitem),
+    GA_SLOT("__or__", ga_fn_or),     GA_SLOT("__ror__", ga_fn_ror),
 };
 
-rt_class rt_type_generic_alias = { .name = "GenericAlias", .qual = "types.GenericAlias", .slots = ga_slots, .nslots = 7, .ready = RT_CLS_BUILTIN };
+rt_class rt_type_generic_alias = { .name = "GenericAlias", .qual = "types.GenericAlias", .slots = ga_slots, .nslots = 9, .ready = RT_CLS_BUILTIN };
 
 /* C[key] for a class value C (the subscript of rt_val_getitem) */
 rt_val rt_class_getitem(rt_val cls, rt_val key)

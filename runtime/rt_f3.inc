@@ -290,6 +290,17 @@ rt_bool rt_f3_isinstance(rt_val x, rt_val spec)
         for (int64_t i = 0; i < spec.v.t->len; i++) if (rt_f3_isinstance(x, spec.v.t->items[i])) return true;
         return false;
     }
+    if (spec.tag == RT_T_OBJ && spec.v.o->cls == &rt_type_union) {
+        rt_val args = rt_val_getattr(spec, rt_name_c("__args__"));
+        if (args.tag == RT_T_TUPLE) {
+            for (int64_t i = 0; i < args.v.t->len; i++) {
+                if (args.v.t->items[i].tag != RT_T_CLASS)
+                    rt_fail("TypeError", "isinstance() arg 2 cannot be a parameterized generic");
+            }
+            for (int64_t i = 0; i < args.v.t->len; i++) if (rt_f3_isinstance(x, args.v.t->items[i])) return true;
+            return false;
+        }
+    }
     rt_fail("TypeError", "isinstance() arg 2 must be a type, a tuple of types, or a union");
 }
 /* the test of a class whose metaclass does not define __instancecheck__ */

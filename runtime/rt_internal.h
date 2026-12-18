@@ -189,6 +189,13 @@ typedef struct {
     rt_val (*alloc)(rt_class *c, rt_val *args, int64_t nargs);
 } rt_cls_ops_t;
 extern const rt_cls_ops_t *rt_cls_ops;
+
+typedef struct {
+    rt_val (*union_make)(rt_val a, rt_val b);
+    rt_val (*ga_collect_params)(rt_val args);
+    rt_val (*ga_getitem)(rt_val self, rt_val key);
+} rt_typing_ops_t;
+extern const rt_typing_ops_t *rt_typing_ops;
 void rt_cls_enable(void);
 
 int rt_class_is_builtin(rt_class *c);

@@ -725,6 +725,12 @@ rt_val rt_val_or(rt_val a, rt_val b)
         return rt_val_dict(r);
     }
     VIEW_BINOP('|', a.tag != RT_T_OBJ);
+    if (rt_typing_ops && ((a.tag == RT_T_CLASS || a.tag == RT_T_NONE || (a.tag == RT_T_OBJ && (a.v.o->cls == &rt_type_union || rt_class_is_subclass(a.v.o->cls, &rt_type_generic_alias)))) &&
+                          (b.tag == RT_T_CLASS || b.tag == RT_T_NONE || (b.tag == RT_T_OBJ && (b.v.o->cls == &rt_type_union || rt_class_is_subclass(b.v.o->cls, &rt_type_generic_alias)))) &&
+                          !(a.tag == RT_T_NONE && b.tag == RT_T_NONE))) {
+        rt_val u = rt_typing_ops->union_make(a, b);
+        if (!is_not_impl(u)) return u;
+    }
     if ((a.tag == RT_T_CLASS || a.tag == RT_T_NONE || (a.tag == RT_T_OBJ && a.v.o->cls == &rt_type_union)) &&
         (b.tag == RT_T_CLASS || b.tag == RT_T_NONE || (b.tag == RT_T_OBJ && b.v.o->cls == &rt_type_union)) &&
         !(a.tag == RT_T_NONE && b.tag == RT_T_NONE)) {
