@@ -149,6 +149,22 @@ typedef struct {
 extern const rt_set_ops_t *rt_set_ops;
 
 typedef struct {
+    int64_t (*py_hash)(const rt_complex *z);
+    rt_bool (*eq)(rt_val a, rt_val b);
+    rt_val (*add)(rt_val a, rt_val b);
+    rt_val (*sub)(rt_val a, rt_val b);
+    rt_val (*mul)(rt_val a, rt_val b);
+    rt_val (*truediv)(rt_val a, rt_val b);
+    rt_val (*pow)(rt_val a, rt_val b);
+    rt_val (*neg)(const rt_complex *z);
+    rt_val (*pos)(const rt_complex *z);
+    rt_val (*abs_val)(const rt_complex *z);
+    void (*repr_sb)(const rt_complex *z);
+    rt_val (*call_method)(rt_val recv, const char *name, rt_val *args, int64_t nargs);
+} rt_complex_ops_t;
+extern const rt_complex_ops_t *rt_complex_ops;
+
+typedef struct {
     int (*pl_base_kind)(rt_class *c);
     int64_t (*pl_obj_hash)(rt_val o, const char **bad);
     bool (*pl_iter)(rt_val o, rt_iter *it);

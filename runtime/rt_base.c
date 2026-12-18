@@ -27,6 +27,7 @@ void (*rt_abc_check_abstract_hook)(rt_class *c);
 const rt_bytes_ops_t *rt_bytes_ops;
 const rt_set_ops_t *rt_set_ops;
 const rt_cls_ops_t *rt_cls_ops;
+const rt_complex_ops_t *rt_complex_ops;
 
 int rt_class_is_builtin(rt_class *c) { return (c->ready & RT_CLS_BUILTIN) != 0; }
 

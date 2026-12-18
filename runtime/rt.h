@@ -149,6 +149,7 @@ static inline rt_int rt_range_at(rt_int start, rt_int step, uint64_t k) /* start
 #define RT_T_BYTEARRAY 17       /* bytearray: v.by, grows in place */
 #define RT_T_MEMVIEW 18         /* memoryview of a bytes-like object: v.by shares the source's bytes */
 #define RT_T_BIG 15             /* an int outside int64 (v.bg): runtime/rt_big.inc, "big ints" below; IS_NUM and IS_INTLIKE include it */
+#define RT_T_COMPLEX 19         /* complex number: v.cx ({ double re, im; }) */
 #define RT_SET_NULL 254         /* internal: unused slot of a set table (RT_T_DUMMY marks a deleted one) */
 #define RT_T_DUMMY 255          /* internal: deleted dict entry */
 
@@ -165,12 +166,14 @@ typedef struct rt_bound rt_bound;
 typedef struct rt_bytes rt_bytes;
 typedef struct rt_set rt_set;
 typedef struct rt_big rt_big;
+typedef struct rt_complex rt_complex;
 
 struct rt_val {
     uint8_t tag;
     union { rt_int i; rt_float f; rt_bool b; const rt_str *s; rt_list *l; rt_dict *d; rt_tuple *t;
-            rt_obj *o; rt_class *c; rt_func *fn; rt_view *w; rt_range *r; rt_bound *m; rt_set *st; rt_big *bg; rt_bytes *by; } v;
+            rt_obj *o; rt_class *c; rt_func *fn; rt_view *w; rt_range *r; rt_bound *m; rt_set *st; rt_big *bg; rt_bytes *by; rt_complex *cx; } v;
 };
+struct rt_complex { double re, im; };
 typedef rt_val rt_num;           /* every rt_num_* function and the RT_NUM_* macros keep working unchanged */
 struct rt_bytes { int64_t len, cap; unsigned char *p; int ro; int64_t stride; };   /* one struct for bytes, bytearray and memoryview (runtime/rt_bytes.inc); p[len] is always 0; stride: a memoryview only (element i is p[i * stride]; may be negative), not set for bytes and bytearray */
 
@@ -778,6 +781,11 @@ rt_val rt_minmax_done(rt_minmax_acc *a, rt_bool has_default, rt_val dflt);   /* 
 rt_val rt_val_min2(rt_val a, rt_val b);  rt_val rt_val_max2(rt_val a, rt_val b);   /* min(a, b) / max(a, b): first wins ties */
 rt_val rt_val_to_list(rt_val iterable);  rt_val rt_val_to_tuple(rt_val iterable);   /* list(x), tuple(x): results are list / tuple values */
 rt_val rt_val_to_int(rt_val a);  rt_val rt_val_to_float(rt_val a);       /* int(x), float(x) for int/float/bool/ASCII str */
+rt_val rt_val_complex(double re, double im);                             /* complex(re, im) */
+rt_float rt_complex_real(rt_val v);  rt_float rt_complex_imag(rt_val v); /* z.real, z.imag */
+rt_float rt_complex_abs(rt_val v);                                       /* abs(z) */
+rt_val rt_complex_construct(rt_val *a, int64_t n);                       /* complex(*args) */
+rt_val rt_complex_construct_kw(rt_val *a, int64_t n, const char *const *kn, rt_val *kv, int64_t nkw);   /* complex(*args, **kwargs) */
 rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs);               /* call a function value: TypeError: f() takes N positional arguments but M were given */
 /* the F3 builtins (runtime/rt_f3.inc): the arguments boxed in an array, CPython's results and error texts */
 rt_val rt_f3_callable(rt_val *a, int64_t n);  rt_val rt_f3_hash(rt_val *a, int64_t n);  rt_val rt_f3_id(rt_val *a, int64_t n);
