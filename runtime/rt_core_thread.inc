@@ -381,6 +381,86 @@ static rt_class thr_ehargs_class = {
     .nbases = 1,
 };
 
+typedef struct {
+    rt_obj hdr;
+    int64_t ident;
+    int done;
+} rt_thr_handle_obj;
+
+static rt_class thr_handle_class;
+
+static rt_thr_handle_obj *thr_handle_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_handle_class))
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a '_thread._ThreadHandle' object", meth);
+    return (rt_thr_handle_obj *)a[0].v.o;
+}
+
+static rt_val thr_handle_is_done(rt_val *a, int64_t n)
+{
+    rt_thr_handle_obj *h = thr_handle_self(a, n, "is_done");
+    if (n != 1) rt_fail_fmt("TypeError", "is_done() takes no arguments (%lld given)", (long long)(n - 1));
+    return rt_val_bool(h->done != 0);
+}
+
+static rt_val thr_handle_set_done(rt_val *a, int64_t n)
+{
+    rt_thr_handle_obj *h = thr_handle_self(a, n, "_set_done");
+    if (n != 1) rt_fail_fmt("TypeError", "_set_done() takes no arguments (%lld given)", (long long)(n - 1));
+    h->done = 1;
+    return rt_val_none();
+}
+
+static rt_val thr_handle_join(rt_val *a, int64_t n)
+{
+    (void)thr_handle_self(a, n, "join");
+    if (n > 2) rt_fail_fmt("TypeError", "join() takes at most 1 argument (%lld given)", (long long)(n - 1));
+    return rt_val_none();
+}
+
+static rt_val thr_make_handle(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "_make_thread_handle() takes exactly 1 argument (%lld given)", (long long)n);
+    rt_thr_handle_obj *h = (rt_thr_handle_obj *)rt_obj_new(&thr_handle_class, sizeof *h);
+    h->ident = rt_val_as_int(a[0]);
+    h->done = 0;
+    ntab_put((ntab **)&h->hdr.extra, rt_name_c("ident"), rt_val_int(h->ident));
+    return rt_val_obj(&h->hdr);
+}
+
+static rt_val thr_shutdown_fn(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "_shutdown() takes no arguments (%lld given)", (long long)n);
+    return rt_val_none();
+}
+
+static rt_val thr_is_main_interp(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "_is_main_interpreter() takes no arguments (%lld given)", (long long)n);
+    return rt_val_bool(1);
+}
+
+SYS_FUNC(thrf_handle_is_done, thr_handle_is_done, "_ThreadHandle.is_done");
+SYS_FUNC(thrf_handle_set_done, thr_handle_set_done, "_ThreadHandle._set_done");
+SYS_FUNC(thrf_handle_join, thr_handle_join, "_ThreadHandle.join");
+SYS_FUNC(thrf_make_handle, thr_make_handle, "_make_thread_handle");
+SYS_FUNC(thrf_shutdown, thr_shutdown_fn, "_shutdown");
+SYS_FUNC(thrf_is_main_interp, thr_is_main_interp, "_is_main_interpreter");
+
+static rt_slot thr_handle_slots[] = {
+    IOS("is_done", thrf_handle_is_done),
+    IOS("_set_done", thrf_handle_set_done),
+    IOS("join", thrf_handle_join),
+};
+static rt_class thr_handle_class = {
+    .name = "_ThreadHandle",
+    .slots = thr_handle_slots,
+    .nslots = 3,
+    .size = sizeof(rt_thr_handle_obj),
+};
+
 static void thr_init_classes(void)
 {
     if (thr_classes_ready) return;
@@ -390,6 +470,7 @@ static void thr_init_classes(void)
     rt_class_init(&thr_lock_class);
     rt_class_init(&thr_rlock_class);
     rt_class_init(&rt_nc_thread_local);
+    rt_class_init(&thr_handle_class);
     rt_cls_enable();
     rt_class_init(&thr_ehargs_class);
     ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_fields"), rt_val_int(4));
@@ -422,6 +503,10 @@ static void nm_build_thread(rt_obj *m)
     nm_set(m, "interrupt_main", sys_func_val(&thrf_interrupt));
     nm_set(m, "_excepthook", sys_func_val(&thrf_excepthook));
     nm_set(m, "_ExceptHookArgs", rt_val_class(&thr_ehargs_class));
+    nm_set(m, "_shutdown", sys_func_val(&thrf_shutdown));
+    nm_set(m, "_is_main_interpreter", sys_func_val(&thrf_is_main_interp));
+    nm_set(m, "_ThreadHandle", rt_val_class(&thr_handle_class));
+    nm_set(m, "_make_thread_handle", sys_func_val(&thrf_make_handle));
 }
 
 void rt_reg_mod__thread(void) { rt_native_register("_thread", nm_build_thread); }
