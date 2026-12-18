@@ -218,9 +218,15 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "exit", rt_val_func(&sysf_exit));
     nm_set(m, "modules", rt_val_dict(rt_sys_modules()));
     if (rt_io_std_stream_hook) {
-        nm_set(m, "stdin", rt_io_std_stream_hook(0));
-        nm_set(m, "stdout", rt_io_std_stream_hook(1));
-        nm_set(m, "stderr", rt_io_std_stream_hook(2));
+        rt_val s0 = rt_io_std_stream_hook(0);
+        rt_val s1 = rt_io_std_stream_hook(1);
+        rt_val s2 = rt_io_std_stream_hook(2);
+        nm_set(m, "stdin", s0);
+        nm_set(m, "stdout", s1);
+        nm_set(m, "stderr", s2);
+        nm_set(m, "__stdin__", s0);
+        nm_set(m, "__stdout__", s1);
+        nm_set(m, "__stderr__", s2);
     }
 }
 

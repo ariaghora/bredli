@@ -317,7 +317,7 @@ native_sys_used: bool       // the program has `import sys` (sys is native for e
 SYS_NATIVE_ATTRS := [?]string {
 	"builtin_module_names", "platform", "byteorder", "maxsize", "maxunicode", "hexversion", "getfilesystemencoding", "getfilesystemencodeerrors",
 	"audit", "_get_cpu_count_config", "_getframe", "_getframemodulename", "intern", "getsizeof", "warnoptions",
-	"get_int_max_str_digits", "implementation", "modules", "stdin", "stdout", "stderr",
+	"get_int_max_str_digits", "implementation", "modules", "stdin", "stdout", "stderr", "__stdin__", "__stdout__", "__stderr__",
 	"excepthook", "exc_info", "exception", "exit", "version_info", "hash_info", "float_info", "flags", "__dict__",
 }
 
