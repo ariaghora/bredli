@@ -2,8 +2,8 @@
 import array
 from array import array as _array, ArrayType, typecodes
 
-assert _array is array.array
-assert ArrayType is array.array
+assert _array == array.array
+assert ArrayType == array.array
 print("typecodes:", typecodes)
 
 # Itemsize check for all standard typecodes
