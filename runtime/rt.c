@@ -46,3 +46,4 @@
 #include "rt_core_string.c"
 #include "rt_core_imp.c"
 #include "rt_core_struct.c"
+#include "rt_core__typing.c"

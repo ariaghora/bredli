@@ -235,6 +235,11 @@ NATIVE_MODULES := [?]Native_Module {
 		methods = []string{"format", "size", "pack", "pack_into", "unpack", "unpack_from", "iter_unpack", "__length_hint__"},
 		hidden = []string{"_clearcache", "__doc__"},
 	},
+	{
+		name = "_typing",
+		exports = []string{"_idfunc", "TypeVar", "ParamSpec", "TypeVarTuple", "ParamSpecArgs", "ParamSpecKwargs", "TypeAliasType", "Generic", "Union", "NoDefault"},
+		methods = []string{"has_default", "args", "kwargs", "evaluate_bound", "evaluate_constraints", "evaluate_default", "evaluate_value"},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
