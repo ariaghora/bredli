@@ -600,6 +600,322 @@ def test_multi(ctx: Ctx, path: Path) -> Result:
     return Result("multi", name, "fail" if report else "pass", report)
 
 
+def _canopy_build_and_run(
+    ctx: Ctx,
+    script: Path,
+    wd: Path,
+    *,
+    env_args: list[str] | None = None,
+    canopy_flags: list[str] | None = None,
+) -> tuple[Proc | None, str]:
+    """Build `script` with canopy (with optional `env` prefix args and extra CLI flags) and run the binary."""
+    exe = wd / "prog.bin"
+    cmd = ["env", "-u", "PYTHONPATH", "-u", "VIRTUAL_ENV", *(env_args or []),
+           str(ctx.canopy), str(script), "-o", str(exe), "--cc", ctx.cc, *(canopy_flags or [])]
+    p = sh(cmd, 180, cwd=wd)
+    if p.rc != 0 or not exe.is_file():
+        return None, f"canopy build failed ({describe_rc(p)}):\n{text(p.err + p.out).strip()}"
+    return sh([str(exe)], ctx.timeout, cwd=wd), ""
+
+
+def test_multi_cli_path(ctx: Ctx) -> Result:
+    """Importing a package, subpackage, and sibling module via repeatable --path DIR matches CPython."""
+    name = "multi/search-path-cli"
+    wd = workdir(ctx, "multi", "search-path-cli")
+    ext1 = wd / "ext1"
+    ext2 = wd / "ext2"
+    (ext1 / "mypkg" / "sub").mkdir(parents=True)
+    ext2.mkdir(parents=True)
+    (ext1 / "mypkg" / "__init__.py").write_text("TAG = 'mypkg-init'\n", encoding="utf-8")
+    (ext1 / "mypkg" / "sub" / "__init__.py").write_text("SUB_TAG = 'sub-init'\n", encoding="utf-8")
+    (ext1 / "mypkg" / "sub" / "util.py").write_text(
+        "def double(x: int) -> int:\n    return x * 2\n", encoding="utf-8",
+    )
+    (ext2 / "extra_mod.py").write_text("ANSWER = 99\n", encoding="utf-8")
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text(
+        "import mypkg\n"
+        "from mypkg.sub import util\n"
+        "import extra_mod\n"
+        "print(mypkg.TAG, mypkg.__package__, util.__name__, util.__package__, util.double(21), extra_mod.ANSWER)\n",
+        encoding="utf-8",
+    )
+    py_path = os.pathsep.join([str(ext1), str(ext2)])
+    exp = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={py_path}",
+              ctx.python, "-X", "utf8", "-B", str(script)], ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    got, err = _canopy_build_and_run(ctx, script, wd, canopy_flags=["--path", str(ext1), "--path", str(ext2)])
+    if got is None:
+        return Result("multi", name, "fail", err)
+    report = compare_runs(exp, got)
+    return Result("multi", name, "fail" if report else "pass", report)
+
+
+def test_multi_pythonpath(ctx: Ctx) -> Result:
+    """Importing packages via PYTHONPATH (multi-entry OS path-list separated, first wins) matches CPython."""
+    name = "multi/search-path-pythonpath"
+    wd = workdir(ctx, "multi", "search-path-pythonpath")
+    pp1 = wd / "pp1"
+    pp2 = wd / "pp2"
+    (pp1 / "alpha").mkdir(parents=True)
+    (pp2 / "beta").mkdir(parents=True)
+    (pp1 / "alpha" / "__init__.py").write_text("V = 'from-pp1'\n", encoding="utf-8")
+    (pp1 / "shared.py").write_text("WHO = 'pp1-wins'\n", encoding="utf-8")
+    (pp2 / "shared.py").write_text("WHO = 'pp2-loses'\n", encoding="utf-8")
+    (pp2 / "beta" / "__init__.py").write_text("V = 'from-pp2'\n", encoding="utf-8")
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text(
+        "import alpha, beta, shared\n"
+        "print(alpha.V, beta.V, shared.WHO)\n",
+        encoding="utf-8",
+    )
+    py_path = os.pathsep.join([str(pp1), str(wd / "does_not_exist"), str(pp2)])
+    exp = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={py_path}",
+              ctx.python, "-X", "utf8", "-B", str(script)], ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    got, err = _canopy_build_and_run(ctx, script, wd, env_args=[f"PYTHONPATH={py_path}"])
+    if got is None:
+        return Result("multi", name, "fail", err)
+    report = compare_runs(exp, got)
+    return Result("multi", name, "fail" if report else "pass", report)
+
+
+def test_multi_site_pth(ctx: Ctx) -> Result:
+    """VIRTUAL_ENV and venv PATH site-packages + .pth directory resolution (relative, absolute, comments, import lines)."""
+    name = "multi/search-path-pth"
+    wd = workdir(ctx, "multi", "search-path-pth")
+    venv = wd / "venv"
+    mk = sh([ctx.python, "-I", "-m", "venv", "--without-pip", str(venv)], 60, cwd=wd)
+    if mk.rc != 0:
+        return Result("multi", name, "fail", f"venv creation failed ({describe_rc(mk)}):\n{text(mk.err)}")
+    vpy = venv / "bin" / "python3"
+    sp_probe = sh([str(vpy), "-E", "-c", "import site; print(site.getsitepackages()[0])"], 30, cwd=wd)
+    if sp_probe.rc != 0:
+        return Result("multi", name, "fail", f"site-packages probe failed:\n{text(sp_probe.err)}")
+    site_pkg = Path(text(sp_probe.out).strip())
+    (site_pkg / "directpkg").mkdir(parents=True)
+    (site_pkg / "directpkg" / "__init__.py").write_text("KIND = 'direct-site'\n", encoding="utf-8")
+    rel_target = site_pkg.parent / "editable_src"
+    (rel_target / "editpkg").mkdir(parents=True)
+    (rel_target / "editpkg" / "__init__.py").write_text("NAME = 'editable'\n", encoding="utf-8")
+    (rel_target / "editpkg" / "calc.py").write_text("def inc(n: int) -> int:\n    return n + 10\n", encoding="utf-8")
+    abs_target = wd / "abs_pth_dir"
+    abs_target.mkdir(parents=True)
+    (abs_target / "abspkg.py").write_text("TAG = 'abs-pth'\n", encoding="utf-8")
+    (site_pkg / "custom.pth").write_text(
+        "# comment line should be ignored\n"
+        "\n"
+        "import sys\n"
+        "../editable_src\n"
+        f"{abs_target}\n"
+        "nonexistent_dir_ignored\n",
+        encoding="utf-8",
+    )
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text(
+        "import directpkg\n"
+        "from editpkg import calc\n"
+        "import abspkg\n"
+        "print(directpkg.KIND, calc.inc(5), abspkg.TAG)\n",
+        encoding="utf-8",
+    )
+    exp = sh(["env", "-u", "PYTHONPATH", "PYTHONHASHSEED=0", str(vpy), "-X", "utf8", "-B", str(script)], ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"venv python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    # Mode 1: VIRTUAL_ENV set
+    got1, err1 = _canopy_build_and_run(ctx, script, wd / "by_venv", env_args=[f"VIRTUAL_ENV={venv}"])
+    if got1 is None:
+        return Result("multi", name, "fail", f"VIRTUAL_ENV mode: {err1}")
+    rep1 = compare_runs(exp, got1)
+    if rep1:
+        return Result("multi", name, "fail", f"VIRTUAL_ENV mode differed:\n{rep1}")
+    # Mode 2: venv bin on PATH without VIRTUAL_ENV
+    path_env = f"{venv / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    got2, err2 = _canopy_build_and_run(ctx, script, wd / "by_path", env_args=[f"PATH={path_env}"])
+    if got2 is None:
+        return Result("multi", name, "fail", f"venv PATH mode: {err2}")
+    rep2 = compare_runs(exp, got2)
+    return Result("multi", name, "fail" if rep2 else "pass", rep2)
+
+
+def test_multi_namespace_split(ctx: Ctx) -> Result:
+    """PEP 420 multi-portion namespace package split across search paths, plus regular package beating namespace dir."""
+    name = "multi/search-path-namespace"
+    wd = workdir(ctx, "multi", "search-path-namespace")
+    d1 = wd / "d1"
+    d2 = wd / "d2"
+    (d1 / "splitns").mkdir(parents=True)
+    (d2 / "splitns" / "deep").mkdir(parents=True)
+    (d1 / "splitns" / "part_a.py").write_text("A = 'from-d1'\n", encoding="utf-8")
+    (d2 / "splitns" / "part_b.py").write_text("B = 'from-d2'\n", encoding="utf-8")
+    (d2 / "splitns" / "deep" / "leaf.py").write_text("L = 'deep-leaf'\n", encoding="utf-8")
+    # Namespace dir in d1 must lose to a regular package in d2 (PEP 420)
+    (d1 / "reg_wins").mkdir(parents=True)
+    (d2 / "reg_wins").mkdir(parents=True)
+    (d2 / "reg_wins" / "__init__.py").write_text("WHO = 'regular-package'\n", encoding="utf-8")
+    app = wd / "app"
+    app.mkdir()
+    script = app / "main.py"
+    script.write_text(
+        "import splitns.part_a\n"
+        "import splitns.part_b\n"
+        "from splitns.deep import leaf\n"
+        "import reg_wins\n"
+        "print(splitns.__name__, splitns.__package__, splitns.part_a.A, splitns.part_b.B, leaf.L, reg_wins.WHO)\n",
+        encoding="utf-8",
+    )
+    py_path = os.pathsep.join([str(d1), str(d2)])
+    exp = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={py_path}",
+              ctx.python, "-X", "utf8", "-B", str(script)], ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    got, err = _canopy_build_and_run(ctx, script, wd, canopy_flags=["--path", str(d1), "--path", str(d2)])
+    if got is None:
+        return Result("multi", name, "fail", err)
+    report = compare_runs(exp, got)
+    return Result("multi", name, "fail" if report else "pass", report)
+
+
+def test_multi_precedence(ctx: Ctx) -> Result:
+    """Precedence: script dir > --path > PYTHONPATH > stdlib Lib/ & native math > site-packages."""
+    name = "multi/search-path-precedence"
+    wd = workdir(ctx, "multi", "search-path-precedence")
+    venv = wd / "venv"
+    mk = sh([ctx.python, "-I", "-m", "venv", "--without-pip", str(venv)], 60, cwd=wd)
+    if mk.rc != 0:
+        return Result("multi", name, "fail", f"venv creation failed ({describe_rc(mk)}):\n{text(mk.err)}")
+    vpy = venv / "bin" / "python3"
+    sp_probe = sh([str(vpy), "-E", "-c", "import site; print(site.getsitepackages()[0])"], 30, cwd=wd)
+    site_pkg = Path(text(sp_probe.out).strip())
+    cli_dir = wd / "cli_dir"
+    env_dir = wd / "env_dir"
+    app = wd / "app"
+    for d in (cli_dir, env_dir, app):
+        d.mkdir(parents=True)
+    # 1. Script dir beats --path, PYTHONPATH, site-packages
+    (app / "m_script.py").write_text("SRC = 'script'\n", encoding="utf-8")
+    (cli_dir / "m_script.py").write_text("SRC = 'cli'\n", encoding="utf-8")
+    (env_dir / "m_script.py").write_text("SRC = 'env'\n", encoding="utf-8")
+    (site_pkg / "m_script.py").write_text("SRC = 'site'\n", encoding="utf-8")
+    # 2. --path beats PYTHONPATH and site-packages
+    (cli_dir / "m_cli.py").write_text("SRC = 'cli'\n", encoding="utf-8")
+    (env_dir / "m_cli.py").write_text("SRC = 'env'\n", encoding="utf-8")
+    (site_pkg / "m_cli.py").write_text("SRC = 'site'\n", encoding="utf-8")
+    # 3. PYTHONPATH beats stdlib Lib/ (bisect) and site-packages
+    (env_dir / "bisect.py").write_text("SRC = 'env-shadow-bisect'\n", encoding="utf-8")
+    (site_pkg / "bisect.py").write_text("SRC = 'site-bisect'\n", encoding="utf-8")
+    # 4. Stdlib Lib/ (heapq) and native math beat site-packages
+    (site_pkg / "heapq.py").write_text("def nsmallest(n: int, xs: list[int]) -> list[int]:\n    return [-1]\n", encoding="utf-8")
+    (site_pkg / "math.py").write_text("def sqrt(x: float) -> float:\n    return -999.0\n", encoding="utf-8")
+    # 5. site-packages provides modules absent from higher tiers
+    (site_pkg / "only_site.py").write_text("SRC = 'site'\n", encoding="utf-8")
+    script = app / "main.py"
+    script.write_text(
+        "import m_script, m_cli, bisect, heapq, math, only_site\n"
+        "print(m_script.SRC, m_cli.SRC, bisect.SRC, heapq.nsmallest(2, [5, 1, 3]), math.sqrt(9.0), only_site.SRC)\n",
+        encoding="utf-8",
+    )
+    # CPython oracle with cli_dir before env_dir in PYTHONPATH, running inside venv
+    py_path = os.pathsep.join([str(cli_dir), str(env_dir)])
+    exp = sh(["env", "PYTHONHASHSEED=0", f"PYTHONPATH={py_path}", str(vpy), "-X", "utf8", "-B", str(script)],
+             ctx.timeout, cwd=app)
+    if exp.rc != 0:
+        return Result("multi", name, "fail", f"venv python3 failed ({describe_rc(exp)}):\n{text(exp.err)}")
+    got, err = _canopy_build_and_run(
+        ctx, script, wd,
+        env_args=[f"PYTHONPATH={env_dir}", f"VIRTUAL_ENV={venv}"],
+        canopy_flags=["--path", str(cli_dir)],
+    )
+    if got is None:
+        return Result("multi", name, "fail", err)
+    report = compare_runs(exp, got)
+    return Result("multi", name, "fail" if report else "pass", report)
+
+
+def test_multi_third_party_cache(ctx: Ctx) -> Result:
+    """Per-module .o caching populates tu-*.o for third-party packages, hits on warm rebuild and across programs, and invalidates on edit."""
+    name = "multi/search-path-cache"
+    wd = workdir(ctx, "multi", "search-path-cache")
+    ext = wd / "ext"
+    (ext / "tp_pkg").mkdir(parents=True)
+    (ext / "tp_pkg" / "__init__.py").write_text("BASE = 10\n", encoding="utf-8")
+    ops_py = ext / "tp_pkg" / "ops.py"
+    ops_py.write_text("def compute(x: int) -> int:\n    return x * 3 + 1\n", encoding="utf-8")
+    (ext / "tp_pkg" / "vec.py").write_text("def dot2(a: int, b: int, c: int, d: int) -> int:\n    return a * c + b * d\n", encoding="utf-8")
+    app = wd / "app"
+    app.mkdir()
+    main1 = app / "main1.py"
+    main1.write_text(
+        "import tp_pkg\n"
+        "from tp_pkg import ops, vec\n"
+        "print(tp_pkg.BASE, ops.compute(7), vec.dot2(2, 3, 4, 5))\n",
+        encoding="utf-8",
+    )
+    main2 = app / "main2.py"
+    main2.write_text(
+        "from tp_pkg import ops, vec\n"
+        "print('prog2', ops.compute(10), vec.dot2(1, 2, 3, 4))\n",
+        encoding="utf-8",
+    )
+    cache = wd / "cache"
+    cache.mkdir()
+    exe1 = wd / "main1.bin"
+    exe2 = wd / "main2.bin"
+    base_env = ["env", "-u", "PYTHONPATH", "-u", "VIRTUAL_ENV", "CANOPY_SPLIT_STRICT=1", f"CANOPY_CACHE_DIR={cache}"]
+
+    # Cold build of main1
+    p1 = sh([*base_env, str(ctx.canopy), str(main1), "--path", str(ext), "-o", str(exe1), "--cc", ctx.cc, "--progress"], 180, cwd=wd)
+    if p1.rc != 0 or not exe1.is_file():
+        return Result("multi", name, "fail", f"cold build failed ({describe_rc(p1)}):\n{text(p1.err + p1.out).strip()}")
+    tu_cold = {f.name for f in cache.glob("tu-*.o")}
+    if len(tu_cold) < 3:
+        return Result("multi", name, "fail", f"expected >=3 tu-*.o entries after cold build, got {len(tu_cold)}")
+    exp1 = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={ext}", ctx.python, "-X", "utf8", "-B", str(main1)], ctx.timeout, cwd=app)
+    rep1 = compare_runs(exp1, sh([str(exe1)], ctx.timeout, cwd=wd))
+    if rep1:
+        return Result("multi", name, "fail", f"cold run differed:\n{rep1}")
+
+    # Warm rebuild of main1: zero new tu-*.o entries, every module reused from cache
+    p2 = sh([*base_env, str(ctx.canopy), str(main1), "--path", str(ext), "-o", str(exe1), "--cc", ctx.cc, "--progress"], 180, cwd=wd)
+    if p2.rc != 0:
+        return Result("multi", name, "fail", f"warm rebuild failed ({describe_rc(p2)}):\n{text(p2.err + p2.out).strip()}")
+    tu_warm = {f.name for f in cache.glob("tu-*.o")}
+    if tu_warm != tu_cold:
+        return Result("multi", name, "fail", f"warm rebuild created {len(tu_warm - tu_cold)} unexpected tu-*.o entries")
+    warm_err = text(p2.err)
+    if "0 compiled" not in warm_err or "from cache" not in warm_err:
+        return Result("multi", name, "fail", f"expected full cache hit in warm progress output:\n{warm_err}")
+
+    # Second program importing the same third-party package: reuses third-party tu-*.o files
+    p3 = sh([*base_env, str(ctx.canopy), str(main2), "--path", str(ext), "-o", str(exe2), "--cc", ctx.cc, "--progress"], 180, cwd=wd)
+    if p3.rc != 0 or not exe2.is_file():
+        return Result("multi", name, "fail", f"main2 build failed ({describe_rc(p3)}):\n{text(p3.err + p3.out).strip()}")
+    p3_err = text(p3.err)
+    if "reused from the cache" not in p3_err:
+        return Result("multi", name, "fail", f"expected main2 to reuse cached third-party modules:\n{p3_err}")
+    exp2 = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={ext}", ctx.python, "-X", "utf8", "-B", str(main2)], ctx.timeout, cwd=app)
+    rep2 = compare_runs(exp2, sh([str(exe2)], ctx.timeout, cwd=wd))
+    if rep2:
+        return Result("multi", name, "fail", f"main2 run differed:\n{rep2}")
+
+    # Edit third-party module ops.py and rebuild main1: output updates and matches CPython
+    ops_py.write_text("def compute(x: int) -> int:\n    return x * 5 + 2\n", encoding="utf-8")
+    p4 = sh([*base_env, str(ctx.canopy), str(main1), "--path", str(ext), "-o", str(exe1), "--cc", ctx.cc, "--progress"], 180, cwd=wd)
+    if p4.rc != 0:
+        return Result("multi", name, "fail", f"edited rebuild failed ({describe_rc(p4)}):\n{text(p4.err + p4.out).strip()}")
+    exp3 = sh(["env", "-u", "VIRTUAL_ENV", "PYTHONHASHSEED=0", f"PYTHONPATH={ext}", ctx.python, "-X", "utf8", "-B", str(main1)], ctx.timeout, cwd=app)
+    rep3 = compare_runs(exp3, sh([str(exe1)], ctx.timeout, cwd=wd))
+    return Result("multi", name, "fail" if rep3 else "pass", rep3)
+
+
 def read_run_headers(path: Path) -> RunHeaders:
     """Leading comment block headers for warning tests:
         # warning: <line>: <substring>   (repeatable; exact set must match, in any order)
@@ -1153,6 +1469,12 @@ def main() -> int:
         jobs += [("run", f"run/{f.name}", (lambda f=f: test_run(ctx, f))) for f in run_files]
     if "multi" in wanted:
         jobs += [("multi", f"multi/{f.parent.name}/main.py", (lambda f=f: test_multi(ctx, f))) for f in multi_files]
+        jobs.append(("multi", "multi/search-path-cli", (lambda: test_multi_cli_path(ctx))))
+        jobs.append(("multi", "multi/search-path-pythonpath", (lambda: test_multi_pythonpath(ctx))))
+        jobs.append(("multi", "multi/search-path-pth", (lambda: test_multi_site_pth(ctx))))
+        jobs.append(("multi", "multi/search-path-namespace", (lambda: test_multi_namespace_split(ctx))))
+        jobs.append(("multi", "multi/search-path-precedence", (lambda: test_multi_precedence(ctx))))
+        jobs.append(("multi", "multi/search-path-cache", (lambda: test_multi_third_party_cache(ctx))))
     if "warnings" in wanted:
         jobs += [("warnings", f"warnings/{f.name}", (lambda f=f: test_warnings(ctx, f))) for f in warn_files]
         if warn_files:
