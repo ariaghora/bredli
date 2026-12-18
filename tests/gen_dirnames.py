@@ -19,7 +19,7 @@ class E(Exception):
 
 
 KINDS = [
-    ("int", dir(5)), ("bool", dir(True)), ("float", dir(1.5)), ("NoneType", dir(None)),
+    ("int", dir(5)), ("bool", dir(True)), ("float", dir(1.5)), ("complex", dir(1j)), ("NoneType", dir(None)),
     ("str", dir("")), ("list", dir([])), ("tuple", dir(())), ("dict", dir({})),
     ("set", dir(set())), ("frozenset", dir(frozenset())), ("bytes", dir(b"")),
     ("bytearray", dir(bytearray())), ("range", dir(range(1))),

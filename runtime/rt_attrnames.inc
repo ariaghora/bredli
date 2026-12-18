@@ -38,6 +38,14 @@ static const char *const an_float_getset[] = {
     "imag", "real", NULL
 };
 
+static const char *const an_complex[] = {
+    "__abs__", "__add__", "__bool__", "__complex__", "__getnewargs__", "__mul__", "__neg__", "__pos__", "__pow__", "__radd__",
+    "__rmul__", "__rpow__", "__rsub__", "__rtruediv__", "__sub__", "__truediv__", "conjugate", "from_number", NULL
+};
+static const char *const an_complex_member[] = {
+    "imag", "real", NULL
+};
+
 static const char *const an_str[] = {
     "__add__", "__contains__", "__getitem__", "__getnewargs__", "__iter__", "__len__", "__mod__", "__mul__", "__rmod__", "__rmul__",
     "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find", "format", "format_map", "index",
@@ -147,11 +155,12 @@ static const char *const an_notimpl[] = {
     "__bool__", NULL
 };
 
-enum { AN_INT, AN_FLOAT, AN_STR, AN_BYTES, AN_BYTEARRAY, AN_LIST, AN_TUPLE, AN_DICT, AN_SET, AN_FROZENSET, AN_NONE, AN_RANGE, AN_MEMVIEW, AN_KEYS, AN_VALUES, AN_ITEMS, AN_ELLIPSIS, AN_NOTIMPL };
+enum { AN_INT, AN_FLOAT, AN_COMPLEX, AN_STR, AN_BYTES, AN_BYTEARRAY, AN_LIST, AN_TUPLE, AN_DICT, AN_SET, AN_FROZENSET, AN_NONE, AN_RANGE, AN_MEMVIEW, AN_KEYS, AN_VALUES, AN_ITEMS, AN_ELLIPSIS, AN_NOTIMPL };
 
 static const an_type an_types[] = {
     { an_int, an_int_getset, "int", NULL },   /* int */
     { an_float, an_float_getset, "float", NULL },   /* float */
+    { an_complex, NULL, NULL, an_complex_member },   /* complex */
     { an_str, NULL, NULL, NULL },   /* str */
     { an_bytes, NULL, NULL, NULL },   /* bytes */
     { an_bytearray, NULL, NULL, NULL },   /* bytearray */

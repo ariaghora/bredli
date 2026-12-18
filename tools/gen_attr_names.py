@@ -20,6 +20,7 @@ import sys
 SAMPLES = [
     ("AN_INT", 3),
     ("AN_FLOAT", 1.5),
+    ("AN_COMPLEX", 1j),
     ("AN_STR", "s"),
     ("AN_BYTES", b"b"),
     ("AN_BYTEARRAY", bytearray(b"b")),
