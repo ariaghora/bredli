@@ -3219,7 +3219,7 @@ ck_object_symbol :: proc(name: u32) -> u32 {
 	return ck_object_sym
 }
 
-ck_eval_symbol :: proc(name: u32) -> (u32, bool) {
+ck_eval_symbol :: proc(name: u32, allow_import: bool = false) -> (u32, bool) {
 	switch name {
 	case u32(Name_Id.Eval):
 		if ck_eval_sym == 0 {
@@ -3237,6 +3237,9 @@ ck_eval_symbol :: proc(name: u32) -> (u32, bool) {
 		}
 		return ck_compile_sym, true
 	case u32(Name_Id.Dunder_Import):
+		if !allow_import {
+			return 0, false
+		}
 		if ck_import_sym == 0 {
 			ck_import_sym = sym_add(Symbol{name = name, kind = .Builtin, builtin = .Dunder_Import})
 		}
@@ -3301,7 +3304,7 @@ ck_lookup :: proc(name: u32, pos: u32) -> u32 {
 	if text == "object" {
 		return ck_object_symbol(name)
 	}
-	if sym, ok := ck_eval_symbol(name); ok {
+	if sym, ok := ck_eval_symbol(name, ld_pos_is_lib_or_tp(pos)); ok {
 		return sym
 	}
 	for known in CK_PY_BUILTINS {
