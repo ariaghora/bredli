@@ -1376,11 +1376,11 @@ p_parse_call :: proc(callee: u32, start: u32) -> u32 {
 				if len(args) > 0 {
 					p_fail(apos, "Generator expression must be parenthesized")
 				}
-				clauses := p_parse_comp_clauses(lam0)
-				if p_is_fused_consumer(callee) {
+				clauses, inner_defs := p_parse_comp_clauses(lam0)
+				if p_is_fused_consumer(callee) && len(inner_defs) == 0 {
 					arg = node_add(Node{kind = .Gen_Exp, pos = apos, a = arg, b = clauses})
 				} else {
-					arg = p_genexp_value(apos, arg, clauses)
+					arg = p_genexp_value(apos, arg, clauses, inner_defs[:])
 				}
 				if !p_is_op(")") {
 					p_fail(apos, "Generator expression must be parenthesized")
@@ -1453,8 +1453,10 @@ p_comp_pattern :: proc(target: u32, src: u32, clauses: ^[dynamic]u32) {
 }
 
 // One or more `for target in iterable [if cond]*` clauses (the current token is `for`): a list ref of Comp_For nodes.
-p_parse_comp_clauses :: proc(lam0: int) -> u32 {
+p_parse_comp_clauses :: proc(lam0: int) -> (u32, [dynamic]u32) {
 	clauses := make([dynamic]u32, 0, 4, context.temp_allocator)
+	iter0_start := -1
+	iter0_end := -1
 	for p_is_kw(.For) || p_is_kw(.Async) {
 		if p_is_kw(.Async) {
 			p_fail(p_pos(), "async and await are not supported")
@@ -1474,7 +1476,13 @@ p_parse_comp_clauses :: proc(lam0: int) -> u32 {
 			p_fail(p_pos(), "expected 'in'")
 		}
 		p_advance()
+		if len(clauses) == 0 {
+			iter0_start = p_lambda_hoists
+		}
 		iter := p_parse_or()
+		if len(clauses) == 0 {
+			iter0_end = p_lambda_hoists
+		}
 		conds := make([dynamic]u32, 0, 2, context.temp_allocator)
 		for p_is_kw(.If) {
 			p_advance()
@@ -1491,13 +1499,11 @@ p_parse_comp_clauses :: proc(lam0: int) -> u32 {
 		}
 		append(&clauses, p_mk(.Comp_For, fpos, target, iter, list_add(conds[:])))
 	}
+	inner_defs: [dynamic]u32
 	if p_lambda_hoists != lam0 {
-		if p_lambda_hoist_what == 1 {
-			p_fail(p_lambda_hoist_pos, "a generator expression that is stored, returned or passed (and not the argument of sum, min, max, any, all, list, tuple, set, frozenset or sorted) is not supported inside a comprehension yet")
-		}
-		p_unhoist_lambdas(lam0, p_lambda_hoist_pos)
+		inner_defs = p_unhoist_lambdas(lam0, iter0_start, iter0_end)
 	}
-	return list_add(clauses[:])
+	return list_add(clauses[:]), inner_defs
 }
 
 p_parse_atom :: proc() -> u32 {
@@ -1568,15 +1574,15 @@ p_parse_paren :: proc(pos: u32) -> u32 {
 	lam0 := p_lambda_hoists
 	first := p_parse_named(true)
 	if p_is_kw(.For) || p_is_kw(.Async) {
-		clauses := p_parse_comp_clauses(lam0)
+		clauses, inner_defs := p_parse_comp_clauses(lam0)
 		if !p_is_op(")") {
 			p_unexpected()
 		}
 		p_advance()
-		if at == p_fused_at && p_is_op(")") {
+		if at == p_fused_at && p_is_op(")") && len(inner_defs) == 0 {
 			return p_mk(.Gen_Exp, pos, first, clauses)
 		}
-		return p_genexp_value(pos, first, clauses)
+		return p_genexp_value(pos, first, clauses, inner_defs[:])
 	}
 	if p_is_op(",") {
 		items := make([dynamic]u32, 0, 4, context.temp_allocator)
@@ -1611,11 +1617,14 @@ p_parse_list_display :: proc(pos: u32) -> u32 {
 	lam0 := p_lambda_hoists
 	first := p_parse_named(true)
 	if p_is_kw(.For) || p_is_kw(.Async) {
-		clauses := p_parse_comp_clauses(lam0)
+		clauses, inner_defs := p_parse_comp_clauses(lam0)
 		if !p_is_op("]") {
 			p_unexpected()
 		}
 		p_advance()
+		if len(inner_defs) > 0 {
+			return p_comp_value(pos, first, clauses, 0, inner_defs[:])
+		}
 		return p_mk(.List_Comp, pos, first, clauses)
 	}
 	items := make([dynamic]u32, 0, 8, context.temp_allocator)
@@ -1656,11 +1665,14 @@ p_parse_brace :: proc(pos: u32) -> u32 {
 	first := p_parse_expr()
 	if !p_is_op(":") {
 		if p_is_kw(.For) || p_is_kw(.Async) {
-			clauses := p_parse_comp_clauses(lam0)
+			clauses, inner_defs := p_parse_comp_clauses(lam0)
 			if !p_is_op("}") {
 				p_unexpected()
 			}
 			p_advance()
+			if len(inner_defs) > 0 {
+				return p_comp_value(pos, first, clauses, 1, inner_defs[:])
+			}
 			return p_mk(.List_Comp, pos, first, clauses, 1)
 		}
 		if p_is_op(",") || p_is_op("}") {
@@ -1687,12 +1699,15 @@ p_parse_brace :: proc(pos: u32) -> u32 {
 	p_advance()
 	value := p_parse_expr()
 	if p_is_kw(.For) || p_is_kw(.Async) {
-		clauses := p_parse_comp_clauses(lam0)
+		clauses, inner_defs := p_parse_comp_clauses(lam0)
 		if !p_is_op("}") {
 			p_unexpected()
 		}
 		p_advance()
 		pair := p_mk(.Tuple_Display, nodes[first].pos, list_add([]u32{first, value}))
+		if len(inner_defs) > 0 {
+			return p_comp_value(pos, pair, clauses, 2, inner_defs[:])
+		}
 		return p_mk(.List_Comp, pos, pair, clauses, 2)
 	}
 	append(&pairs, first, value)

@@ -105,17 +105,25 @@ p_lam_hoist_list: [dynamic]Lam_Hoist
 
 // A comprehension ends and lambdas created inside it (since the hoist count `from`) hoisted their defaults: the defaults go back into the
 // lambda expressions, where closures_lift.odin evaluates them each time the expression runs, as CPython does for every item.
-p_unhoist_lambdas :: proc(from: int, pos: u32) {
-	if from > len(p_lam_hoist_list) {
-		return
+// Generator-expression defs hoisted inside the comprehension (e.ref == 0, outside the first iterable [iter0_start..iter0_end)) are pulled
+// out of p_hoisted and returned so the enclosing comprehension lifts into a function that defines them in its own scope.
+p_unhoist_lambdas :: proc(from: int, iter0_start: int, iter0_end: int) -> [dynamic]u32 {
+	inner_defs := make([dynamic]u32, 0, 2, context.temp_allocator)
+	if from >= len(p_lam_hoist_list) {
+		return inner_defs
 	}
-	for e in p_lam_hoist_list[from:] {
-		if e.ref == 0 {
-			p_fail(pos, "a generator expression that is stored, returned or passed (and not the argument of sum, min, max, any, all, list, tuple, set, frozenset or sorted) is not supported inside a comprehension yet")
+	kept := make([dynamic]Lam_Hoist, 0, 2, context.temp_allocator)
+	for e, off in p_lam_hoist_list[from:] {
+		idx := from + off
+		if iter0_start >= 0 && idx >= iter0_start && idx < iter0_end {
+			append(&kept, e)
+			continue
 		}
-	}
-	for e in p_lam_hoist_list[from:] {
-		nodes[e.ref] = nodes[e.value]
+		if e.ref != 0 {
+			nodes[e.ref] = nodes[e.value]
+		} else {
+			append(&inner_defs, e.stmt)
+		}
 		for s, i in p_hoisted {
 			if s == e.stmt {
 				ordered_remove(&p_hoisted, i)
@@ -124,7 +132,11 @@ p_unhoist_lambdas :: proc(from: int, pos: u32) {
 		}
 	}
 	resize(&p_lam_hoist_list, from)
-	p_lambda_hoists = from
+	for k in kept {
+		append(&p_lam_hoist_list, k)
+	}
+	p_lambda_hoists = len(p_lam_hoist_list)
+	return inner_defs
 }
 
 // At the end of p_parse_statement: the hidden assignments made while parsing the statement go before it (in a class body, before the
@@ -139,7 +151,15 @@ p_flush_hoists :: proc(out: ^[dynamic]u32, base: int, outer: [dynamic]u32) {
 		append(&p_hoisted, ..mine[:])
 		return
 	}
-	inject_at_elems(out, base, ..mine[:])
+	emitted := make([dynamic]u32, 0, len(mine), context.temp_allocator)
+	for s in mine {
+		if nodes[s].kind == .Func_Def {
+			p_emit_def(&emitted, s)
+		} else {
+			append(&emitted, s)
+		}
+	}
+	inject_at_elems(out, base, ..emitted[:])
 }
 
 // After the last round: the default Name nodes of every parameter list the emitter reads itself get their global.
