@@ -826,3 +826,69 @@ rt_pint rt_str_to_pint(rt_str s)                                           /* in
     for (size_t i = 0; i < n; i++) vals[i] = (unsigned char)(digits[i] - '0');
     return rt_big_from_digits(vals, (int64_t)n, 10, neg);
 }
+
+static int pint_digit_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+
+rt_pint rt_str_to_pint_base(rt_str orig, int base, int is_bytes)
+{
+    const int given = base;
+    const unsigned char *p, *e;
+    if (is_bytes) {
+        p = (const unsigned char *)orig.p;
+        e = p + orig.len;
+        while (p < e && (*p == ' ' || (*p >= 9 && *p <= 13))) p++;
+        while (e > p && (e[-1] == ' ' || (e[-1] >= 9 && e[-1] <= 13))) e--;
+    } else {
+        rt_str s = ascii_for_number(orig);
+        trim_spaces(s, &p, &e);
+    }
+    bool neg = false, old_octal = false, overflow = false, any_nonzero = false;
+    if (p < e && (*p == '+' || *p == '-')) neg = *p++ == '-';
+    if (base == 0) {
+        base = 10;
+        if (p < e && *p == '0') {
+            if (p + 1 < e && (p[1] | 0x20) == 'x') base = 16;
+            else if (p + 1 < e && (p[1] | 0x20) == 'o') base = 8;
+            else if (p + 1 < e && (p[1] | 0x20) == 'b') base = 2;
+            else old_octal = true;
+        }
+    }
+    if (p + 1 < e && p[0] == '0' && ((base == 16 && (p[1] | 0x20) == 'x') || (base == 8 && (p[1] | 0x20) == 'o') || (base == 2 && (p[1] | 0x20) == 'b'))) {
+        p += 2;
+        if (p < e && *p == '_') p++;
+    }
+    uint64_t v = 0, limit = neg ? (uint64_t)1 << 63 : ((uint64_t)1 << 63) - 1;
+    unsigned char *vals = arena_alloc((size_t)(e - p) + 1);
+    size_t n = 0;
+    bool after_us = false;
+    for (; p < e; p++) {
+        if (*p == '_') {
+            if (n == 0 || after_us) break;
+            after_us = true;
+            continue;
+        }
+        int dv = pint_digit_val(*p);
+        if (dv >= base) break;
+        if (dv != 0) any_nonzero = true;
+        if (!overflow) {
+            if (v > (limit - (uint64_t)dv) / (uint64_t)base) overflow = true;
+            else v = v * (uint64_t)base + (uint64_t)dv;
+        }
+        vals[n++] = (unsigned char)dv;
+        after_us = false;
+    }
+    if (n == 0 || after_us || p != e || (old_octal && any_nonzero)) {
+        char pre[64];
+        snprintf(pre, sizeof pre, "invalid literal for int() with base %d: ", given);
+        fail_with_repr("ValueError", pre, orig);
+    }
+    rt_big_check_digits((int64_t)n, base);
+    if (!overflow) return rt_val_int(neg ? (rt_int)(0 - v) : (rt_int)v);
+    return rt_big_from_digits(vals, (int64_t)n, base, neg ? 1 : 0);
+}

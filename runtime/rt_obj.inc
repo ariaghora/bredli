@@ -1529,12 +1529,28 @@ static rt_val type_construct_int(rt_val *a, int64_t n)
     if (n == 0) return rt_val_int(0);
     if (n == 1) return rt_val_to_int(a[0]);
     if (n > 2) construct_too_many("int", 2, n);
-    if (a[1].tag != RT_T_INT && a[1].tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
-    if ((a[1].v.i != 0 && a[1].v.i < 2) || a[1].v.i > 36) rt_fail("ValueError", "int() base must be >= 2 and <= 36, or 0");
-    if (a[0].tag == RT_T_STR) return rt_val_int(str_to_int_base(*a[0].v.s, (int)a[1].v.i));
+    rt_val bv = a[1];
+    if (bv.tag == RT_T_OBJ) {
+        rt_val idx;
+        if (obj_dunder(bv, "__index__", NULL, 0, &idx) && (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL || idx.tag == RT_T_BIG)) bv = idx;
+        else if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&bv, RT_T_INT)) { /* unwrapped int subclass */ }
+    }
+    if (bv.tag == RT_T_BIG) rt_fail("ValueError", "int() base must be >= 2 and <= 36, or 0");
+    if (bv.tag != RT_T_INT && bv.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
+    int64_t base = bv.tag == RT_T_BOOL ? (bv.v.b ? 1 : 0) : bv.v.i;
+    if ((base != 0 && base < 2) || base > 36) rt_fail("ValueError", "int() base must be >= 2 and <= 36, or 0");
+    if (a[0].tag == RT_T_STR) return rt_str_to_pint_base(*a[0].v.s, (int)base, 0);
     if (RT_BYTESLIKE_P(a[0])) {
         rt_str bs = { (const char *)a[0].v.by->p, a[0].v.by->len };
-        return rt_val_int(str_to_int_base(bs, (int)a[1].v.i));
+        return rt_str_to_pint_base(bs, (int)base, 1);
+    }
+    if (a[0].tag == RT_T_OBJ && rt_cls_ops) {
+        rt_val su = a[0];
+        if (rt_cls_ops->pl_unwrap_tag(&su, RT_T_STR)) return rt_str_to_pint_base(*su.v.s, (int)base, 0);
+        if (rt_cls_ops->pl_unwrap_tag(&su, RT_T_BYTES) || rt_cls_ops->pl_unwrap_tag(&su, RT_T_BYTEARRAY)) {
+            rt_str bs = { (const char *)su.v.by->p, su.v.by->len };
+            return rt_str_to_pint_base(bs, (int)base, 1);
+        }
     }
     rt_fail("TypeError", "int() can't convert non-string with explicit base");
 }

@@ -273,6 +273,7 @@ bool sigma_is_final(rt_str s, int64_t i, int n);
 /* ---------- rt_big.c ---------- */
 void bv_set(bview *v, rt_val x);
 rt_val big_from_mag(const uint32_t *d, int64_t n, int neg);
+rt_pint rt_str_to_pint_base(rt_str orig, int base, int is_bytes);
 
 /* ---------- rt_cont.c ---------- */
 int64_t mix64(uint64_t x);

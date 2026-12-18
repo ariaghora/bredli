@@ -1507,6 +1507,10 @@ rt_val rt_val_to_int(rt_val a)
     case RT_T_FLOAT: return rt_ifrom_float(a.v.f);
     case RT_T_STR:
         return rt_str_to_pint(*a.v.s);
+    case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: {
+        rt_str bs = { (const char *)a.v.by->p, a.v.by->len };
+        return rt_str_to_pint_base(bs, 10, 1);
+    }
     case RT_T_OBJ: {
         rt_val r;
         if (obj_dunder(a, "__int__", NULL, 0, &r)) {
