@@ -2684,9 +2684,11 @@ ck_collect_lib_global_targets :: proc() {
 	for i := 1; i < len(nodes); i += 1 {
 		nd := nodes[i]
 		if nd.kind == .Name && .Global_Target in nd.flags && ld_pos_is_lib_or_tp(nd.pos) {
-			if _, found := ck_globals[nd.a]; !found {
+			if sym, found := ck_globals[nd.a]; !found {
 				sym := sym_add(Symbol{name = nd.a, kind = .Global, node = u32(i), type = TY_VALUE, needs_set_flag = true})
 				ck_globals[nd.a] = sym
+			} else if !ck_bound[sym] {
+				symbols[sym].needs_set_flag = true
 			}
 		}
 	}
@@ -3017,6 +3019,9 @@ ck_check_calls :: proc() {
 				for g in fn.reads {
 					if !ck_bits_has(site.assigned, g) && !ck_bits_has(cond[fi], g) && !cdef_own_binding(fn.sym, g) && !rtc_hidden_cls_var(g) {
 						if ck_has_prefix(fn_name, "__canopy_getmod_") || ck_has_prefix(fn_name, "__canopy_init_") {
+							continue
+						}
+						if ld_pos_is_lib_or_tp(nodes[fn.node].pos) && symbols[g].needs_set_flag {
 							continue
 						}
 						var_name := intern_get(symbols[g].name)
@@ -3353,7 +3358,7 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 	case .Global:
 		if ck_cur_func != 0 {
 			ck_note_read(sym)
-			if ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_getmod_") {
+			if ck_has_prefix(intern_get(nodes[ck_cur_func].a), "__canopy_getmod_") || (ld_pos_is_lib_or_tp(nd.pos) && symbols[sym].needs_set_flag) {
 				nodes[n].flags += {.Maybe_Unbound}
 				symbols[sym].needs_set_flag = true
 			}

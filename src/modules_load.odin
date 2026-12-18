@@ -1796,8 +1796,7 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 	for nm in needed {
 		lhs := node_add(Node{kind = .Name, pos = pos, a = nm})
 		ann := node_add(Node{kind = .Name, pos = pos, a = intern("object")})
-		rhs := node_add(Node{kind = .None_Lit, pos = pos})
-		append(&out, node_add(Node{kind = .Ann_Assign, pos = pos, a = lhs, b = ann, c = rhs}))
+		append(&out, node_add(Node{kind = .Ann_Assign, pos = pos, a = lhs, b = ann}))
 	}
 	for s in stmts {
 		append(&out, s)
