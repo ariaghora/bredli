@@ -82,6 +82,24 @@ static rt_val sys_get_int_max_str_digits(rt_val *a, int64_t n)
     return rt_val_int(4300);
 }
 
+static int64_t sys_recursion_limit_val = RT_RECURSION_LIMIT;
+
+static rt_val sys_getrecursionlimit(rt_val *a, int64_t n)
+{
+    (void)a;
+    if (n != 0) rt_fail_fmt("TypeError", "getrecursionlimit() takes no arguments (%lld given)", (long long)n);
+    return rt_val_int(sys_recursion_limit_val);
+}
+
+static rt_val sys_setrecursionlimit(rt_val *a, int64_t n)
+{
+    if (n != 1) rt_fail_fmt("TypeError", "setrecursionlimit() takes exactly one argument (%lld given)", (long long)n);
+    int64_t v = rt_val_as_int(a[0]);
+    if (v < 1) rt_fail("ValueError", "recursion limit must be greater or equal than 1");
+    sys_recursion_limit_val = v;
+    return rt_val_none();
+}
+
 SYS_FUNC(sysf_getfilesystemencoding, sys_getfilesystemencoding, "getfilesystemencoding");
 SYS_FUNC(sysf_getfilesystemencodeerrors, sys_getfilesystemencodeerrors, "getfilesystemencodeerrors");
 SYS_FUNC(sysf_audit, sys_audit, "audit");
@@ -91,6 +109,8 @@ SYS_FUNC(sysf_getframemodulename, sys_getframemodulename, "_getframemodulename")
 SYS_FUNC(sysf_intern, sys_intern, "intern");
 SYS_FUNC(sysf_getsizeof, sys_getsizeof, "getsizeof");
 SYS_FUNC(sysf_int_max_digits, sys_get_int_max_str_digits, "get_int_max_str_digits");
+SYS_FUNC(sysf_getrecursionlimit, sys_getrecursionlimit, "getrecursionlimit");
+SYS_FUNC(sysf_setrecursionlimit, sys_setrecursionlimit, "setrecursionlimit");
 static rt_val sys_excepthook(rt_val *a, int64_t n)
 {
     if (n != 3) rt_fail_fmt("TypeError", "excepthook() takes exactly 3 arguments (%lld given)", (long long)n);
@@ -211,6 +231,8 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "intern", sys_func_val(&sysf_intern));
     nm_set(m, "getsizeof", sys_func_val(&sysf_getsizeof));
     nm_set(m, "get_int_max_str_digits", sys_func_val(&sysf_int_max_digits));
+    nm_set(m, "getrecursionlimit", sys_func_val(&sysf_getrecursionlimit));
+    nm_set(m, "setrecursionlimit", sys_func_val(&sysf_setrecursionlimit));
     nm_set(m, "excepthook", sys_func_val(&sysf_excepthook));
     nm_set(m, "exc_info", sys_func_val(&sysf_exc_info));
     nm_set(m, "exception", sys_func_val(&sysf_exception));
