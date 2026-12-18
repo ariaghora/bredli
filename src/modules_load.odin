@@ -935,6 +935,134 @@ ld_defines :: proc(mi: int, name: u32, depth: int) -> bool {
 	return false
 }
 
+// Evaluate `sys.version_info[0] <op> N` or `sys.version_info <op> (M, ...)` against CPython 3.15.3.
+// Returns 1 (always false), 2 (always true), or 0 (not recognized).
+ld_version_guard :: proc(cond: u32) -> int {
+	nd := nodes[cond]
+	if nd.kind != .Compare {
+		return 0
+	}
+	words := list_get(nd.b)
+	if len(words) != 2 {
+		return 0
+	}
+	op := Op(words[0])
+	rhs := nodes[words[1]]
+	lhs := nodes[nd.a]
+	// `sys.version_info[0] <op> <int>`
+	if lhs.kind == .Subscript && nodes[lhs.a].kind == .Attribute && nodes[nodes[lhs.a].a].kind == .Name &&
+	   intern_get(nodes[nodes[lhs.a].a].a) == "sys" && intern_get(nodes[lhs.a].b) == "version_info" &&
+	   nodes[lhs.b].kind == .Int_Lit && .Big_Lit not_in nodes[lhs.b].flags &&
+	   rhs.kind == .Int_Lit && .Big_Lit not_in rhs.flags {
+		ver := [3]i64{3, 15, 3}
+		idx := i64(nodes[lhs.b].a)
+		if idx < 0 || idx >= 3 {
+			return 0
+		}
+		lv := ver[idx]
+		rv := i64(rhs.a)
+		res: bool
+		#partial switch op {
+		case .Lt: res = lv < rv
+		case .Le: res = lv <= rv
+		case .Gt: res = lv > rv
+		case .Ge: res = lv >= rv
+		case .Eq: res = lv == rv
+		case .Ne: res = lv != rv
+		case: return 0
+		}
+		return 2 if res else 1
+	}
+	// `sys.version_info <op> (<int>, ...)`
+	if lhs.kind == .Attribute && nodes[lhs.a].kind == .Name &&
+	   intern_get(nodes[lhs.a].a) == "sys" && intern_get(lhs.b) == "version_info" &&
+	   rhs.kind == .Tuple_Display {
+		items := list_get(rhs.a)
+		if len(items) == 0 || len(items) > 3 {
+			return 0
+		}
+		ver := [3]i64{3, 15, 3}
+		cmp := 0
+		for item, k in items {
+			in_ := nodes[item]
+			if in_.kind != .Int_Lit || .Big_Lit in in_.flags {
+				return 0
+			}
+			rv := i64(in_.a)
+			if ver[k] < rv {
+				cmp = -1
+				break
+			} else if ver[k] > rv {
+				cmp = 1
+				break
+			}
+		}
+		if cmp == 0 && len(items) < 3 {
+			cmp = 1 // (3, 15, 3) > (3, 15) and (3, 15, 3) > (3,)
+		}
+		res: bool
+		#partial switch op {
+		case .Lt: res = cmp < 0
+		case .Le: res = cmp <= 0
+		case .Gt: res = cmp > 0
+		case .Ge: res = cmp >= 0
+		case .Eq: res = cmp == 0
+		case .Ne: res = cmp != 0
+		case: return 0
+		}
+		return 2 if res else 1
+	}
+	return 0
+}
+
+// Determine whether module-level name `nm` in `mi` is unconditionally assigned a single constant bool (1 = False, 2 = True, 0 = unknown).
+ld_const_bool_name :: proc(mi: int, nm: u32, stmts: []u32, val: ^int) -> bool {
+	for s in stmts {
+		sn := nodes[s]
+		#partial switch sn.kind {
+		case .Assign:
+			if sn.c == 0 && nodes[sn.a].kind == .Name && nodes[sn.a].a == nm {
+				vn := nodes[sn.b]
+				v := 0
+				if (vn.kind == .Int_Lit && .Big_Lit not_in vn.flags) || vn.kind == .Bool_Lit {
+					v = 2 if vn.a != 0 else 1
+				}
+				if v == 0 || (val^ != 0 && val^ != v) {
+					return false
+				}
+				val^ = v
+			}
+		case .If:
+			vg := ld_version_guard(sn.a)
+			if vg == 1 {
+				if !ld_const_bool_name(mi, nm, list_get(sn.c), val) {
+					return false
+				}
+			} else if vg == 2 {
+				if !ld_const_bool_name(mi, nm, list_get(sn.b), val) {
+					return false
+				}
+			} else {
+				// non-folded if: abort if either branch assigns `nm`
+				if ld_assigns_name(list_get(sn.b), nm) || ld_assigns_name(list_get(sn.c), nm) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+ld_assigns_name :: proc(stmts: []u32, nm: u32) -> bool {
+	for s in stmts {
+		sn := nodes[s]
+		if sn.kind == .Assign && nodes[sn.a].kind == .Name && nodes[sn.a].a == nm {
+			return true
+		}
+	}
+	return false
+}
+
 // 1: `__name__ == "__main__"` (false in every module but the main file), 2: `__name__ != "__main__"` (true), 0: anything else
 ld_main_guard :: proc(mi: int, cond: u32) -> int {
 	if mi == 0 || cond == 0 {
@@ -944,23 +1072,21 @@ ld_main_guard :: proc(mi: int, cond: u32) -> int {
 	if guard := ld_names_guard(mi, cond); guard != 0 {
 		return guard
 	}
-	if nd.kind == .Name && ld_in_lib(ld_modules[mi].path) {
-		assigned_false := false
-		other := false
-		for s in list_get(nodes[ld_modules[mi].root].a) {
-			sn := nodes[s]
-			if sn.kind == .Assign && sn.c == 0 && nodes[sn.a].kind == .Name && nodes[sn.a].a == nd.a {
-				vn := nodes[sn.b]
-				if !assigned_false && ((vn.kind == .Int_Lit && vn.a == 0 && .Big_Lit not_in vn.flags) || (vn.kind == .Bool_Lit && vn.a == 0)) {
-					assigned_false = true
-				} else {
-					other = true
-					break
-				}
+	if ld_allows_c_fallback(mi) {
+		if vg := ld_version_guard(cond); vg != 0 {
+			return vg
+		}
+		if nd.kind == .Name {
+			val := 0
+			if ld_const_bool_name(mi, nd.a, list_get(nodes[ld_modules[mi].root].a), &val) && val != 0 {
+				return val
 			}
 		}
-		if assigned_false && !other {
-			return 1
+		if nd.kind == .Unary && nd.op == .Not && nodes[nd.a].kind == .Name {
+			val := 0
+			if ld_const_bool_name(mi, nodes[nd.a].a, list_get(nodes[ld_modules[mi].root].a), &val) && val != 0 {
+				return 1 if val == 2 else 2
+			}
 		}
 	}
 	if nd.kind != .Compare || nodes[nd.a].kind != .Name || nodes[nd.a].a != u32(Name_Id.Dunder_Name) {

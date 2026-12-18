@@ -3131,6 +3131,14 @@ ck_check_assigned :: proc(n: u32, sym: u32) {
 			fatal(nd.pos, "variable '%s' referenced before assignment (it is assigned in this function, so it is local here; 'global' is not supported)", intern_get(nd.a))
 		}
 	}
+	if ld_pos_is_lib_or_tp(nd.pos) {
+		if symbols[sym].type == TY_INVALID {
+			ck_widen(sym, TY_VALUE)
+		}
+		nodes[n].flags += {.Maybe_Unbound}
+		symbols[sym].needs_set_flag = true
+		return
+	}
 	fatal(nd.pos, "variable '%s' referenced before assignment: no assignment can reach this read", intern_get(nd.a))
 }
 
@@ -3168,6 +3176,16 @@ ck_name_read :: proc(n: u32) -> Type_Id {
 				callee_sym := ck_globals[intern("__canopy_ns_req")]
 				callee_ref := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_ns_req"), b = callee_sym})
 				nodes[n] = Node{kind = .Call, pos = nd.pos, a = callee_ref, b = list_add([]u32{ns_ref, key_lit}), builtin = .Cls_Ns_Req, type = TY_VALUE}
+				return TY_VALUE
+			}
+		}
+	}
+	if ld_pos_is_lib_or_tp(nd.pos) && !(ck_sys_imported && nd.a == ck_nm.sys) {
+		if _, is_mod := ck_mod_aliases[nd.a]; !is_mod {
+			if _, found := ck_lookup_opt(nd.a); !found {
+				text := intern_get(nd.a)
+				nodes[n].flags += {.Rt_Error}
+				ck_rt_errors[n] = Ck_Rt_Error{kind = "NameError", message = fmt.aprintf("name '%s' is not defined", text)}
 				return TY_VALUE
 			}
 		}
@@ -4822,6 +4840,11 @@ ck_call :: proc(n: u32) -> Type_Id {
 					return ck_dynamic_call(n)
 				}
 			}
+			if ld_pos_is_lib_or_tp(callee.pos) {
+				if _, found := ck_lookup_opt(callee.a); !found {
+					return ck_dynamic_call(n)
+				}
+			}
 			bsym := symbols[ck_lookup(callee.a, callee.pos)]
 			if bsym.kind == .Builtin {
 				if bsym.builtin == .Open || bsym.builtin == .Cls_Prepare || bsym.builtin == .Eval || bsym.builtin == .Exec || bsym.builtin == .Compile || ck_type_class_name(callee.a) != "" || bsym.builtin == .Exc_Class {
@@ -4858,6 +4881,11 @@ ck_call :: proc(n: u32) -> Type_Id {
 				} else if symbols[sym].kind == .Func || symbols[sym].kind == .Class {
 					return ck_dynamic_call(n)
 				}
+			}
+		}
+		if ld_pos_is_lib_or_tp(callee.pos) {
+			if _, found := ck_lookup_opt(callee.a); !found {
+				return ck_dynamic_call(n)
 			}
 		}
 		sym := ck_lookup(callee.a, callee.pos)
