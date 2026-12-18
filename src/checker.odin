@@ -3623,7 +3623,12 @@ ck_target :: proc(target: u32) -> u32 {
 			if symbols[existing].kind == .Class {
 				fatal(nd.pos, "cannot assign to '%s': it is already defined as a class", intern_get(nd.a))
 			}
-			sym = existing
+			if symbols[existing].kind == .Builtin {
+				sym = sym_add(Symbol{name = nd.a, kind = .Global, node = target, type = ck_var_types[ck_key(0, nd.a)]})
+				ck_globals[nd.a] = sym
+			} else {
+				sym = existing
+			}
 		} else {
 			sym = sym_add(Symbol{name = nd.a, kind = .Global, node = target, type = ck_var_types[ck_key(0, nd.a)]})
 			ck_globals[nd.a] = sym

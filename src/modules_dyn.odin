@@ -365,12 +365,14 @@ ld_expand_dynamic :: proc(mi: int) {
 	saved_func := rw_in_func
 	saved_shadow := rw_shadow
 	saved_f := rw_f
+	saved_bound_top := rw_bound_top
 	saved_cond := rw_cond
 	saved_dyn := rw_dyn_body
 	rw_mi = mi
 	rw_in_func = 0
 	rw_shadow = make([dynamic]u32, 0, 16)
 	rw_f = Rw_Fscope{}
+	rw_bound_top = make(map[u32]bool, 32, context.temp_allocator)
 	rw_cond = 0
 	rw_dyn_body = true
 	mark := len(ld_pre)
@@ -413,6 +415,7 @@ ld_expand_dynamic :: proc(mi: int) {
 	rw_in_func = saved_func
 	rw_shadow = saved_shadow
 	rw_f = saved_f
+	rw_bound_top = saved_bound_top
 	rw_cond = saved_cond
 	rw_dyn_body = saved_dyn
 	ld_modules[mi].expanding = false

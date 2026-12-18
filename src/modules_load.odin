@@ -187,6 +187,22 @@ ld_globals_mods:  map[int]bool // modules that call globals(): all of their own 
 ld_in_all_assign: bool // scanning the value of `__all__ = ...`: a globals() there only reads names (types.py builds __all__ from it), it calls nothing
 ld_needs_rewrite: bool
 ld_cur:           int // the module whose text `source` holds while loading and scanning (-1: none)
+rw_bound_top:     map[u32]bool // original top-level names already bound in rw_mi while expanding it
+
+rw_is_builtin_name :: proc(id: u32) -> bool {
+	text := intern_get(id)
+	for b in CK_PY_BUILTINS {
+		if b == text {
+			return true
+		}
+	}
+	for e in CK_EXC_NAMES {
+		if e == text {
+			return true
+		}
+	}
+	return text == "NotImplemented" || text == "Ellipsis" || text == "__build_class__" || text == "sentinel"
+}
 ld_pre:           [dynamic]u32
 ld_native_pre:    [dynamic]u32
 ld_native_done:   map[string]bool
@@ -4419,6 +4435,9 @@ rw_expr :: proc(n: u32) {
 				return
 			}
 			if m, ok := ld_modules[rw_mi].rename[nd.a]; ok {
+				if rw_mi > 0 && !rw_f.on && !rw_bound_top[nd.a] && rw_is_builtin_name(nd.a) {
+					return
+				}
 				nodes[n].a = m
 			}
 		}
@@ -5113,15 +5132,27 @@ rw_assign_target :: proc(t: u32) {
 			if _, is_alias := rw_f.alias[nd.a]; is_alias {
 				return
 			}
+			if m, renamed := rw_f.rename[nd.a]; renamed {
+				nodes[t].a = m
+				return
+			}
 		}
 		if !rw_is_shadow(nd.a) {
+			if rw_mi > 0 && !rw_f.on {
+				rw_bound_top[nd.a] = true
+			}
 			if _, is_alias := ld_modules[rw_mi].user_aliases[nd.a]; is_alias {
 				if m, ok := ld_modules[rw_mi].rename[nd.a]; ok {
 					nodes[t].a = m
 				}
 				return
 			}
+			if m, ok := ld_modules[rw_mi].rename[nd.a]; ok {
+				nodes[t].a = m
+			}
+			return
 		}
+		return
 	}
 	if nd.kind == .Subscript {
 		is_globals_call := nodes[nd.a].kind == .Call && nodes[nodes[nd.a].a].kind == .Name && intern_get(nodes[nodes[nd.a].a].a) == "globals" && len(list_get(nodes[nd.a].b)) == 0 && nodes[nd.a].c == 0
@@ -5179,23 +5210,27 @@ rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: b
 			append(out, node_add(Node{kind = .Pass, pos = nd.pos}))
 			return
 		}
+		rw_expr(nd.b)
 		rw_assign_target(nd.a)
 		for t in list_get(nd.c) {
 			rw_assign_target(t)
 		}
-		rw_expr(nd.b)
 		append(out, n)
 		if del_name != 0 {
 			rw_expr(del_name)
 			append(out, node_add(Node{kind = .Del, pos = nd.pos, a = list_add([]u32{del_name})}))
 		}
 	case .Ann_Assign:
-		if !in_class {
-			rw_expr(nd.a)
-		}
 		rw_expr(nd.b)
 		if nd.c != 0 {
 			rw_expr(nd.c)
+		}
+		if !in_class {
+			if nd.c != 0 {
+				rw_assign_target(nd.a)
+			} else {
+				rw_expr(nd.a)
+			}
 		}
 		append(out, n)
 	case .Aug_Assign:
@@ -5223,8 +5258,8 @@ rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: b
 		rw_cond -= 1
 		append(out, n)
 	case .For:
-		rw_expr(nd.a)
 		rw_expr(nd.b)
+		rw_assign_target(nd.a)
 		rw_cond += 1
 		nodes[n].c = rw_block(nd.c, depth + 1)
 		rw_cond -= 1
@@ -5287,6 +5322,7 @@ rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: b
 			rw_site(n, out, depth)
 		}
 	case .Func_Def:
+		orig_fn := nd.a
 		if !in_class {
 			nodes[n].a = rw_rename_name(nd.a)
 		}
@@ -5303,14 +5339,21 @@ rw_stmt :: proc(n: u32, in_class: bool, out: ^[dynamic]u32, depth: int, hoist: b
 			}
 		}
 		if nd.d != 0 { rw_expr(nd.d) }
+		if !in_class && rw_mi > 0 && !rw_f.on {
+			rw_bound_top[orig_fn] = true
+		}
 		rw_func_body(n)
 		rw_emit_def(n, out, depth, hoist)
 	case .Class_Def:
+		orig_cls := nd.a
 		if !in_class {
 			nodes[n].a = rw_rename_name(nd.a)
 		}
 		for b in list_get(nd.e) {
 			rw_expr(b)
+		}
+		if !in_class && rw_mi > 0 && !rw_f.on {
+			rw_bound_top[orig_cls] = true
 		}
 		tmp := make([dynamic]u32, 0, 8, context.temp_allocator)
 		for s in list_get(nd.b) {
@@ -5348,6 +5391,7 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	saved_func := rw_in_func
 	saved_shadow := rw_shadow
 	saved_f := rw_f
+	saved_bound_top := rw_bound_top
 	saved_pending := ld_pending_dyn
 	saved_defer := ld_defer_func_dyn
 	saved_out_len := ld_cur_out_len
@@ -5357,6 +5401,7 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	rw_in_func = 0
 	rw_shadow = make([dynamic]u32, 0, 16)
 	rw_f = Rw_Fscope{}
+	rw_bound_top = make(map[u32]bool, 32, context.temp_allocator)
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
 		ld_cur_out_len = len(out^)
@@ -5396,6 +5441,7 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	rw_in_func = saved_func
 	rw_shadow = saved_shadow
 	rw_f = saved_f
+	rw_bound_top = saved_bound_top
 	ld_modules[mi].expanding = false
 	pending := ld_pending_dyn
 	ld_pending_dyn = saved_pending
