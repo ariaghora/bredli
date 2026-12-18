@@ -24,6 +24,7 @@ Options :: struct {
 	no_split:       bool, // --no-split
 	no_strip:       bool, // --no-strip
 	lib_notes:      bool, // --lib-notes
+	paths:          [dynamic]string, // --path dir (repeatable)
 }
 
 // Long expression chains (up to P_MAX_NESTING) make the checker and the emitter recurse once per link, and the 8 MB
@@ -48,9 +49,10 @@ raise_stack_limit :: proc() {
 }
 
 usage :: proc() -> ! {
-	fmt.eprintln("usage: canopy file.py [-o out] [--emit-c out.c | --dump-tokens | --dump-ast] [--cc path] [-w] [-Werror] [-Wmixed] [--progress | --no-progress] [--no-split] [--no-strip] [--lib-notes]")
+	fmt.eprintln("usage: canopy file.py [-o out] [--emit-c out.c | --dump-tokens | --dump-ast] [--cc path] [--path dir]... [-w] [-Werror] [-Wmixed] [--progress | --no-progress] [--no-split] [--no-strip] [--lib-notes]")
 	fmt.eprintln("  without -o, --emit-c, --dump-tokens or --dump-ast, canopy builds the executable ./file in the")
 	fmt.eprintln("  current directory (the source's base name without its extension; file.exe on Windows)")
+	fmt.eprintln("  --path dir adds a directory to the module search path after the script directory (repeatable; PYTHONPATH and site-packages are also searched)")
 	fmt.eprintln("  -w turns all warnings off; -Werror makes warnings errors (exit 1, no binary is written);")
 	fmt.eprintln("  -Wmixed warns when an untyped variable, field or return holds mixed types (stored as a tagged value)")
 	fmt.eprintln("  progress (stderr only): when stderr is a terminal canopy shows the Python files it parses and the C compiler steps on")
@@ -115,7 +117,7 @@ parse_args :: proc() -> Options {
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
 		switch arg {
-		case "-o", "--emit-c", "--cc":
+		case "-o", "--emit-c", "--cc", "--path":
 			if i + 1 >= len(args) {
 				usage()
 			}
@@ -125,6 +127,8 @@ parse_args :: proc() -> Options {
 				opts.output = args[i]
 			case "--emit-c":
 				opts.emit_c = args[i]
+			case "--path":
+				append(&opts.paths, args[i])
 			case:
 				opts.cc = args[i]
 			}
@@ -496,7 +500,7 @@ main :: proc() {
 		dump_ast()
 		return
 	}
-	_ = load_user_modules_and_flatten(opts.input)
+	_ = load_user_modules_and_flatten(opts.input, opts.paths[:])
 	progress_parsed()
 	lib_notes_report()
 

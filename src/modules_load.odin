@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 // Milestone 4 and F7 (docs/DESIGN.md M4 "Modules", "Road to the stdlib"): modules, packages and the Lib search path.
@@ -101,6 +102,8 @@ Loaded_Module :: struct {
 	prefix:       string,
 	is_main:      bool,
 	is_package:   bool,
+	is_namespace: bool,
+	ns_dirs:      [dynamic]string, // PEP 420 namespace package portions across search paths
 	loading:      bool,
 	computed:     bool,
 	computing:    bool,
@@ -151,6 +154,7 @@ Ld_Found :: struct {
 	kind: Ld_Found_Kind,
 	path: string,
 	dir:  string,
+	dirs: [dynamic]string, // for .Namespace: all matching directories in search-path order
 }
 
 ld_modules:       [dynamic]Loaded_Module
@@ -178,6 +182,11 @@ ld_native_pre:    [dynamic]u32
 ld_native_done:   map[string]bool
 ld_lib_dir:       string
 ld_lib_probed:    bool
+ld_cli_paths:     []string
+ld_env_dirs:      [dynamic]string
+ld_env_probed:    bool
+ld_site_paths:    [dynamic]string
+ld_site_probed:   bool
 
 ld_math_names := [42]string{
 	"sqrt", "floor", "ceil", "trunc", "fabs", "pow", "exp", "log", "log2", "log10",
@@ -243,7 +252,49 @@ ld_join :: proc(dir, leaf: string) -> string {
 	return strings.concatenate({dir, "/", leaf})
 }
 
-// CPython 3.15's Lib/: $CANOPY_LIB, else the first well known location that holds bisect.py.
+ld_trim_trailing_sep :: proc(path: string) -> string {
+	res := path
+	for len(res) > 1 {
+		last := res[len(res) - 1]
+		when ODIN_OS == .Windows {
+			is_sep := last == '/' || last == '\\'
+		} else {
+			is_sep := last == '/'
+		}
+		if !is_sep {
+			break
+		}
+		res = res[:len(res) - 1]
+	}
+	return res
+}
+
+ld_is_abs_path :: proc(path: string) -> bool {
+	if len(path) == 0 {
+		return false
+	}
+	when ODIN_OS == .Windows {
+		return path[0] == '/' || path[0] == '\\' || (len(path) >= 2 && path[1] == ':')
+	} else {
+		return path[0] == '/'
+	}
+}
+
+ld_dir_seen :: proc(seen: ^[dynamic]os.File_Info, dir: string) -> bool {
+	info, err := os.stat(dir, context.allocator)
+	if err != nil {
+		return false
+	}
+	for prev in seen^ {
+		if os.same_file(prev, info) {
+			return true
+		}
+	}
+	append(seen, info)
+	return false
+}
+
+// CPython 3.15's Lib/: $CANOPY_LIB, else the first well known location that holds bisect.py, else active python3.
 ld_lib :: proc() -> string {
 	if ld_lib_probed {
 		return ld_lib_dir
@@ -263,10 +314,204 @@ ld_lib :: proc() -> string {
 	for cand in candidates {
 		if os.is_file(strings.concatenate({cand, "/bisect.py"})) {
 			ld_lib_dir = cand
-			break
+			return ld_lib_dir
+		}
+	}
+	state, out, _, err := os.process_exec(
+		os.Process_Desc{command = {"python3", "-I", "-c", "import os, bisect; print(os.path.dirname(bisect.__file__))"}},
+		context.allocator,
+	)
+	if err == nil && state.exit_code == 0 {
+		cand := strings.trim_space(string(out))
+		if cand != "" && os.is_file(ld_join(cand, "bisect.py")) {
+			ld_lib_dir = cand
 		}
 	}
 	return ld_lib_dir
+}
+
+// Existing directories from PYTHONPATH (OS path-list separated: ':' on POSIX, ';' on Windows).
+ld_env_paths :: proc() -> []string {
+	if ld_env_probed {
+		return ld_env_dirs[:]
+	}
+	ld_env_probed = true
+	env, found := os.lookup_env("PYTHONPATH", context.allocator)
+	if !found || env == "" {
+		return ld_env_dirs[:]
+	}
+	when ODIN_OS == .Windows {
+		sep := ";"
+	} else {
+		sep := ":"
+	}
+	seen := make([dynamic]os.File_Info)
+	for part in strings.split(env, sep) {
+		if part == "" {
+			continue
+		}
+		dir := ld_trim_trailing_sep(part)
+		if !os.is_dir(dir) || ld_dir_seen(&seen, dir) {
+			continue
+		}
+		append(&ld_env_dirs, dir)
+	}
+	return ld_env_dirs[:]
+}
+
+// Parse simple .pth files inside a site-packages folder (sorted by filename, matching CPython site.addsitedir):
+// non-blank, non-'#', non-'import ...' lines are resolved relative to site_dir and added if they are existing directories.
+ld_expand_pth :: proc(site_dir: string, seen: ^[dynamic]os.File_Info) {
+	infos, err := os.read_directory_by_path(site_dir, -1, context.allocator)
+	if err != nil {
+		return
+	}
+	pth_names := make([dynamic]string)
+	for fi in infos {
+		if strings.has_suffix(fi.name, ".pth") {
+			full := ld_join(site_dir, fi.name)
+			if os.is_file(full) {
+				append(&pth_names, fi.name)
+			}
+		}
+	}
+	slice.sort(pth_names[:])
+	for name in pth_names {
+		full := ld_join(site_dir, name)
+		data, read_err := os.read_entire_file(full, context.allocator)
+		if read_err != nil {
+			continue
+		}
+		for raw in strings.split(string(data), "\n") {
+			line := strings.trim_space(raw)
+			if line == "" || strings.has_prefix(line, "#") {
+				continue
+			}
+			if strings.has_prefix(line, "import ") || strings.has_prefix(line, "import\t") {
+				continue
+			}
+			target := line if ld_is_abs_path(line) else ld_join(site_dir, line)
+			target = ld_trim_trailing_sep(target)
+			if os.is_dir(target) && !ld_dir_seen(seen, target) {
+				append(&ld_site_paths, target)
+			}
+		}
+	}
+}
+
+ld_add_site_dir :: proc(raw_dir: string, seen: ^[dynamic]os.File_Info) {
+	dir := ld_trim_trailing_sep(strings.trim_space(raw_dir))
+	if dir == "" || !os.is_dir(dir) || ld_dir_seen(seen, dir) {
+		return
+	}
+	append(&ld_site_paths, dir)
+	ld_expand_pth(dir, seen)
+}
+
+// Does `<venv>/pyvenv.cfg` allow system site-packages? If no pyvenv.cfg exists, return true (do not block fallback).
+ld_venv_includes_system :: proc(venv: string) -> bool {
+	cfg_path := ld_join(venv, "pyvenv.cfg")
+	data, err := os.read_entire_file(cfg_path, context.allocator)
+	if err != nil {
+		return true
+	}
+	for raw in strings.split(string(data), "\n") {
+		line := strings.trim_space(raw)
+		eq := strings.index_byte(line, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.trim_space(line[:eq])
+		val := strings.to_lower(strings.trim_space(line[eq + 1:]), context.allocator)
+		if key == "include-system-site-packages" {
+			return val == "true"
+		}
+	}
+	return false
+}
+
+ld_add_venv_lib_dirs :: proc(lib_root: string, seen: ^[dynamic]os.File_Info) {
+	if !os.is_dir(lib_root) {
+		return
+	}
+	ld_add_site_dir(ld_join(ld_join(lib_root, "python3.15"), "site-packages"), seen)
+	infos, err := os.read_directory_by_path(lib_root, -1, context.allocator)
+	if err != nil {
+		return
+	}
+	py_dirs := make([dynamic]string)
+	for fi in infos {
+		if strings.has_prefix(fi.name, "python") && fi.name != "python3.15" {
+			sub := ld_join(lib_root, fi.name)
+			if os.is_dir(sub) {
+				append(&py_dirs, fi.name)
+			}
+		}
+	}
+	slice.sort_by(py_dirs[:], proc(a, b: string) -> bool {
+		return a > b
+	})
+	for name in py_dirs {
+		ld_add_site_dir(ld_join(ld_join(lib_root, name), "site-packages"), seen)
+	}
+}
+
+ld_query_python_site_dirs :: proc(py: string, seen: ^[dynamic]os.File_Info) -> bool {
+	script :: "import site\nfor p in site.getsitepackages(): print(p)\nif getattr(site, 'ENABLE_USER_SITE', False):\n u = site.getusersitepackages()\n if u: print(u)"
+	state, out, _, err := os.process_exec(os.Process_Desc{command = {py, "-E", "-c", script}}, context.allocator)
+	if err != nil || state.exit_code != 0 {
+		return false
+	}
+	for raw in strings.split(string(out), "\n") {
+		line := strings.trim_space(raw)
+		if line != "" {
+			ld_add_site_dir(line, seen)
+		}
+	}
+	return true
+}
+
+// Lazily discover site-packages directories (plus their .pth directory lines) from VIRTUAL_ENV and the active python3.
+ld_site_dirs :: proc() -> []string {
+	if ld_site_probed {
+		return ld_site_paths[:]
+	}
+	ld_site_probed = true
+	seen := make([dynamic]os.File_Info)
+	venv, has_venv := os.lookup_env("VIRTUAL_ENV", context.allocator)
+	venv_isolated := false
+	if has_venv && venv != "" {
+		venv = ld_trim_trailing_sep(venv)
+		when ODIN_OS == .Windows {
+			ld_add_site_dir(ld_join(venv, "Lib/site-packages"), &seen)
+		} else {
+			ld_add_venv_lib_dirs(ld_join(venv, "lib"), &seen)
+			ld_add_venv_lib_dirs(ld_join(venv, "lib64"), &seen)
+		}
+		if !ld_venv_includes_system(venv) {
+			venv_isolated = true
+		}
+	}
+	if !venv_isolated {
+		py := "python3"
+		if has_venv && venv != "" {
+			when ODIN_OS == .Windows {
+				cand := ld_join(venv, "Scripts/python.exe")
+			} else {
+				cand := ld_join(venv, "bin/python3")
+			}
+			if os.is_file(cand) {
+				py = cand
+			}
+		}
+		if !ld_query_python_site_dirs(py, &seen) {
+			if lib := ld_lib(); lib != "" {
+				ld_add_site_dir(ld_join(lib, "site-packages"), &seen)
+				ld_add_site_dir(ld_join(lib, "dist-packages"), &seen)
+			}
+		}
+	}
+	return ld_site_paths[:]
 }
 
 // The module `leaf` inside folder `dir`, in CPython's order: a package (leaf/__init__.py), a file (leaf.py), a
@@ -287,24 +532,80 @@ ld_find_in :: proc(dir, leaf: string) -> Ld_Found {
 	return Ld_Found{}
 }
 
-// A top-level module: the main file's folder first, then Lib/. A namespace package only wins when nothing else is found.
-ld_find_top :: proc(name: string) -> Ld_Found {
-	first := ld_find_in(ld_root_dir, name)
-	if first.kind == .File || first.kind == .Package {
-		return first
-	}
-	second := Ld_Found{}
-	lib := ld_lib()
-	if lib != "" {
-		second = ld_find_in(lib, name)
-		if second.kind == .File || second.kind == .Package {
-			return second
+// Search `dirs` in order for `leaf`. Returns immediately on the first regular package or file; collects namespace portions otherwise.
+ld_find_in_dirs :: proc(dirs: []string, leaf: string, ns_dirs: ^[dynamic]string, ns_seen: ^[dynamic]os.File_Info) -> Ld_Found {
+	for d in dirs {
+		f := ld_find_in(d, leaf)
+		if f.kind == .File || f.kind == .Package {
+			return f
+		}
+		if f.kind == .Namespace && !ld_dir_seen(ns_seen, f.dir) {
+			append(ns_dirs, f.dir)
 		}
 	}
-	if first.kind == .Namespace {
-		return first
+	return Ld_Found{}
+}
+
+// High-priority regular module/package lookup (script dir, --path, PYTHONPATH) before Lib/ and native modules.
+ld_find_before_lib :: proc(name: string) -> Ld_Found {
+	ns_dirs := make([dynamic]string)
+	ns_seen := make([dynamic]os.File_Info)
+	if f := ld_find_in_dirs({ld_root_dir}, name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
 	}
-	return second
+	if f := ld_find_in_dirs(ld_cli_paths, name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	if f := ld_find_in_dirs(ld_env_paths(), name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	return Ld_Found{}
+}
+
+// A top-level module in CPython's sys.path order:
+//   script dir -> --path dirs -> PYTHONPATH -> CPython stdlib Lib/ -> site-packages (+ .pth dirs).
+// A regular package or file at any tier beats a PEP 420 namespace package; namespace portions accumulate across all tiers.
+ld_find_top :: proc(name: string) -> Ld_Found {
+	ns_dirs := make([dynamic]string)
+	ns_seen := make([dynamic]os.File_Info)
+	if f := ld_find_in_dirs({ld_root_dir}, name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	if f := ld_find_in_dirs(ld_cli_paths, name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	if f := ld_find_in_dirs(ld_env_paths(), name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	if lib := ld_lib(); lib != "" {
+		if f := ld_find_in_dirs({lib}, name, &ns_dirs, &ns_seen); f.kind != .None {
+			return f
+		}
+	}
+	if f := ld_find_in_dirs(ld_site_dirs(), name, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	if len(ns_dirs) > 0 {
+		return Ld_Found{kind = .Namespace, path = ns_dirs[0], dir = ns_dirs[0], dirs = ns_dirs}
+	}
+	return Ld_Found{}
+}
+
+// A submodule `leaf` inside package `parent_mi` (supports both regular packages and multi-portion PEP 420 namespace packages).
+ld_find_sub :: proc(parent_mi: int, leaf: string) -> Ld_Found {
+	parent := &ld_modules[parent_mi]
+	if !parent.is_namespace {
+		return ld_find_in(parent.dir, leaf)
+	}
+	ns_dirs := make([dynamic]string)
+	ns_seen := make([dynamic]os.File_Info)
+	if f := ld_find_in_dirs(parent.ns_dirs[:], leaf, &ns_dirs, &ns_seen); f.kind != .None {
+		return f
+	}
+	if len(ns_dirs) > 0 {
+		return Ld_Found{kind = .Namespace, path = ns_dirs[0], dir = ns_dirs[0], dirs = ns_dirs}
+	}
+	return Ld_Found{}
 }
 
 ld_lib_real_dir:    string
@@ -313,6 +614,7 @@ ld_lib_real_probed: bool
 // Is `path` a file of CPython's Lib/? The loader finds a Lib module under the folder ld_lib() names (for example the
 // `opt/` symlink of a Homebrew install) but also under the real folder (`Cellar/...`) when the main file is itself in
 // Lib/, so both spellings count: a prefix test on the string alone treated the same file as a program file.
+// Third-party packages inside `<Lib>/site-packages/` or `<Lib>/dist-packages/` are excluded.
 ld_in_lib :: proc(path: string) -> bool {
 	lib := ld_lib()
 	if lib == "" {
@@ -321,7 +623,12 @@ ld_in_lib :: proc(path: string) -> bool {
 	for len(lib) > 1 && lib[len(lib) - 1] == '/' {
 		lib = lib[:len(lib) - 1]
 	}
-	if strings.has_prefix(path, strings.concatenate({lib, "/"})) {
+	lib_prefix := strings.concatenate({lib, "/"})
+	if strings.has_prefix(path, lib_prefix) {
+		rel := path[len(lib_prefix):]
+		if strings.has_prefix(rel, "site-packages/") || strings.has_prefix(rel, "dist-packages/") {
+			return false
+		}
 		return true
 	}
 	if !ld_lib_real_probed {
@@ -335,7 +642,12 @@ ld_in_lib :: proc(path: string) -> bool {
 	if absolute, err := os.get_absolute_path(path, context.allocator); err == nil {
 		real = absolute
 	}
-	return strings.has_prefix(real, strings.concatenate({ld_lib_real_dir, "/"}))
+	real_prefix := strings.concatenate({ld_lib_real_dir, "/"})
+	if strings.has_prefix(real, real_prefix) {
+		rel := real[len(real_prefix):]
+		return !strings.has_prefix(rel, "site-packages/") && !strings.has_prefix(rel, "dist-packages/")
+	}
+	return false
 }
 
 ld_mangle :: proc(mi: int, name: u32) -> u32 {
@@ -364,11 +676,21 @@ ld_add_export :: proc(mi: int, name: u32, kind: Ld_Export_Kind, mangled: u32, se
 ld_new_module :: proc(name_id: u32, f: Ld_Found, parent: int) -> Loaded_Module {
 	text := intern_get(name_id)
 	is_pkg := f.kind == .Package || f.kind == .Namespace
+	is_ns := f.kind == .Namespace
 	pkg := ""
 	if is_pkg {
 		pkg = text
 	} else if dot := strings.last_index_byte(text, '.'); dot >= 0 {
 		pkg = text[:dot]
+	}
+	ns_dirs: [dynamic]string
+	if is_ns {
+		if len(f.dirs) > 0 {
+			ns_dirs = f.dirs
+		} else if f.dir != "" {
+			ns_dirs = make([dynamic]string, 0, 1)
+			append(&ns_dirs, f.dir)
+		}
 	}
 	return Loaded_Module {
 		name = name_id,
@@ -379,6 +701,8 @@ ld_new_module :: proc(name_id: u32, f: Ld_Found, parent: int) -> Loaded_Module {
 		node_start = u32(len(nodes)),
 		loading = true,
 		is_package = is_pkg,
+		is_namespace = is_ns,
+		ns_dirs = ns_dirs,
 		parent = parent,
 		from_mod = -1,
 		rename = make(map[u32]u32),
@@ -1668,12 +1992,12 @@ ld_site_error :: proc(stmt: u32, cls: string, text: string) {
 	}
 }
 
-// Is `text` (without dots) one of the modules the checker knows natively? A file of the same name next to the main file wins over math.
+// Is `text` (without dots) one of the modules the checker knows natively? A regular file or package in script dir, --path, or PYTHONPATH wins over math.
 ld_native_text :: proc(text: string) -> bool {
 	if text == "sys" || text == "typing" {
 		return true
 	}
-	return (text == "math" || native_module_known(text)) && ld_find_top(text).kind == .None
+	return (text == "math" || native_module_known(text)) && ld_find_before_lib(text).kind == .None
 }
 
 // Load every module on the path a.b.c; each is appended to site.chain. Returns the last, or -1 with the site's error set.
@@ -1697,7 +2021,7 @@ ld_resolve_path :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, text: string) ->
 				ld_site_fail(site, "ModuleNotFoundError", fmt.aprintf("No module named '%s'; '%s' is not a package", prefix, ld_modules[cur].name_text))
 				return -1
 			}
-			found_file = ld_find_in(ld_modules[cur].dir, part)
+			found_file = ld_find_sub(cur, part)
 		}
 		if found_file.kind == .None {
 			if k == 0 && ld_is_c_module(part) && !(ctx.guarded && ld_in_lib(ld_modules[ctx.mi].path)) {
@@ -1901,7 +2225,7 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 			sub_id := intern(strings.concatenate({ld_modules[target].name_text, ".", intern_get(name)}))
 			sub_idx, loaded := ld_by_name[sub_id]
 			if !loaded {
-				sub_found := ld_find_in(ld_modules[target].dir, intern_get(name))
+				sub_found := ld_find_sub(target, intern_get(name))
 				if sub_found.kind != .None {
 					sub_idx = ld_load(sub_id, sub_found, target, nodes[stmt].pos)
 					loaded = true
@@ -2023,6 +2347,9 @@ ld_missing_name_text :: proc(target: int, attr: u32) -> string {
 	// ImportError for a name it does not have yet as for a name of a partly run module (the 'consider renaming' hint inside the script directory).
 	if ld_modules[target].computing {
 		return ld_partial_text(ld_modules[target], attr)
+	}
+	if ld_modules[target].is_namespace {
+		return fmt.aprintf("cannot import name '%s' from '%s' (unknown location)", intern_get(attr), ld_modules[target].name_text)
 	}
 	// python3 3.15.3 shows the absolute path of the module file with symlinks resolved (its __file__), not the path the loader found it by.
 	_, shown := ld_shadow_view(ld_modules[target])
@@ -2692,6 +3019,10 @@ rw_module_attr :: proc(n: u32, target: int) {
 		nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_shown_name(target))}
 		return
 	}
+	if nd.b == intern("__package__") {
+		nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[target].pkg)}
+		return
+	}
 	if exp, found := ld_modules[target].exports[nd.b]; found {
 		nodes[n] = Node{kind = .Name, pos = nd.pos, a = exp.mangled}
 		return
@@ -2736,6 +3067,10 @@ rw_expr :: proc(n: u32) {
 		if !rw_is_shadow(nd.a) {
 			if nd.a == u32(Name_Id.Dunder_Name) && rw_mi > 0 {
 				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_shown_name(rw_mi))}
+				return
+			}
+			if nd.a == intern("__package__") && rw_mi > 0 {
+				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[rw_mi].pkg)}
 				return
 			}
 			if err_txt, is_lazy_err := ld_modules[rw_mi].lazy_err[nd.a]; is_lazy_err {
@@ -2806,12 +3141,13 @@ rw_expr :: proc(n: u32) {
 		if nd.c != 0 { rw_expr(nd.c) }
 	case .Attribute:
 		if target, is_module := rw_module_ref(nd.a); is_module {
-			if nd.b != u32(Name_Id.Dunder_Name) && rw_attr_unbound(target, nd.b) {
+			is_meta := nd.b == u32(Name_Id.Dunder_Name) || nd.b == intern("__package__")
+			if !is_meta && rw_attr_unbound(target, nd.b) {
 				read := ld_unbound_read(nd.pos, ld_attr_text(ld_modules[target], nd.b, true))
 				nodes[n] = nodes[read]
 				return
 			}
-			if nd.b != u32(Name_Id.Dunder_Name) && rw_checked_attr(n, target, nd.b) {
+			if !is_meta && rw_checked_attr(n, target, nd.b) {
 				return
 			}
 			rw_module_attr(n, target)
@@ -3603,8 +3939,13 @@ ld_fatal_trail :: proc(pos: u32) {
 	}
 }
 
-load_user_modules_and_flatten :: proc(input_path: string) -> bool {
+load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string = nil) -> bool {
 	ld_root_dir = ld_dir_of(input_path)
+	ld_cli_paths = extra_paths
+	clear(&ld_env_dirs)
+	ld_env_probed = false
+	clear(&ld_site_paths)
+	ld_site_probed = false
 	clear(&ld_modules)
 	clear(&ld_by_name)
 	clear(&ld_stmt_info)

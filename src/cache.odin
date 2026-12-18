@@ -23,7 +23,7 @@ import "core:time"
 
 RT_CACHE_FORMAT :: "canopy-object-4" // bump whenever object layout or key semantics change
 RT_CACHE_KEEP :: 256 // pruning keeps the newest 256 runtime subsystem entries (`rt-...`)
-TU_CACHE_KEEP :: 256 // and the newest 256 module entries (`tu-...`); a hit makes an entry the newest
+TU_CACHE_KEEP :: 2048 // and the newest 2048 module entries (`tu-...`); a hit makes an entry the newest
 
 // The flags of the runtime and module compiles. The compile command and the cache key both use this list, so they
 // cannot differ. On ELF platforms (Linux/BSD), -ffunction-sections and -fdata-sections pair with -Wl,--gc-sections
