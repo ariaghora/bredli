@@ -3261,6 +3261,16 @@ rw_module_attr :: proc(n: u32, target: int) {
 		nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[target].pkg)}
 		return
 	}
+	if nd.b == intern("__file__") && ld_modules[target].path != "" {
+		nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[target].path)}
+		return
+	}
+	if nd.b == intern("__dict__") {
+		mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mod")})
+		rw_module_value(mod_call, target)
+		nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = nd.b}
+		return
+	}
 	if exp, found := ld_modules[target].exports[nd.b]; found {
 		nodes[n] = Node{kind = .Name, pos = nd.pos, a = exp.mangled}
 		return
