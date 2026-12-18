@@ -12,6 +12,7 @@
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 
 /* =========================================================================
@@ -7782,12 +7783,188 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
 
 /* ---- Statement helpers: import, class, with, try ---- */
 
+static double ev_math_arg(rt_val v, const char *fn)
+{
+    if (v.tag == RT_T_FLOAT) return v.v.f;
+    if (v.tag == RT_T_INT) return (double)v.v.i;
+    if (v.tag == RT_T_BOOL) return v.v.i ? 1.0 : 0.0;
+    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
+    if (v.tag == RT_T_OBJ) {
+        rt_val r;
+        if (rt_obj_special(v, "__float__", NULL, 0, &r) && r.tag == RT_T_FLOAT) return r.v.f;
+        if (rt_obj_special(v, "__index__", NULL, 0, &r)) return ev_math_arg(r, fn);
+    }
+    rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(v));
+}
+
+#define EV_MATH1(name, cfn) \
+static rt_val ev_math_##name(rt_val *a, int64_t n) { \
+    if (n != 1) rt_fail_fmt("TypeError", "math." #name "() takes exactly one argument (%lld given)", (long long)n); \
+    return rt_val_float(cfn(ev_math_arg(a[0], #name))); \
+}
+EV_MATH1(sin, sin) EV_MATH1(cos, cos) EV_MATH1(tan, tan)
+EV_MATH1(asin, asin) EV_MATH1(acos, acos) EV_MATH1(atan, atan)
+EV_MATH1(sinh, sinh) EV_MATH1(cosh, cosh) EV_MATH1(tanh, tanh)
+EV_MATH1(asinh, asinh) EV_MATH1(acosh, acosh) EV_MATH1(atanh, atanh)
+EV_MATH1(exp, exp) EV_MATH1(expm1, expm1) EV_MATH1(exp2, exp2)
+EV_MATH1(log2, log2) EV_MATH1(log10, log10) EV_MATH1(log1p, log1p)
+EV_MATH1(sqrt, sqrt) EV_MATH1(cbrt, cbrt) EV_MATH1(fabs, fabs)
+EV_MATH1(erf, erf) EV_MATH1(erfc, erfc) EV_MATH1(gamma, tgamma) EV_MATH1(lgamma, lgamma)
+#undef EV_MATH1
+
+static rt_val ev_math_log(rt_val *a, int64_t n) {
+    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "log expected 1 or 2 arguments, got %lld", (long long)n);
+    double x = ev_math_arg(a[0], "log");
+    if (n == 2) return rt_val_float(log(x) / log(ev_math_arg(a[1], "log")));
+    return rt_val_float(log(x));
+}
+static rt_val ev_math_atan2(rt_val *a, int64_t n) {
+    if (n != 2) rt_fail_fmt("TypeError", "atan2 expected 2 arguments, got %lld", (long long)n);
+    return rt_val_float(atan2(ev_math_arg(a[0], "atan2"), ev_math_arg(a[1], "atan2")));
+}
+static rt_val ev_math_pow(rt_val *a, int64_t n) {
+    if (n != 2) rt_fail_fmt("TypeError", "pow expected 2 arguments, got %lld", (long long)n);
+    return rt_val_float(pow(ev_math_arg(a[0], "pow"), ev_math_arg(a[1], "pow")));
+}
+static rt_val ev_math_fmod(rt_val *a, int64_t n) {
+    if (n != 2) rt_fail_fmt("TypeError", "fmod expected 2 arguments, got %lld", (long long)n);
+    return rt_val_float(fmod(ev_math_arg(a[0], "fmod"), ev_math_arg(a[1], "fmod")));
+}
+static rt_val ev_math_copysign(rt_val *a, int64_t n) {
+    if (n != 2) rt_fail_fmt("TypeError", "copysign expected 2 arguments, got %lld", (long long)n);
+    return rt_val_float(copysign(ev_math_arg(a[0], "copysign"), ev_math_arg(a[1], "copysign")));
+}
+static rt_val ev_math_hypot(rt_val *a, int64_t n) {
+    double s = 0.0;
+    for (int64_t i = 0; i < n; i++) s = hypot(s, ev_math_arg(a[i], "hypot"));
+    return rt_val_float(s);
+}
+static rt_val ev_math_floor(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.floor() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BIG) return a[0];
+    if (a[0].tag == RT_T_BOOL) return rt_val_int(a[0].v.i);
+    return rt_val_int((rt_int)floor(ev_math_arg(a[0], "floor")));
+}
+static rt_val ev_math_ceil(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.ceil() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BIG) return a[0];
+    if (a[0].tag == RT_T_BOOL) return rt_val_int(a[0].v.i);
+    return rt_val_int((rt_int)ceil(ev_math_arg(a[0], "ceil")));
+}
+static rt_val ev_math_trunc(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.trunc() takes exactly one argument (%lld given)", (long long)n);
+    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BIG) return a[0];
+    if (a[0].tag == RT_T_BOOL) return rt_val_int(a[0].v.i);
+    return rt_val_int((rt_int)trunc(ev_math_arg(a[0], "trunc")));
+}
+static rt_val ev_math_degrees(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.degrees() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_float(ev_math_arg(a[0], "degrees") * (180.0 / 3.14159265358979323846));
+}
+static rt_val ev_math_radians(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.radians() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_float(ev_math_arg(a[0], "radians") * (3.14159265358979323846 / 180.0));
+}
+static rt_val ev_math_isnan(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.isnan() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_bool(isnan(ev_math_arg(a[0], "isnan")) != 0);
+}
+static rt_val ev_math_isinf(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.isinf() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_bool(isinf(ev_math_arg(a[0], "isinf")) != 0);
+}
+static rt_val ev_math_isfinite(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "math.isfinite() takes exactly one argument (%lld given)", (long long)n);
+    return rt_val_bool(isfinite(ev_math_arg(a[0], "isfinite")) != 0);
+}
+static rt_val ev_math_ldexp(rt_val *a, int64_t n) {
+    if (n != 2) rt_fail_fmt("TypeError", "ldexp expected 2 arguments, got %lld", (long long)n);
+    return rt_val_float(ldexp(ev_math_arg(a[0], "ldexp"), (int)rt_val_as_int(a[1])));
+}
+static rt_val ev_math_frexp(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "frexp expected 1 argument, got %lld", (long long)n);
+    int exp_v = 0;
+    double m = frexp(ev_math_arg(a[0], "frexp"), &exp_v);
+    rt_val items[2] = { rt_val_float(m), rt_val_int(exp_v) };
+    return rt_val_tuple(rt_tuple_from(2, items));
+}
+static rt_val ev_math_factorial(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "factorial() takes exactly one argument (%lld given)", (long long)n);
+    int64_t k = rt_val_as_int(a[0]);
+    if (k < 0) rt_fail("ValueError", "factorial() not defined for negative values");
+    rt_val r = rt_val_int(1);
+    for (int64_t i = 2; i <= k; i++) r = rt_val_mul(r, rt_val_int(i));
+    return r;
+}
+static rt_val ev_math_gcd(rt_val *a, int64_t n) {
+    rt_val g = rt_val_int(0);
+    for (int64_t i = 0; i < n; i++) {
+        rt_val v = rt_val_abs(rt_val_as_pint(a[i]));
+        while (rt_vtruthy(v)) {
+            rt_val r = rt_val_mod(g, v);
+            g = v;
+            v = r;
+        }
+    }
+    return g;
+}
+static rt_val ev_math_lcm(rt_val *a, int64_t n) {
+    rt_val l = rt_val_int(1);
+    for (int64_t i = 0; i < n; i++) {
+        rt_val v = rt_val_abs(rt_val_as_pint(a[i]));
+        if (!rt_vtruthy(v)) return rt_val_int(0);
+        rt_val args2[2] = { l, v };
+        rt_val g = ev_math_gcd(args2, 2);
+        l = rt_val_mul(rt_val_floordiv(l, g), v);
+    }
+    return l;
+}
+static rt_val ev_math_fsum(rt_val *a, int64_t n) {
+    if (n != 1) rt_fail_fmt("TypeError", "fsum() takes exactly one argument (%lld given)", (long long)n);
+    double s = 0.0;
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val v;
+    while (rt_iter_next(&it, &v)) s += ev_math_arg(v, "fsum");
+    return rt_val_float(s);
+}
+static rt_val ev_math_prod(rt_val *a, int64_t n) {
+    if (n < 1 || n > 2) rt_fail_fmt("TypeError", "prod() takes 1 or 2 arguments (%lld given)", (long long)n);
+    rt_val r = n == 2 ? a[1] : rt_val_int(1);
+    rt_iter it = rt_val_iter(a[0]);
+    rt_val v;
+    while (rt_iter_next(&it, &v)) r = rt_val_mul(r, v);
+    return r;
+}
+
+static rt_val ev_build_math_module(void)
+{
+    rt_val mod = rt_mod_register(RT_STR("math"));
+    rt_obj *m = mod.v.o;
+    nm_set(m, "pi", rt_val_float(3.14159265358979323846));
+    nm_set(m, "e", rt_val_float(2.71828182845904523536));
+    nm_set(m, "tau", rt_val_float(6.28318530717958647692));
+    nm_set(m, "inf", rt_val_float((double)INFINITY));
+    nm_set(m, "nan", rt_val_float((double)NAN));
+#define MREG(name) nm_set(m, #name, rt_val_func(rt_func_new(ev_math_##name, #name, -1, 0, NULL)))
+    MREG(sin); MREG(cos); MREG(tan); MREG(asin); MREG(acos); MREG(atan); MREG(atan2);
+    MREG(sinh); MREG(cosh); MREG(tanh); MREG(asinh); MREG(acosh); MREG(atanh);
+    MREG(exp); MREG(expm1); MREG(exp2); MREG(log); MREG(log2); MREG(log10); MREG(log1p);
+    MREG(sqrt); MREG(cbrt); MREG(pow); MREG(fabs); MREG(floor); MREG(ceil); MREG(trunc);
+    MREG(fmod); MREG(copysign); MREG(hypot); MREG(degrees); MREG(radians);
+    MREG(erf); MREG(erfc); MREG(gamma); MREG(lgamma);
+    MREG(isnan); MREG(isinf); MREG(isfinite); MREG(ldexp); MREG(frexp);
+    MREG(factorial); MREG(gcd); MREG(lcm); MREG(fsum); MREG(prod);
+#undef MREG
+    return mod;
+}
+
 static rt_val ev_import_module(const char *name)
 {
     rt_dict *mods = rt_sys_modules();
     rt_val key = cstr_val(name);
     rt_val m;
     if (rt_dict_lookup(mods, key, &m)) return m;
+    if (strcmp(name, "math") == 0) return ev_build_math_module();
     if (rt_native_module_exists(name)) return rt_native_module(name);
     rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
 }
@@ -8209,6 +8386,23 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
         rt_val mod = ev_import_module(n->u.imp.module);
         if (n->u.imp.is_star) {
             rt_val d = rt_val_getattr(mod, rt_name_c("__dict__"));
+            rt_val all_v = rt_val_getattr_default(mod, rt_name_c("__all__"), rt_val_none());
+            if (all_v.tag != RT_T_NONE) {
+                rt_iter ait = rt_val_iter(all_v);
+                rt_val aname;
+                while (rt_iter_next(&ait, &aname)) {
+                    if (aname.tag != RT_T_STR) continue;
+                    const rt_name *nm = rt_name_intern(*aname.v.s);
+                    if (!rt_val_hasattr(mod, nm)) continue;
+                    EvNode tmp;
+                    memset(&tmp, 0, sizeof tmp);
+                    tmp.kind = EV_N_NAME;
+                    tmp.u.name.id = ev_strndup(aname.v.s->p, (size_t)aname.v.s->len);
+                    tmp.u.name.var_kind = EV_VAR_CLASS_NAME;
+                    ev_store_name(F, &tmp, rt_val_getattr(mod, nm));
+                }
+                return ev_res_none();
+            }
             if (d.tag == RT_T_DICT) {
                 rt_dict *dd = d.v.d;
                 for (int64_t i = 0; i < dd->nent; i++) {
