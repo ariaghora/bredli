@@ -2575,7 +2575,7 @@ ck_sys_attr :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 		fatal(nd.pos, "cannot %s 'sys.%s': the sys module cannot be modified", "assign to" if mode == .Store else "delete", text)
 	}
 	if nd.b != ck_nm.argv {
-		if native_sys_has(text) {
+		if native_sys_has(text) && (text != "executable" || ld_pos_is_lib_or_tp(nd.pos)) {
 			nodes[nd.a].b = 0
 			nodes[nd.a].type = TY_INVALID
 			nodes[n].d = ATTR_NATIVE
