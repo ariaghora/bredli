@@ -216,6 +216,19 @@ NATIVE_MODULES := [?]Native_Module {
 		name = "_string",
 		exports = []string{"formatter_parser", "formatter_field_name_split"},
 	},
+	{
+		name = "_imp",
+		exports = []string{
+			"acquire_lock", "release_lock", "lock_held", "is_builtin", "is_frozen", "is_frozen_package",
+			"extension_suffixes", "source_hash", "get_frozen_object", "find_frozen", "init_frozen",
+			"init_builtin", "create_builtin", "exec_builtin", "create_dynamic", "exec_dynamic",
+			"check_hash_based_pycs", "pyc_magic_number_token",
+		},
+		hidden = []string{
+			"_frozen_module_names", "_fix_co_filename", "_set_lazy_attributes",
+			"_override_frozen_modules_for_tests", "_override_multi_interp_extensions_check",
+		},
+	},
 }
 
 // A native class a program class may derive from: the C descriptor and the C struct whose bytes follow rt_obj in an instance.
