@@ -80,11 +80,26 @@ typedef struct {
     uint16_t live_count;
     uint8_t cls_idx;
     uint8_t atomic;
+    uint8_t on_queue;
+    uint8_t uniform_kind;
+    uint8_t has_old;
+    uint8_t on_rem;
+    uint8_t alloc_dirty;
+    uint8_t has_cons_old;
+    uint16_t _pad;
+    uint64_t dirty_cards;
     char *base;
     char *end;
     gc_page *next_all;
     gc_page *next_avail;
-    gc_bit_pair bits[GC_PAGE_WORDS];
+    gc_bit_pair bits[16];
+    union {
+        gc_bit_pair hi_bits[16];
+        struct {
+            uint64_t scanned[16];
+            uint8_t kinds[496];
+        } sc;
+    } u;
 } gc_page_hdr;
 
 struct gc_page {
@@ -93,6 +108,11 @@ struct gc_page {
 };
 
 #define GC_PAGE_BASE_OFF ((offsetof(gc_page, raw) + 15u) & ~(size_t)15u)
+
+static inline gc_bit_pair *gc_page_bp(gc_page *p, size_t w)
+{
+    return w < 16u ? &p->h.bits[w] : &p->h.u.hi_bits[w - 16u];
+}
 
 typedef struct {
     void *fl;
@@ -161,6 +181,11 @@ static gc_mark_item *gc_mstack;
 static size_t gc_mstack_len;
 static size_t gc_mstack_cap;
 static int gc_mark_overflow;
+static gc_page **gc_pq;
+static size_t gc_pq_head;
+static size_t gc_pq_tail;
+static size_t gc_pq_mask;
+static int gc_pq_overflow;
 
 static gc_root_range *gc_roots;
 static size_t gc_nroots;
@@ -455,6 +480,33 @@ static void gc_mark_push_grow(const char *base, size_t size)
     gc_mstack_len++;
 }
 
+static void gc_prepare_pq(void)
+{
+    size_t need = gc_npages + 16u;
+    if (!gc_pq || gc_pq_mask + 1u < need) {
+        size_t cap = 64u;
+        while (cap < need) cap <<= 1;
+        gc_page **npq = realloc(gc_pq, cap * sizeof *npq);
+        if (npq) {
+            gc_pq = npq;
+            gc_pq_mask = cap - 1u;
+        }
+    }
+    gc_pq_head = 0;
+    gc_pq_tail = 0;
+    gc_pq_overflow = 0;
+}
+
+static inline void gc_pq_push(gc_page *p)
+{
+    if (gc_pq && (gc_pq_tail - gc_pq_head) <= gc_pq_mask) {
+        gc_pq[gc_pq_tail & gc_pq_mask] = p;
+        gc_pq_tail++;
+    } else {
+        gc_pq_overflow = 1;
+    }
+}
+
 static inline size_t gc_page_slot_idx(const gc_page *p, uintptr_t addr)
 {
     size_t off = (size_t)(addr & (GC_PAGE_TOTAL - 1u)) - GC_PAGE_BASE_OFF;
@@ -467,10 +519,13 @@ static inline void gc_mark_small(gc_page *p, uintptr_t addr)
     if (idx >= p->h.nslots) return;
     size_t w = idx >> 6;
     uint64_t bit = (uint64_t)1 << (idx & 63);
-    gc_bit_pair *bp = &p->h.bits[w];
+    gc_bit_pair *bp = gc_page_bp(p, w);
     if (!((bp->alloc & ~bp->mark) & bit)) return;
     bp->mark |= bit;
-    if (!p->h.atomic) gc_mark_push(p->h.base + idx * p->h.slot_size, p->h.slot_size);
+    if (!p->h.atomic && !p->h.on_queue) {
+        p->h.on_queue = 1;
+        gc_pq_push(p);
+    }
 }
 
 static void gc_mark_large(uintptr_t addr)
@@ -545,7 +600,7 @@ int rt_gc_is_marked(const void *ptr)
                 size_t poff = (size_t)(addr & (GC_PAGE_TOTAL - 1u));
                 if (poff >= GC_PAGE_BASE_OFF && poff < p->h.end_off) {
                     size_t idx = gc_page_slot_idx(p, addr);
-                    return idx < p->h.nslots && ((p->h.bits[idx >> 6].mark >> (idx & 63)) & 1u) != 0;
+                    return idx < p->h.nslots && ((gc_page_bp(p, idx >> 6)->mark >> (idx & 63)) & 1u) != 0;
                 }
                 return 0;
             }
@@ -560,7 +615,7 @@ int rt_gc_is_marked(const void *ptr)
                 gc_page *p = e->p;
                 if (p && addr >= (uintptr_t)p->h.base && addr < (uintptr_t)p->h.end) {
                     size_t idx = gc_page_slot_idx(p, addr);
-                    return idx < p->h.nslots && ((p->h.bits[idx >> 6].mark >> (idx & 63)) & 1u) != 0;
+                    return idx < p->h.nslots && ((gc_page_bp(p, idx >> 6)->mark >> (idx & 63)) & 1u) != 0;
                 }
                 break;
             }
@@ -624,27 +679,46 @@ static void gc_scan_range(const void *base, size_t size)
     }
 }
 
+static void gc_scan_page_slots(gc_page *p)
+{
+    size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
+    size_t slot_sz = p->h.slot_size;
+    const char *base = p->h.base;
+    for (size_t w = 0; w < nwords; w++) {
+        uint64_t todo = p->h.bits[w].mark & ~p->h.u.sc.scanned[w];
+        if (!todo) continue;
+        p->h.u.sc.scanned[w] |= todo;
+        size_t wbase = w << 6;
+        while (todo) {
+            unsigned b = gc_ctz64(todo);
+            todo &= todo - 1u;
+            gc_scan_range(base + (wbase + b) * slot_sz, slot_sz);
+        }
+    }
+}
+
 static void gc_drain_marks(void)
 {
     for (;;) {
-        while (gc_mstack_len > 0) {
-            gc_mark_item it = gc_mstack[--gc_mstack_len];
-            gc_scan_range(it.base, it.size);
+        while (gc_pq_head != gc_pq_tail || gc_mstack_len > 0) {
+            while (gc_pq_head != gc_pq_tail) {
+                gc_page *p = gc_pq[gc_pq_head & gc_pq_mask];
+                gc_pq_head++;
+                p->h.on_queue = 0;
+                gc_scan_page_slots(p);
+            }
+            while (gc_mstack_len > 0) {
+                gc_mark_item it = gc_mstack[--gc_mstack_len];
+                gc_scan_range(it.base, it.size);
+            }
         }
-        if (!gc_mark_overflow) break;
+        if (!gc_pq_overflow && !gc_mark_overflow) break;
+        gc_pq_overflow = 0;
         gc_mark_overflow = 0;
         for (gc_page *p = gc_all_pages; p; p = p->h.next_all) {
             if (p->h.atomic) continue;
-            size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
-            for (size_t w = 0; w < nwords; w++) {
-                uint64_t bits = p->h.bits[w].mark;
-                while (bits) {
-                    unsigned b = gc_ctz64(bits);
-                    bits &= bits - 1;
-                    size_t idx = (w << 6) + b;
-                    gc_scan_range(p->h.base + idx * p->h.slot_size, p->h.slot_size);
-                }
-            }
+            p->h.on_queue = 0;
+            gc_scan_page_slots(p);
         }
         for (gc_large *l = gc_large_list; l; l = l->h.next) {
             if (!l->h.atomic && l->h.mark) gc_scan_range((const char *)(l + 1), l->h.size);
@@ -713,14 +787,14 @@ static void gc_flush_bins(void)
             if (!p) continue;
             uint16_t new_bump = (uint16_t)((size_t)(b->bump_cur - p->h.base) / p->h.slot_size);
             for (uint16_t idx = p->h.bump_used; idx < new_bump; idx++) {
-                p->h.bits[idx >> 6].alloc |= ((uint64_t)1 << (idx & 63));
+                gc_page_bp(p, idx >> 6)->alloc |= ((uint64_t)1 << (idx & 63));
             }
             p->h.bump_used = new_bump;
             void *q = b->fl;
             while (q) {
                 void *next = *(void **)q;
                 size_t idx = (size_t)((char *)q - p->h.base) / p->h.slot_size;
-                p->h.bits[idx >> 6].alloc &= ~((uint64_t)1 << (idx & 63));
+                gc_page_bp(p, idx >> 6)->alloc &= ~((uint64_t)1 << (idx & 63));
                 q = next;
             }
             b->fl = NULL;
@@ -772,6 +846,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, const void *regs
     gc_flush_bins();
     gc_prepare_large_sorted();
     gc_prepare_flat_map();
+    gc_prepare_pq();
     gc_mark_overflow = 0;
     gc_mstack_len = 0;
 
@@ -835,11 +910,23 @@ static void gc_collect_body(int scan_stack, int run_finalizers, const void *regs
         gc_page *p = *pp;
         size_t live = 0;
         size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
-        for (size_t w = 0; w < nwords; w++) {
-            uint64_t m = p->h.bits[w].mark;
-            p->h.bits[w].alloc = m;
-            p->h.bits[w].mark = 0;
-            if (m) live += gc_popcount64(m);
+        if (!p->h.atomic) {
+            p->h.on_queue = 0;
+            for (size_t w = 0; w < nwords; w++) {
+                uint64_t m = p->h.bits[w].mark;
+                p->h.bits[w].alloc = m;
+                p->h.bits[w].mark = 0;
+                p->h.u.sc.scanned[w] = 0;
+                if (m) live += gc_popcount64(m);
+            }
+        } else {
+            for (size_t w = 0; w < nwords; w++) {
+                gc_bit_pair *bp = gc_page_bp(p, w);
+                uint64_t m = bp->mark;
+                bp->alloc = m;
+                bp->mark = 0;
+                if (m) live += gc_popcount64(m);
+            }
         }
         p->h.live_count = (uint16_t)live;
         if (live == 0) {
@@ -963,7 +1050,8 @@ static void gc_adopt_page(gc_page *p, gc_bin *b)
             uint64_t mask = (w * 64u + 64u <= p->h.bump_used)
                 ? ~0ULL
                 : (((uint64_t)1 << (p->h.bump_used & 63u)) - 1u);
-            uint64_t free_w = (~p->h.bits[w].alloc) & mask;
+            gc_bit_pair *bp = gc_page_bp(p, w);
+            uint64_t free_w = (~bp->alloc) & mask;
             while (free_w) {
                 unsigned bit = gc_ctz64(free_w);
                 free_w &= free_w - 1;
@@ -973,7 +1061,7 @@ static void gc_adopt_page(gc_page *p, gc_bin *b)
                 fl = slot;
                 free_slots++;
             }
-            p->h.bits[w].alloc |= mask;
+            bp->alloc |= mask;
         }
     }
     b->cur_page = p;
@@ -1036,7 +1124,7 @@ static void *gc_refill(size_t cls_idx, int atomic, int zero)
     if (b->cur_page) {
         gc_page *old = b->cur_page;
         for (uint16_t idx = old->h.bump_used; idx < old->h.nslots; idx++) {
-            old->h.bits[idx >> 6].alloc |= ((uint64_t)1 << (idx & 63));
+            gc_page_bp(old, idx >> 6)->alloc |= ((uint64_t)1 << (idx & 63));
         }
         old->h.bump_used = old->h.nslots;
         b->cur_page = NULL;

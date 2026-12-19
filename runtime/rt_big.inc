@@ -150,20 +150,20 @@ static uint32_t mag_divrem1(uint32_t *q, const uint32_t *a, int64_t n, uint32_t 
 static void mag_divmod(const uint32_t *a, int64_t an, const uint32_t *b, int64_t bn, uint32_t **qo, int64_t *qn, uint32_t **ro, int64_t *rn)
 {
     if (mag_cmp(a, an, b, bn) < 0) {
-        uint32_t *r = rt_alloc((size_t)(an > 0 ? an : 1) * sizeof *r);
+        uint32_t *r = rt_alloc_atomic((size_t)(an > 0 ? an : 1) * sizeof *r);
         if (an > 0) memcpy(r, a, (size_t)an * sizeof *r);
         *qo = NULL; *qn = 0; *ro = r; *rn = an;
         return;
     }
     int64_t ql = an - bn + 1;
-    uint32_t *q = rt_alloc((size_t)ql * sizeof *q), *r = rt_alloc((size_t)bn * sizeof *r);
+    uint32_t *q = rt_alloc_atomic((size_t)ql * sizeof *q), *r = rt_alloc_atomic((size_t)bn * sizeof *r);
     *qo = q; *qn = ql; *ro = r; *rn = bn;
     if (bn == 1) {
         r[0] = mag_divrem1(q, a, an, b[0]);
         return;
     }
     int s = 31 - (bit_length_u64(b[bn - 1]) - 1);                       /* leading zero bits of the top divisor limb */
-    uint32_t *vn = rt_alloc((size_t)bn * sizeof *vn), *un = rt_alloc((size_t)(an + 1) * sizeof *un);
+    uint32_t *vn = rt_alloc_atomic((size_t)bn * sizeof *vn), *un = rt_alloc_atomic((size_t)(an + 1) * sizeof *un);
     for (int64_t i = bn - 1; i > 0; i--) vn[i] = (b[i] << s) | (s ? b[i - 1] >> (32 - s) : 0);
     vn[0] = b[0] << s;
     un[an] = s ? a[an - 1] >> (32 - s) : 0;
@@ -306,13 +306,13 @@ void rt_big_divmod(rt_val a, rt_val b, rt_val *qo, rt_val *ro)             /* fl
     while (qn > 0 && q[qn - 1] == 0) qn--;
     while (rn > 0 && r[rn - 1] == 0) rn--;
     if (x.neg != y.neg && rn > 0) {                                      /* floor: q = -(|q| + 1), r = |y| - |r| with the sign of y */
-        uint32_t *q1 = rt_alloc((size_t)(qn + 1) * sizeof *q1);
+        uint32_t *q1 = rt_alloc_atomic((size_t)(qn + 1) * sizeof *q1);
         uint64_t c = 1;
         for (int64_t i = 0; i < qn; i++) { c += q[i]; q1[i] = (uint32_t)c; c >>= 32; }
         q1[qn] = (uint32_t)c;
         *qo = big_from_mag(q1, qn + 1, 1);
         rt_big *rb = big_new(y.n);
-        uint32_t *rpad = rt_alloc((size_t)y.n * sizeof *rpad);
+        uint32_t *rpad = rt_alloc_atomic((size_t)y.n * sizeof *rpad);
         memset(rpad, 0, (size_t)y.n * sizeof *rpad);
         memcpy(rpad, r, (size_t)rn * sizeof *r);
         mag_sub(rb->d, y.d, y.n, rpad, y.n);
@@ -401,7 +401,7 @@ rt_val rt_big_bitop(int op, rt_val a, rt_val b)                          /* op i
     bv_set(&x, a);
     bv_set(&y, b);
     int64_t len = (x.n > y.n ? x.n : y.n) + 1;
-    uint32_t *p = rt_alloc((size_t)len * 3 * sizeof *p), *u = p, *v = p + len, *r = p + 2 * len;
+    uint32_t *p = rt_alloc_atomic((size_t)len * 3 * sizeof *p), *u = p, *v = p + len, *r = p + 2 * len;
     twos(u, len, &x);
     twos(v, len, &y);
     for (int64_t i = 0; i < len; i++) r[i] = op == '&' ? (u[i] & v[i]) : op == '|' ? (u[i] | v[i]) : (u[i] ^ v[i]);
@@ -538,10 +538,10 @@ double rt_big_truediv(rt_val a, rt_val b)
     uint32_t *num;
     int64_t nn;
     if (shift <= 0) {
-        num = rt_alloc((size_t)(x.n + (-shift) / 32 + 1) * sizeof *num);
+        num = rt_alloc_atomic((size_t)(x.n + (-shift) / 32 + 1) * sizeof *num);
         nn = mag_shl(num, x.d, x.n, -shift);
     } else {
-        num = rt_alloc((size_t)x.n * sizeof *num);
+        num = rt_alloc_atomic((size_t)x.n * sizeof *num);
         bool lost;
         nn = mag_shr(num, x.d, x.n, shift, &lost);
         inexact = lost;
@@ -579,7 +579,7 @@ rt_str rt_big_to_str(rt_val a)                                            /* dec
     if (x.n == 0) return RT_STR("0");
     if (bv_bits(&x) > 14285) big_digits_limit(-1);                        /* >= 2**14285 > 10**4300 */
     int64_t n = x.n, groups_cap = n + n / 8 + 2, g = 0;
-    uint32_t *t = rt_alloc((size_t)n * sizeof *t), *groups = rt_alloc((size_t)groups_cap * sizeof *groups);
+    uint32_t *t = rt_alloc_atomic((size_t)n * sizeof *t), *groups = rt_alloc_atomic((size_t)groups_cap * sizeof *groups);
     memcpy(t, x.d, (size_t)n * sizeof *t);
     while (n > 0) {
         groups[g++] = mag_divrem1(t, t, n, 1000000000u);
@@ -591,7 +591,7 @@ rt_str rt_big_to_str(rt_val a)                                            /* dec
     do { top[tl++] = (char)('0' + tg % 10); tg /= 10; } while (tg);
     int64_t digits = (g - 1) * 9 + (int64_t)tl;
     if (digits > BIG_MAX_STR_DIGITS) big_digits_limit(-1);
-    char *out = rt_alloc((size_t)digits + 2), *o = out;
+    char *out = rt_alloc_atomic((size_t)digits + 2), *o = out;
     if (x.neg) *o++ = '-';
     while (tl) *o++ = top[--tl];
     for (int64_t i = g - 2; i >= 0; i--) {
@@ -608,7 +608,7 @@ rt_str rt_big_to_pow2(rt_val a, int bits, bool upper)                      /* th
     bv_set(&x, a);
     if (x.n == 0) return RT_STR("0");
     int64_t nb = bv_bits(&x), nd = (nb + bits - 1) / bits;
-    char *out = rt_alloc((size_t)nd + 1);
+    char *out = rt_alloc_atomic((size_t)nd + 1);
     const char *digs = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     for (int64_t k = 0; k < nd; k++) {
         int64_t pos = k * bits;
@@ -626,7 +626,7 @@ rt_val rt_big_from_digits(const unsigned char *digs, int64_t n, int base, int ne
     uint64_t unit = 1;
     while (unit * (uint64_t)base <= BIG_MASK) { unit *= (uint64_t)base; k++; }      /* base**k < 2**32 */
     int64_t cap = (n * 6) / 32 + 3, dn = 0;
-    uint32_t *d = rt_alloc((size_t)cap * sizeof *d);
+    uint32_t *d = rt_alloc_atomic((size_t)cap * sizeof *d);
     int64_t i = 0, first = n % k ? n % k : k;
     while (i < n) {
         int64_t len = i == 0 ? first : k;
