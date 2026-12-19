@@ -5383,7 +5383,7 @@ ck_method_call :: proc(n: u32) -> Type_Id {
 				}
 				fatal(nd.pos, "keyword arguments are not supported when calling '%s' on a receiver whose class is not known statically: the method is looked up by name at run time. Call it with positional arguments, or make the receiver's type known (an instance created in the same scope, or an annotation)", text)
 			}
-			if ld_pos_is_lib_or_tp(nd.pos) {
+			if ld_pos_is_lib_or_tp(nd.pos) || (text == "replace" && (rt == TY_INVALID || types[rt].kind == .Value)) {
 				return ck_user_name_call(n)
 			}
 			fatal(nd.pos, "%s() does not take keyword arguments", text)
