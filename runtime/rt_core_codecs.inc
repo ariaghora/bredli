@@ -130,7 +130,14 @@ static rt_val codecs_lookup(rt_val *a, int64_t n)
     }
     int ckind = 0, carg = 0;
     const char *cname = NULL;
-    if (rt_codec_lookup(low.v.s->p, &ckind, &carg, &cname)) {
+    char norm_buf[128];
+    const char *norm_cstr = NULL;
+    if ((size_t)low.v.s->len < sizeof norm_buf) {
+        if (low.v.s->len > 0) memcpy(norm_buf, low.v.s->p, (size_t)low.v.s->len);
+        norm_buf[low.v.s->len] = '\0';
+        norm_cstr = norm_buf;
+    }
+    if (norm_cstr && rt_codec_lookup(norm_cstr, &ckind, &carg, &cname)) {
         rt_cls_enable();
         if (!codecs_info_inited) {
             codecs_info_inited = 1;
@@ -152,7 +159,7 @@ static rt_val codecs_lookup(rt_val *a, int64_t n)
         nm_set(&po->hdr, "_is_text_encoding", rt_val_bool(ckind != 9));
         return rt_val_obj(&po->hdr);
     }
-    rt_fail_fmt("LookupError", "unknown encoding: %s", a[0].v.s->p);
+    rt_fail_fmt("LookupError", "unknown encoding: %.*s", (int)a[0].v.s->len, a[0].v.s->p);
 }
 
 static rt_val codecs_err_strict(rt_val *a, int64_t n)

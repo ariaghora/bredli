@@ -1018,6 +1018,7 @@ static ntab **func_attrs(const rt_func *f, bool create)
     while (fattrs[i].f) i = (i + 1) & mask;
     fattrs[i].f = f;
     fattrs[i].t = NULL;
+    rt_gc_wb(&fattrs[i]);
     nfattrs++;
     return &fattrs[i].t;
 }
@@ -3283,6 +3284,7 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
         if (e->kind == RT_SIC_FIELD) {
             *(rt_val *)((char *)ob + e->offset) = v;
             if (e->present_offset >= 0) *((uint8_t *)ob + e->present_offset) = 1;
+            rt_gc_wb_val(ob, v);
             return;
         }
         if (e->kind == RT_SIC_EXTRA) {
@@ -3318,6 +3320,7 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
                     ic->next = (uint8_t)((slot + 1) & 3);
                     *field_ref(ob, f) = v;
                     field_set_present(ob, f, 1);
+                    rt_gc_wb_val(ob, v);
                     return;
                 } else if (!(rt_cls_ops && rt_cls_ops->slots_deny(c, name))) {
                     ic->e[slot].cls = c; ic->e[slot].kind = RT_SIC_EXTRA;
