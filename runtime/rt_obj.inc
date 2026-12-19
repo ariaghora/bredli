@@ -193,7 +193,7 @@ const rt_name *rt_name_of_val(rt_val v)
 
 /* ---------- name -> value tables (instance extra tables, class extra tables, function attributes) ---------- */
 
-const rt_name ntab_tomb = { { "", 0 }, -1, 0, 0, 0, 0, 0 };
+const rt_name ntab_tomb = { { { { "", 0 }, -1 } }, -1, 0, 0, 0, 0 };
 static ntab_ent ntab_dscratch;                                      /* what ntab_find answers for a table in dict mode: a copy, valid until the next call */
 static rt_val ntab_key(const rt_name *n) { rt_val k = { RT_T_STR, { 0 } }; k.v.s = &n->s; return k; }   /* names are never freed: the key can point into one */
 

@@ -5130,9 +5130,10 @@ em_alloc_cic :: proc() -> string {
 em_sbox_lit :: proc(lit: string) -> string {
 	idx, ok := em_sbox_map[lit]
 	if !ok {
+		owned := strings.clone(lit, vmem.arena_allocator(&c_arena))
 		idx = len(em_sbox_order)
-		em_sbox_map[lit] = idx
-		append(&em_sbox_order, lit)
+		em_sbox_map[owned] = idx
+		append(&em_sbox_order, owned)
 	}
 	return fmt.tprintf("rt_val_str_box(&canopy_sbox[%d])", idx)
 }
