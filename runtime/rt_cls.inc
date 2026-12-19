@@ -636,9 +636,6 @@ rt_val cls_dict_snapshot(rt_class *c)
                  rt_val_func(rt_func_new(cls_type_get_dict, "type.__dict__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__dict__"), dd);
     }
-    if (c == &rt_type_function && !ntab_find(t, cls_nm("__get__"))) {
-        rt_dict_set(d, cstr_val("__get__"), rt_val_func(&func_fn_get));
-    }
     if (!ntab_find(t, n_doc)) rt_dict_set(d, rt_val_str(n_doc->s), rt_val_none());
     return dv;
 }

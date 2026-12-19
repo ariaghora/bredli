@@ -1652,6 +1652,7 @@ rt_val rt_super_call(rt_class *cls, rt_val self, const rt_name *n, rt_val *args,
         if (rt_cls_ops->super_fallback(self, n, args, nargs, &made)) return made;
     }
     if (is_name(n, "__init__")) return super_object_init(n, nargs);
+    if (n->wk == RT_WK_DIR && nargs == 0) return rt_dir_default(self);
     rt_fail_fmt("AttributeError", "'super' object has no attribute '%s'", n->s.p);
 }
 
@@ -2037,7 +2038,10 @@ rt_class rt_type_tuple = { .name = "tuple", .construct = type_construct_tuple, .
 rt_class rt_type_set = { .name = "set", .construct = type_construct_set, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_frozenset = { .name = "frozenset", .construct = type_construct_frozenset, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_NoneType = { .name = "NoneType", .construct = type_construct_none, .ready = RT_CLS_BUILTIN };
-rt_class rt_type_function = { .name = "function", .construct = type_construct_function, .ready = RT_CLS_BUILTIN };
+static rt_slot func_type_slots[] = {
+    { "__get__", { RT_T_FUNC, { .fn = &func_fn_get } }, 1, 0, NULL },
+};
+rt_class rt_type_function = { .name = "function", .slots = func_type_slots, .nslots = 1, .construct = type_construct_function, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_method = { .name = "method", .construct = type_construct_method, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_type = { .name = "type", .construct = type_construct_type, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_range = { .name = "range", .construct = type_construct_range, .ready = RT_CLS_BUILTIN };
