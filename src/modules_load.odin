@@ -5618,6 +5618,116 @@ ld_rw_top :: proc(stmt: u32, out: ^[dynamic]u32, depth: int) {
 	append(out, ..tmp[:])
 }
 
+// Live-sync top-level bindings into sys.modules[__name__].__dict__ during init of a self_replaced module
+// (e.g. pygments.lexers which copies sys.modules[__name__].__dict__ into a custom _automodule mid-init).
+Ld_Sync_Item :: struct {
+	attr:    u32, // attribute name in sys.modules[__name__].__dict__
+	mangled: u32, // mangled global variable name (if != 0)
+	native:  u32, // native module name for `import <nat>` (if != 0)
+	mod_idx: int, // loaded pure-Python module index for `import <mod>` (if >= 0)
+}
+
+ld_collect_sync_items :: proc(mi: int, stmt: u32, items: ^[dynamic]Ld_Sync_Item) {
+	if !ld_modules[mi].self_replaced {
+		return
+	}
+	sn := nodes[stmt]
+	#partial switch sn.kind {
+	case .Func_Def, .Class_Def:
+		if ren, ok := ld_modules[mi].rename[sn.a]; ok {
+			append(items, Ld_Sync_Item{attr = sn.a, mangled = ren, mod_idx = -1})
+		}
+	case .Assign:
+		names := make([dynamic]u32, 0, 4, context.temp_allocator)
+		rw_target_names(sn.a, &names)
+		for t in list_get(sn.c) {
+			rw_target_names(t, &names)
+		}
+		for nm in names {
+			if nm == u32(Name_Id.Dunder_Name) {
+				continue
+			}
+			if ren, ok := ld_modules[mi].rename[nm]; ok {
+				append(items, Ld_Sync_Item{attr = nm, mangled = ren, mod_idx = -1})
+			}
+		}
+	case .Ann_Assign:
+		if sn.c != 0 {
+			names := make([dynamic]u32, 0, 2, context.temp_allocator)
+			rw_target_names(sn.a, &names)
+			for nm in names {
+				if nm == u32(Name_Id.Dunder_Name) {
+					continue
+				}
+				if ren, ok := ld_modules[mi].rename[nm]; ok {
+					append(items, Ld_Sync_Item{attr = nm, mangled = ren, mod_idx = -1})
+				}
+			}
+		}
+	case .Import, .Import_From:
+		if site, known := ld_sites[stmt]; known {
+			for b in site.binds {
+				if b.name == 0 || b.name == u32(Name_Id.Dunder_Name) {
+					continue
+				}
+				switch b.kind {
+				case .Native:
+					if b.star {
+						continue
+					}
+					if b.attr == 0 {
+						append(items, Ld_Sync_Item{attr = b.name, native = b.native, mod_idx = -1})
+					} else if ren, ok := ld_modules[mi].rename[b.name]; ok {
+						append(items, Ld_Sync_Item{attr = b.name, mangled = ren, mod_idx = -1})
+					}
+				case .Alias:
+					if b.target > 0 {
+						append(items, Ld_Sync_Item{attr = b.name, mod_idx = b.target})
+					}
+				case .Attr:
+					if ren, ok := ld_modules[mi].rename[b.name]; ok {
+						append(items, Ld_Sync_Item{attr = b.name, mangled = ren, mod_idx = -1})
+					}
+				case .Star:
+				}
+			}
+		}
+	}
+}
+
+ld_emit_sync_items :: proc(mi: int, pos: u32, items: []Ld_Sync_Item, out: ^[dynamic]u32) {
+	if len(items) == 0 {
+		return
+	}
+	shown := intern(ld_shown_name(mi))
+	mk_nm := intern("__canopy_mkmod")
+	sa_nm := intern("setattr")
+	for item in items {
+		val: u32 = 0
+		if item.mangled != 0 {
+			val = node_add(Node{kind = .Name, pos = pos, a = item.mangled})
+		} else if item.native != 0 {
+			ntext := intern_get(item.native)
+			alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))
+			key := fmt.tprintf("%s|0|%d|false", ntext, alias_nm)
+			if !ld_native_done[key] {
+				ld_native_done[strings.clone(key)] = true
+				append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{item.native, alias_nm})}))
+			}
+			val = node_add(Node{kind = .Name, pos = pos, a = alias_nm})
+		} else if item.mod_idx > 0 {
+			val = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mod")})
+			rw_module_value(val, item.mod_idx)
+		}
+		if val == 0 {
+			continue
+		}
+		mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = mk_nm}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = shown})})})
+		sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = sa_nm}), b = list_add([]u32{mk, node_add(Node{kind = .Str_Lit, pos = pos, a = item.attr}), val})})
+		append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa}))
+	}
+}
+
 // Expand the top-level statements of a module into `out`, once, at the first import that runs it.
 ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	if ld_modules[mi].expanded {
@@ -5644,6 +5754,9 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
 		ld_cur_out_len = len(out^)
+		sync_items := make([dynamic]Ld_Sync_Item, 0, 2, context.temp_allocator)
+		ld_collect_sync_items(mi, stmt, &sync_items)
+		sync_pos := nodes[stmt].pos
 		sync_typing_nm: u32 = 0
 		if ld_modules[mi].name_text == "typing" {
 			sn := nodes[stmt]
@@ -5661,6 +5774,9 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 			}
 		}
 		ld_rw_top(stmt, out, depth)
+		if len(sync_items) > 0 {
+			ld_emit_sync_items(mi, sync_pos, sync_items[:], out)
+		}
 		if sync_typing_nm != 0 {
 			if ren, ok := ld_modules[mi].rename[sync_typing_nm]; ok {
 				pos := nodes[stmt].pos

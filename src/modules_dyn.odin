@@ -379,6 +379,9 @@ ld_expand_dynamic :: proc(mi: int) {
 	body := make([dynamic]u32, 0, 16)
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
+		sync_items := make([dynamic]Ld_Sync_Item, 0, 2, context.temp_allocator)
+		ld_collect_sync_items(mi, stmt, &sync_items)
+		sync_pos := nodes[stmt].pos
 		sync_typing_nm: u32 = 0
 		if ld_modules[mi].name_text == "typing" {
 			sn := nodes[stmt]
@@ -396,6 +399,9 @@ ld_expand_dynamic :: proc(mi: int) {
 			}
 		}
 		ld_rw_top(stmt, &body, 1)
+		if len(sync_items) > 0 {
+			ld_emit_sync_items(mi, sync_pos, sync_items[:], &body)
+		}
 		if sync_typing_nm != 0 {
 			if ren, ok := ld_modules[mi].rename[sync_typing_nm]; ok {
 				pos := nodes[stmt].pos
