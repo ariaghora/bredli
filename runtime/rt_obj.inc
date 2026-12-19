@@ -575,7 +575,7 @@ rt_func *rt_func_new(rt_val (*fn)(rt_val *args, int64_t nargs), const char *name
 
 rt_val rt_bound_new(rt_val self, rt_val fn)
 {
-    rt_bound *b = rt_alloc(sizeof *b);
+    rt_bound *b = rt_alloc_uninit(sizeof *b);
     b->self = self;
     b->fn = fn;
     return rt_val_bound(b);

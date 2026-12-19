@@ -504,6 +504,7 @@ rt_int rt_num_to_int(rt_num);               /* float: truncation rules of rt_flo
 
 /* ---------- memory and errors ---------- */
 void *rt_alloc(size_t n);                                               /* GC-managed, 16 byte aligned, zeroed, scannable for pointers */
+void *rt_alloc_uninit(size_t n);                                        /* GC-managed, 16 byte aligned, scannable, caller initializes every word before next GC */
 void *rt_alloc_atomic(size_t n);                                        /* GC-managed, 16 byte aligned, contents unspecified, pointer-free */
 void rt_gc_set_stack_base(const void *p);                               /* stack base for conservative scanning (called at main entry) */
 void rt_run_main(void (*fn)(int, char **), int argc, char **argv);      /* run main body in a child stack frame below stack_base */

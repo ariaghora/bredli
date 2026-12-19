@@ -337,20 +337,34 @@ rt_bool rt_list_contains(rt_list *l, rt_val x)
 
 /* ---------- tuple ---------- */
 
-rt_tuple *rt_tuple_new(int64_t n)
+rt_tuple *tuple_alloc_uninit(int64_t n)
 {
     if (n < 0 || n > RT_MAX_ELEMS) rt_fail("MemoryError", "");
     if (n == 0) return rt_tuple_empty();
-    rt_tuple *t = rt_alloc(sizeof(rt_tuple) + (size_t)n * sizeof(rt_val));
+    size_t sz = sizeof(rt_tuple) + (size_t)n * sizeof(rt_val);
+    rt_tuple *t;
+    if (sz <= 128u) {
+        t = rt_alloc_uninit(sz);
+        size_t rem = (16u - (sz & 15u)) & 15u;
+        if (rem) memset((char *)t + sz, 0, rem);
+    } else {
+        t = rt_alloc(sz);
+    }
     t->len = n;
     t->py_hash = -1;
+    return t;
+}
+
+rt_tuple *rt_tuple_new(int64_t n)
+{
+    rt_tuple *t = tuple_alloc_uninit(n);
     for (int64_t i = 0; i < n; i++) t->items[i] = rt_val_none();
     return t;
 }
 
 rt_tuple *rt_tuple_from(int64_t n, const rt_val *items)
 {
-    rt_tuple *t = rt_tuple_new(n);
+    rt_tuple *t = tuple_alloc_uninit(n);
     if (n > 0) memcpy(t->items, items, (size_t)n * sizeof(rt_val));
     return t;
 }
@@ -358,7 +372,7 @@ rt_tuple *rt_tuple_from(int64_t n, const rt_val *items)
 rt_tuple *rt_tuple_from_list(const rt_list *l)
 {
     if (l->len <= 0) return rt_tuple_empty();
-    rt_tuple *t = rt_tuple_new(l->len);
+    rt_tuple *t = tuple_alloc_uninit(l->len);
     if (l->kind == RT_LIST_INT) {
         for (int64_t k = 0; k < l->len; k++) t->items[k] = rt_val_int(l->u.i[k]);
     } else {
@@ -397,7 +411,7 @@ rt_tuple *rt_tuple_slice(rt_tuple *t, rt_bool ha, rt_int a, rt_bool hb, rt_int b
 
 rt_tuple *rt_tuple_concat(rt_tuple *a, rt_tuple *b)
 {
-    rt_tuple *r = rt_tuple_new(a->len + b->len);
+    rt_tuple *r = tuple_alloc_uninit(a->len + b->len);
     if (a->len) memcpy(r->items, a->items, (size_t)a->len * sizeof(rt_val));
     if (b->len) memcpy(r->items + a->len, b->items, (size_t)b->len * sizeof(rt_val));
     return r;
