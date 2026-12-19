@@ -60,22 +60,38 @@ static const char *const bytearray_impl[] = {
 
 static const char *const view_impl[] = { "__contains__", "__iter__", "__len__", NULL };
 
-static const char *const *impl_methods(rt_val v)
+enum {
+    BM_M_LIST      = 1u << 0,
+    BM_M_DICT      = 1u << 1,
+    BM_M_STR       = 1u << 2,
+    BM_M_TUPLE     = 1u << 3,
+    BM_M_SET       = 1u << 4,
+    BM_M_FROZENSET = 1u << 5,
+    BM_M_RANGE     = 1u << 6,
+    BM_M_BYTES     = 1u << 7,
+    BM_M_BYTEARRAY = 1u << 8,
+    BM_M_VIEW      = 1u << 9,
+    BM_M_INT       = 1u << 10,
+    BM_M_FLOAT     = 1u << 11,
+    BM_M_COMPLEX   = 1u << 12
+};
+
+static uint32_t bm_type_bit(int tag, int frozen)
 {
-    switch (v.tag) {
-    case RT_T_LIST: return list_impl;
-    case RT_T_DICT: return dict_impl;
-    case RT_T_STR: return str_impl;
-    case RT_T_TUPLE: return tuple_impl;
-    case RT_T_SET: return v.v.st->frozen ? frozenset_impl : set_impl;
-    case RT_T_RANGE: return range_impl;
-    case RT_T_BYTES: return bytes_impl;
-    case RT_T_BYTEARRAY: return bytearray_impl;
-    case RT_T_VIEW: return view_impl;
-    case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return int_impl;
-    case RT_T_FLOAT: return float_impl;
-    case RT_T_COMPLEX: return complex_impl;
-    default: return NULL;
+    switch (tag) {
+    case RT_T_LIST: return BM_M_LIST;
+    case RT_T_DICT: return BM_M_DICT;
+    case RT_T_STR: return BM_M_STR;
+    case RT_T_TUPLE: return BM_M_TUPLE;
+    case RT_T_SET: return frozen ? BM_M_FROZENSET : BM_M_SET;
+    case RT_T_RANGE: return BM_M_RANGE;
+    case RT_T_BYTES: return BM_M_BYTES;
+    case RT_T_BYTEARRAY: return BM_M_BYTEARRAY;
+    case RT_T_VIEW: return BM_M_VIEW;
+    case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: return BM_M_INT;
+    case RT_T_FLOAT: return BM_M_FLOAT;
+    case RT_T_COMPLEX: return BM_M_COMPLEX;
+    default: return 0u;
     }
 }
 
@@ -143,21 +159,90 @@ static bool builtin_data_attr(rt_val recv, const char *name, rt_val *out)
     static rt_func bm_##id##_func = { bm_##id##_thunk, #id, -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
 BM_NAMES(BM_DEFINE)
 
+typedef struct { const char *name; rt_func *fn; uint32_t mask; } bm_ent;
+#define BM_TAB_SZ 256u
+static bm_ent bm_tab[BM_TAB_SZ];
+static bool bm_tab_ready;
+
+static uint32_t bm_str_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) h = (h ^ *p) * 16777619u;
+    return h ^ (h >> 16);
+}
+
+static void bm_tab_insert(const char *name, rt_func *fn)
+{
+    uint32_t j = bm_str_hash(name) & (BM_TAB_SZ - 1u);
+    while (bm_tab[j].name) j = (j + 1u) & (BM_TAB_SZ - 1u);
+    bm_tab[j].name = name;
+    bm_tab[j].fn = fn;
+    bm_tab[j].mask = 0u;
+}
+
+static void bm_tab_mark(const char *const *list, uint32_t bit)
+{
+    for (; *list; list++) {
+        const char *name = *list;
+        uint32_t j = bm_str_hash(name) & (BM_TAB_SZ - 1u);
+        while (bm_tab[j].name) {
+            if (bm_tab[j].name[0] == name[0] && strcmp(bm_tab[j].name + 1, name + 1) == 0) {
+                bm_tab[j].mask |= bit;
+                break;
+            }
+            j = (j + 1u) & (BM_TAB_SZ - 1u);
+        }
+    }
+}
+
+static void bm_tab_init(void)
+{
+    if (bm_tab_ready) return;
+    bm_tab_ready = true;
+#define BM_INS(id) bm_tab_insert(#id, &bm_##id##_func);
+    BM_NAMES(BM_INS)
+#undef BM_INS
+    bm_tab_mark(list_impl, BM_M_LIST);
+    bm_tab_mark(dict_impl, BM_M_DICT);
+    bm_tab_mark(str_impl, BM_M_STR);
+    bm_tab_mark(tuple_impl, BM_M_TUPLE);
+    bm_tab_mark(set_impl, BM_M_SET);
+    bm_tab_mark(frozenset_impl, BM_M_FROZENSET);
+    bm_tab_mark(range_impl, BM_M_RANGE);
+    bm_tab_mark(bytes_impl, BM_M_BYTES);
+    bm_tab_mark(bytearray_impl, BM_M_BYTEARRAY);
+    bm_tab_mark(view_impl, BM_M_VIEW);
+    bm_tab_mark(int_impl, BM_M_INT);
+    bm_tab_mark(float_impl, BM_M_FLOAT);
+    bm_tab_mark(complex_impl, BM_M_COMPLEX);
+}
+
+static const bm_ent *bm_lookup(const char *name)
+{
+    if (!bm_tab_ready) bm_tab_init();
+    unsigned char c0 = (unsigned char)name[0];
+    uint32_t j = bm_str_hash(name) & (BM_TAB_SZ - 1u);
+    while (bm_tab[j].name) {
+        if ((unsigned char)bm_tab[j].name[0] == c0 && strcmp(bm_tab[j].name + 1, name + 1) == 0) return &bm_tab[j];
+        j = (j + 1u) & (BM_TAB_SZ - 1u);
+    }
+    return NULL;
+}
+
 static rt_func *bm_find(const char *name)
 {
-#define BM_CASE(id) if (IS(#id)) return &bm_##id##_func;
-    BM_NAMES(BM_CASE)
-    return NULL;
+    const bm_ent *e = bm_lookup(name);
+    return e ? e->fn : NULL;
 }
 
 /* 0: CPython has no such attribute; 1: implemented (*out is the value or the bound method); 2: CPython has it, this runtime does not */
 int builtin_member(rt_val recv, const char *name, rt_val *out)
 {
     if (builtin_data_attr(recv, name, out)) return 1;
-    const char *const *impl = impl_methods(recv);
-    if (impl && name_in(name, impl)) {
-        rt_func *f = bm_find(name);
-        if (f) { *out = rt_bound_new(recv, rt_val_func(f)); return 1; }
+    uint32_t bit = bm_type_bit(recv.tag, recv.tag == RT_T_SET ? recv.v.st->frozen : 0);
+    if (bit) {
+        const bm_ent *e = bm_lookup(name);
+        if (e && (e->mask & bit)) { *out = rt_bound_new(recv, rt_val_func(e->fn)); return 1; }
     }
     const char *const *known = known_methods(recv);
     if (known && name_in(name, known)) return 2;
@@ -166,25 +251,12 @@ int builtin_member(rt_val recv, const char *name, rt_val *out)
 
 bool builtin_type_method_by_tag(int tag, int frozen, const char *name, rt_val *out)
 {
-    const char *const *impl = NULL;
-    switch (tag) {
-    case RT_T_LIST: impl = list_impl; break;
-    case RT_T_DICT: impl = dict_impl; break;
-    case RT_T_STR: impl = str_impl; break;
-    case RT_T_TUPLE: impl = tuple_impl; break;
-    case RT_T_SET: impl = frozen ? frozenset_impl : set_impl; break;
-    case RT_T_RANGE: impl = range_impl; break;
-    case RT_T_BYTES: impl = bytes_impl; break;
-    case RT_T_BYTEARRAY: impl = bytearray_impl; break;
-    case RT_T_INT: impl = int_impl; break;
-    case RT_T_FLOAT: impl = float_impl; break;
-    case RT_T_COMPLEX: impl = complex_impl; break;
-    default: return false;
-    }
-    if (!name_in(name, impl)) return false;
-    rt_func *f = bm_find(name);
-    if (!f) return false;
-    *out = rt_val_func(f);
+    if (tag == RT_T_BOOL || tag == RT_T_BIG || tag == RT_T_VIEW) return false;
+    uint32_t bit = bm_type_bit(tag, frozen);
+    if (!bit) return false;
+    const bm_ent *e = bm_lookup(name);
+    if (!e || !(e->mask & bit)) return false;
+    *out = rt_val_func(e->fn);
     return true;
 }
 

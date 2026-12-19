@@ -561,11 +561,92 @@ int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot)   /* entry 
         if (ix == -1) return -1;
         if (ix >= 0) {
             rt_dict_entry *e = &d->ent[ix];
-            if (e->hash == h && rt_val_eq(e->key, key)) { if (pslot) *pslot = (int64_t)i; return ix; }
+            if (e->hash == h) {
+                if (e->key.tag == RT_T_STR && key.tag == RT_T_STR) {
+                    const rt_str *a = e->key.v.s, *b = key.v.s;
+                    if (a == b || (a->len == b->len && (a->len == 0 || memcmp(a->p, b->p, (size_t)a->len) == 0))) {
+                        if (pslot) *pslot = (int64_t)i;
+                        return ix;
+                    }
+                } else if (rt_val_eq(e->key, key)) {
+                    if (pslot) *pslot = (int64_t)i;
+                    return ix;
+                }
+            }
         }
         perturb >>= 5;
         i = (i * 5 + perturb + 1) & (uint64_t)d->mask;
     }
+}
+
+/* Prehashed dict helpers for interned rt_name keys: skips SipHash-1-3 and checks interned rt_str* pointer equality first,
+ * while preserving exact CPython semantics for non-interned equal str keys and str-subclass object keys. */
+static inline bool dict_entry_matches_name(const rt_dict_entry *e, const rt_name *n)
+{
+    if (e->hash != n->dict_hash) return false;
+    if (e->key.tag == RT_T_STR) {
+        const rt_str *ks = e->key.v.s;
+        return ks == &n->s || (ks->len == n->s.len && (n->s.len == 0 || memcmp(ks->p, n->s.p, (size_t)n->s.len) == 0));
+    }
+    if (e->key.tag == RT_T_OBJ) {
+        rt_val k = { RT_T_STR, { 0 } };
+        k.v.s = &n->s;
+        return rt_val_eq(e->key, k);
+    }
+    return false;
+}
+
+int64_t dict_find_name(rt_dict *d, const rt_name *n, int64_t *pslot)
+{
+    int64_t h = n->dict_hash;
+    uint64_t perturb = (uint64_t)h, i = perturb & (uint64_t)d->mask;
+    for (;;) {
+        int32_t ix = d->idx[i];
+        if (ix == -1) return -1;
+        if (ix >= 0) {
+            rt_dict_entry *e = &d->ent[ix];
+            if (dict_entry_matches_name(e, n)) {
+                if (pslot) *pslot = (int64_t)i;
+                return ix;
+            }
+        }
+        perturb >>= 5;
+        i = (i * 5 + perturb + 1) & (uint64_t)d->mask;
+    }
+}
+
+rt_bool dict_lookup_name(rt_dict *d, const rt_name *n, rt_val *out)
+{
+    int64_t ix = dict_find_name(d, n, NULL);
+    if (ix < 0) return false;
+    *out = d->ent[ix].value;
+    return true;
+}
+
+void dict_set_name(rt_dict *d, const rt_name *n, rt_val v)
+{
+    int64_t h = n->dict_hash;
+    if (d->keykind == 0) d->keykind = 1;
+    int64_t ix = dict_find_name(d, n, NULL);
+    if (ix >= 0) { d->ent[ix].value = v; return; }
+    if (d->nent >= d->cap) dict_resize(d, d->len);
+    rt_val key = { RT_T_STR, { 0 } };
+    key.v.s = &n->s;
+    dict_place_raw(d, key, h, v);
+    d->len++;
+}
+
+rt_bool dict_delete_name(rt_dict *d, const rt_name *n)
+{
+    int64_t slot = 0;
+    int64_t ix = dict_find_name(d, n, &slot);
+    if (ix < 0) return false;
+    d->idx[slot] = -2;
+    d->ent[ix].key.tag = RT_T_DUMMY;
+    d->ent[ix].key.v.i = 0;
+    d->ent[ix].value = rt_val_none();
+    d->len--;
+    return true;
 }
 
 rt_bool rt_dict_lookup(rt_dict *d, rt_val key, rt_val *out)

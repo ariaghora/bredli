@@ -148,11 +148,34 @@ static rt_func *const pl_funcs[PL_COUNT] = { PL_NAMES(PL_FPTR) };
 #define PL_NAMESTR(id) "__" #id "__",
 static const char *const pl_dunder_names[PL_COUNT] = { PL_NAMES(PL_NAMESTR) };
 
+static const rt_name *pl_dunder_rt[PL_COUNT];
+#define PL_TAB_SZ 128u
+static const rt_name *pl_tab_key[PL_TAB_SZ];
+static int8_t pl_tab_val[PL_TAB_SZ];
+static bool pl_tab_ready;
+
+static void pl_tab_init(void)
+{
+    if (pl_tab_ready) return;
+    pl_tab_ready = true;
+    for (int i = 0; i < PL_COUNT; i++) {
+        const rt_name *nm = rt_name_c(pl_dunder_names[i]);
+        pl_dunder_rt[i] = nm;
+        uint32_t j = (uint32_t)((uint64_t)nm->id * 2654435761u) & (PL_TAB_SZ - 1u);
+        while (pl_tab_key[j]) j = (j + 1u) & (PL_TAB_SZ - 1u);
+        pl_tab_key[j] = nm;
+        pl_tab_val[j] = (int8_t)i;
+    }
+}
+
 static int pl_id_of(const rt_name *n)
 {
-    static const rt_name *names[PL_COUNT];
-    if (!names[0]) for (int i = 0; i < PL_COUNT; i++) names[i] = rt_name_c(pl_dunder_names[i]);
-    for (int i = 0; i < PL_COUNT; i++) if (names[i] == n) return i;
+    if (!pl_tab_ready) pl_tab_init();
+    uint32_t j = (uint32_t)((uint64_t)n->id * 2654435761u) & (PL_TAB_SZ - 1u);
+    while (pl_tab_key[j]) {
+        if (pl_tab_key[j] == n) return (int)pl_tab_val[j];
+        j = (j + 1u) & (PL_TAB_SZ - 1u);
+    }
     return -1;
 }
 
@@ -252,8 +275,8 @@ static bool pl_member(rt_class *m, const rt_name *n, rt_val *out)
 {
     int kind = pl_kind(m);
     if (!kind) return false;
-    if (is_name(n, "__new__")) { *out = rt_val_func(&pl_new_funcs[kind]); return true; }
-    if (n->s.p[0] == '_' && n->s.p[1] == '_') {
+    if (n->wk == RT_WK_NEW) { *out = rt_val_func(&pl_new_funcs[kind]); return true; }
+    if (n->flags & RT_NMF_DUNDER) {
         int id = pl_id_of(n);
         if (id < 0 || !((pl_mask(kind) >> id) & 1)) return false;
         *out = rt_val_func(pl_funcs[id]);
@@ -267,8 +290,9 @@ static bool pl_member(rt_class *m, const rt_name *n, rt_val *out)
 /* is the first `name` found on the mro of c the native of the builtin (not a method of a class of the program)? */
 static bool pl_native_is(rt_class *c, int id)
 {
+    if (!pl_tab_ready) pl_tab_init();
     rt_val fn;
-    if (!mro_method(c, rt_name_c(pl_dunder_names[id]), &fn)) return false;
+    if (!mro_method(c, pl_dunder_rt[id], &fn)) return false;
     return fn.tag == RT_T_FUNC && fn.v.fn == pl_funcs[id];
 }
 
@@ -285,7 +309,7 @@ static int64_t pl_obj_hash(rt_val o, const char **bad)
 {
     rt_val fn;
     rt_class *c = o.v.o->cls;
-    if (!mro_method(c, rt_name_c("__hash__"), &fn)) return mix64((uint64_t)(uintptr_t)o.v.o);
+    if (!mro_method(c, rt_wk(RT_WK_HASH), &fn)) return mix64((uint64_t)(uintptr_t)o.v.o);
     if (fn.tag == RT_T_FUNC && fn.v.fn == pl_funcs[PL_hash]) {
         int64_t h = py_hash(((rt_pobj *)o.v.o)->payload, bad);
         if (*bad) *bad = c->name;
@@ -366,7 +390,7 @@ static rt_val pl_dunder(int id, rt_val *a, int64_t n)
         if (kind == PLK_DICT) {                                 /* dict.__getitem__ calls __missing__ of the class for an absent key */
             rt_val r, fn;
             if (rt_dict_lookup(p.v.d, a[1], &r)) return r;
-            if (mro_method(self.v.o->cls, rt_name_c("__missing__"), &fn)) return call_self(fn, self, &a[1], 1);
+            if (mro_method(self.v.o->cls, rt_wk(RT_WK_MISSING), &fn)) return call_self(fn, self, &a[1], 1);
         }
         return rt_val_getitem(p, a[1]);
     case PL_setitem: PL_ARGC(2); rt_val_setitem(p, a[1], a[2]); return rt_val_none();

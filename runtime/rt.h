@@ -239,7 +239,86 @@ struct rt_set { int64_t fill, used, mask; rt_set_entry *table; int64_t hash; int
  * For a class value C.name: slot (set, returned as the plain function), cattr (present), class extra table, `__name__`/`__qualname__`/
  * `__module__`, else `AttributeError: type object 'C' has no attribute 'name'`. A field name is NOT visible on the class.
  */
-typedef struct rt_name { rt_str s; int64_t id; } rt_name;              /* interned: s.p is NUL terminated */
+/* Well-known pre-interned attribute/dunder name IDs (rt_name.wk; 0 = ordinary name). */
+enum {
+    RT_WK_NONE = 0,
+    RT_WK_SET,                /* __set__ */
+    RT_WK_DELETE,             /* __delete__ */
+    RT_WK_GET,                /* __get__ */
+    RT_WK_DICT,               /* __dict__ */
+    RT_WK_CLASS,              /* __class__ */
+    RT_WK_GETATTR,            /* __getattr__ */
+    RT_WK_GETATTRIBUTE,       /* __getattribute__ */
+    RT_WK_SETATTR,            /* __setattr__ */
+    RT_WK_DELATTR,            /* __delattr__ */
+    RT_WK_HASH,               /* __hash__ */
+    RT_WK_EQ,                 /* __eq__ */
+    RT_WK_NE,                 /* __ne__ */
+    RT_WK_LT,                 /* __lt__ */
+    RT_WK_LE,                 /* __le__ */
+    RT_WK_GT,                 /* __gt__ */
+    RT_WK_GE,                 /* __ge__ */
+    RT_WK_CALL,               /* __call__ */
+    RT_WK_INIT,               /* __init__ */
+    RT_WK_NEW,                /* __new__ */
+    RT_WK_DEL,                /* __del__ */
+    RT_WK_SLOTS,              /* __slots__ */
+    RT_WK_MRO,                /* __mro__ */
+    RT_WK_BASES,              /* __bases__ */
+    RT_WK_NAME,               /* __name__ */
+    RT_WK_QUALNAME,           /* __qualname__ */
+    RT_WK_MODULE,             /* __module__ */
+    RT_WK_DOC,                /* __doc__ */
+    RT_WK_ANNOTATIONS,        /* __annotations__ */
+    RT_WK_PREPARE,            /* __prepare__ */
+    RT_WK_SUBCLASSHOOK,       /* __subclasshook__ */
+    RT_WK_INIT_SUBCLASS,      /* __init_subclass__ */
+    RT_WK_CLASS_GETITEM,      /* __class_getitem__ */
+    RT_WK_SET_NAME,           /* __set_name__ */
+    RT_WK_ITER,               /* __iter__ */
+    RT_WK_NEXT,               /* __next__ */
+    RT_WK_GETITEM,            /* __getitem__ */
+    RT_WK_MISSING,            /* __missing__ */
+    RT_WK_LEN,                /* __len__ */
+    RT_WK_REPR,               /* __repr__ */
+    RT_WK_STR,                /* __str__ */
+    RT_WK_FORMAT,             /* __format__ */
+    RT_WK_REDUCE,             /* __reduce__ */
+    RT_WK_REDUCE_EX,          /* __reduce_ex__ */
+    RT_WK_DIR,                /* __dir__ */
+    RT_WK_GETSTATE,           /* __getstate__ */
+    RT_WK_SIZEOF,             /* __sizeof__ */
+    RT_WK_ISABSTRACTMETHOD,   /* __isabstractmethod__ */
+    RT_WK_SELF,               /* __self__ */
+    RT_WK_FUNC,               /* __func__ */
+    RT_WK_THISCLASS,          /* __thisclass__ */
+    RT_WK_SELF_CLASS,         /* __self_class__ */
+    RT_WK_DEFAULTS,           /* __defaults__ */
+    RT_WK_CODE,               /* __code__ */
+    RT_WK_WEAKREF,            /* __weakref__ */
+    RT_WK_MATCH_ARGS,         /* __match_args__ */
+    RT_WK_MRO_METHOD,         /* mro */
+    RT_WK_FROMKEYS,           /* fromkeys */
+    RT_WK_MAKETRANS,          /* maketrans */
+    RT_WK_FROM_BYTES,         /* from_bytes */
+    RT_WK_FROMHEX,            /* fromhex */
+    RT_WK_INSTANCECHECK,      /* __instancecheck__ */
+    RT_WK_SUBCLASSCHECK,      /* __subclasscheck__ */
+    RT_WK_COUNT
+};
+#define RT_NMF_DUNDER           1u   /* starts and ends with "__" (len >= 4) */
+#define RT_NMF_CLS_TAIL         2u   /* class_find tail attribute (__name__, __qualname__, __class__, __dict__, __doc__, __module__, __bases__, __mro__, mro) */
+#define RT_NMF_CLS_BUILTIN      4u   /* cls_builtin_attr candidate */
+#define RT_NMF_BUILTIN_CLS_ATTR 8u   /* rt_builtin_class_attr candidate (from_bytes, fromhex, maketrans) */
+typedef struct rt_name {
+    rt_str s;
+    int64_t id;
+    int64_t py_hash;                                                    /* cached str_py_hash(s) (CPython SipHash-1-3) */
+    int64_t dict_hash;                                                  /* cached mix64((uint64_t)py_hash), matches dict_key_hash */
+    uint32_t flags;                                                     /* RT_NMF_* classification bits */
+    uint16_t wk;                                                        /* RT_WK_* enum id (0 = ordinary name) */
+    uint16_t _pad;
+} rt_name;                                                              /* interned: s.p is NUL terminated */
 typedef struct rt_field { const char *name; int32_t offset; int32_t present_offset; const rt_name *id; } rt_field;
 typedef struct rt_slot { const char *name; rt_val fn; uint8_t set; uint8_t shadow; const rt_name *id; } rt_slot;
 typedef struct rt_cattr { const char *name; rt_val value; uint8_t present; const rt_name *id; } rt_cattr;

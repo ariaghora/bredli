@@ -2051,11 +2051,19 @@ static rt_func by_f_float_fromhex = { .fn = f_float_fromhex, .name = "fromhex", 
 
 bool rt_builtin_class_attr(rt_class *c, const rt_name *n, rt_val *out)
 {
-    const char *nm = n->s.p;
-    if (c == &rt_type_int && strcmp(nm, "from_bytes") == 0) { *out = rt_val_func(&by_f_int_from_bytes); return true; }
-    if (c == &rt_type_float && strcmp(nm, "fromhex") == 0) { *out = rt_val_func(&by_f_float_fromhex); return true; }
-    if (c == &rt_type_bytes && strcmp(nm, "fromhex") == 0) { *out = rt_val_func(&by_f_bytes_fromhex); return true; }
-    if (c == &rt_type_bytearray && strcmp(nm, "fromhex") == 0) { *out = rt_val_func(&by_f_bytearray_fromhex); return true; }
-    if ((c == &rt_type_bytes || c == &rt_type_bytearray) && strcmp(nm, "maketrans") == 0) { *out = rt_val_func(&by_f_maketrans); return true; }
-    return false;
+    switch (n->wk) {
+    case RT_WK_FROM_BYTES:
+        if (c == &rt_type_int) { *out = rt_val_func(&by_f_int_from_bytes); return true; }
+        return false;
+    case RT_WK_FROMHEX:
+        if (c == &rt_type_float) { *out = rt_val_func(&by_f_float_fromhex); return true; }
+        if (c == &rt_type_bytes) { *out = rt_val_func(&by_f_bytes_fromhex); return true; }
+        if (c == &rt_type_bytearray) { *out = rt_val_func(&by_f_bytearray_fromhex); return true; }
+        return false;
+    case RT_WK_MAKETRANS:
+        if (c == &rt_type_bytes || c == &rt_type_bytearray) { *out = rt_val_func(&by_f_maketrans); return true; }
+        return false;
+    default:
+        return false;
+    }
 }

@@ -285,6 +285,10 @@ uint64_t val_ident(rt_val v);
 int64_t val_hash(rt_val v, const char **bad);
 void dict_alloc(rt_dict *d, int64_t sz);
 int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot);
+int64_t dict_find_name(rt_dict *d, const rt_name *n, int64_t *pslot);
+rt_bool dict_lookup_name(rt_dict *d, const rt_name *n, rt_val *out);
+void dict_set_name(rt_dict *d, const rt_name *n, rt_val v);
+rt_bool dict_delete_name(rt_dict *d, const rt_name *n);
 void dict_set_raw(rt_dict *d, rt_val key, rt_val v);
 void dict_delete_raw(rt_dict *d, rt_val key);
 rt_iter iter_blank(int kind);
@@ -337,6 +341,10 @@ rt_val rt_str_maketrans(rt_val *args, int64_t nargs);
 
 /* ---------- rt_obj.c (obj + sig + descr + suggest + payload + cls) ---------- */
 extern const rt_name ntab_tomb;
+extern const rt_name *rt_wk_names[RT_WK_COUNT];
+extern bool rt_wk_inited;
+void rt_wk_init(void);
+static inline const rt_name *rt_wk(int k) { if (!rt_wk_inited) rt_wk_init(); return rt_wk_names[k]; }
 extern int cls_live;
 extern int abc_live;
 extern rt_list *cls_created;

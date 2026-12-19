@@ -192,22 +192,22 @@ static void cls_fill_namespace(rt_class *c, rt_val bases)
     for (int64_t i = 0; i < nitems; i++) {
         if (items[i].tag != RT_T_STR) continue;
         const rt_name *nm = cls_mangle_slot(c->name, *items[i].v.s);
-        if (nm == cls_nm("__dict__")) slot_dict = true;
-        if (nm == cls_nm("__weakref__")) slot_weak = true;
+        if (nm->wk == RT_WK_DICT) slot_dict = true;
+        if (nm->wk == RT_WK_WEAKREF) slot_weak = true;
     }
     rt_class *first = bases.v.t->len > 0 ? bases.v.t->items[0].v.c : NULL;
-    if (!ntab_find(nt, cls_nm("__module__"))) ntab_put((ntab **)&c->extra, cls_nm("__module__"), cstr_val("__main__"));
+    if (!ntab_find(nt, rt_wk(RT_WK_MODULE))) ntab_put((ntab **)&c->extra, rt_wk(RT_WK_MODULE), cstr_val("__main__"));
     if (!(first && cls_provides(first, 0)) && (!has_slots || slot_dict))
-        ntab_put((ntab **)&c->extra, cls_nm("__dict__"), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__dict__", "")));
+        ntab_put((ntab **)&c->extra, rt_wk(RT_WK_DICT), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__dict__", "")));
     if (!(first && cls_provides(first, 1)) && (!has_slots || slot_weak))
-        ntab_put((ntab **)&c->extra, cls_nm("__weakref__"), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__weakref__", "")));
+        ntab_put((ntab **)&c->extra, rt_wk(RT_WK_WEAKREF), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__weakref__", "")));
     for (int64_t i = 0; i < nitems; i++) {
         if (items[i].tag != RT_T_STR) continue;
         const rt_name *nm = cls_mangle_slot(c->name, *items[i].v.s);
-        if (nm == cls_nm("__dict__") || nm == cls_nm("__weakref__") || ntab_find(nt, nm)) continue;
+        if (nm->wk == RT_WK_DICT || nm->wk == RT_WK_WEAKREF || ntab_find(nt, nm)) continue;
         ntab_put((ntab **)&c->extra, nm, cls_desc_new(&cls_member_cls, cls_text2("member", nm->s.p, c->name)));
     }
-    if (!ntab_find(nt, cls_nm("__doc__"))) ntab_put((ntab **)&c->extra, cls_nm("__doc__"), rt_val_none());
+    if (!ntab_find(nt, rt_wk(RT_WK_DOC))) ntab_put((ntab **)&c->extra, rt_wk(RT_WK_DOC), rt_val_none());
 }
 
 /* `C.__dict__`: the namespace of a class created at run time itself (live, read only), a copy for a class of the program that is compiled */
@@ -272,7 +272,7 @@ static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, cons
         if (e->key.tag != RT_T_STR) rt_fail("TypeError", "type() namespace keys must be strings");
         const rt_name *key = rt_name_intern(*e->key.v.s);
         rt_val v = e->value;
-        if (key == cls_nm("__qualname__")) {              /* not inherited and not an attribute: kept in the class record */
+        if (key->wk == RT_WK_QUALNAME) {                  /* not inherited and not an attribute: kept in the class record */
             if (v.tag == RT_T_STR) c->qual = rt_name_intern(*v.v.s)->s.p;
             continue;
         }
@@ -330,7 +330,7 @@ static rt_val cls_meta_call(rt_class *meta, rt_val *a, int64_t n, const char *co
 {
     rt_val fn, cls;
     rt_val *buf = rt_alloc((size_t)(n + 1) * sizeof *buf);
-    if (mro_method(meta, cls_nm("__new__"), &fn)) {
+    if (mro_method(meta, rt_wk(RT_WK_NEW), &fn)) {
         buf[0] = rt_val_class(meta);
         for (int64_t i = 0; i < n; i++) buf[i + 1] = a[i];
         cls = nkw ? rt_call_kw(fn, buf, n + 1, kn, kv, nkw) : rt_val_call(fn, buf, n + 1);
@@ -338,7 +338,7 @@ static rt_val cls_meta_call(rt_class *meta, rt_val *a, int64_t n, const char *co
         if (n != 3) rt_fail_fmt("TypeError", "type.__new__() takes exactly 3 arguments (%lld given)", (long long)n);
         cls = cls_new_checked(meta, a[0], a[1], a[2], kn, kv, nkw, "type()");
     }
-    if (cls.tag == RT_T_CLASS && rt_class_is_subclass(cls_meta(cls.v.c), meta) && mro_method(meta, cls_nm("__init__"), &fn)) {
+    if (cls.tag == RT_T_CLASS && rt_class_is_subclass(cls_meta(cls.v.c), meta) && mro_method(meta, rt_wk(RT_WK_INIT), &fn)) {
         buf[0] = cls;
         for (int64_t i = 0; i < n; i++) buf[i + 1] = a[i];
         rt_val r = nkw ? rt_call_kw(fn, buf, n + 1, kn, kv, nkw) : rt_val_call(fn, buf, n + 1);
@@ -636,24 +636,33 @@ static rt_func ond_f_eq, ond_f_ne, ond_f_lt, ond_f_le, ond_f_gt, ond_f_ge, ond_f
 /* `C.__new__`, `C.__init__`, `C.__call__`, `C.__prepare__` and `object`'s methods on a class that does not define them */
 static bool cls_builtin_attr(rt_class *c, const rt_name *n, rt_val *out)
 {
-    if (is_name(n, "__new__")) { *out = rt_val_func(&cls_fn_new); return true; }
-    if (is_name(n, "__init__")) { *out = rt_val_func(&cls_fn_init); return true; }
-    if (is_name(n, "__call__") && cls_is_meta(c)) { *out = rt_val_func(&cls_fn_call); return true; }
-    if (is_name(n, "__prepare__") && (c == &rt_type_type || cls_is_meta(c))) { *out = rt_val_func(&cls_fn_prepare); return true; }
-    static const struct { const char *name; rt_func *fn; } tab[] = {
-        { "__eq__", &ond_f_eq }, { "__ne__", &ond_f_ne }, { "__lt__", &ond_f_lt }, { "__le__", &ond_f_le }, { "__gt__", &ond_f_gt },
-        { "__ge__", &ond_f_ge }, { "__hash__", &ond_f_hash }, { "__repr__", &ond_f_repr }, { "__str__", &ond_f_str },
-        { "__format__", &ond_f_format }, { "__setattr__", &ond_f_setattr },
-        { "__delattr__", &ond_f_delattr }, { "__getattribute__", &ond_f_getattribute },
-        { "__reduce__", &ond_f_reduce }, { "__reduce_ex__", &ond_f_reduce_ex }, { "__dir__", &ond_f_dir },
-        { "__getstate__", &ond_f_getstate }, { "__sizeof__", &ond_f_sizeof },
-    };
-    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++) {
-        if (is_name(n, tab[i].name)) { *out = rt_val_func(tab[i].fn); return true; }
+    switch (n->wk) {
+    case RT_WK_NEW: *out = rt_val_func(&cls_fn_new); return true;
+    case RT_WK_INIT: *out = rt_val_func(&cls_fn_init); return true;
+    case RT_WK_CALL: if (cls_is_meta(c)) { *out = rt_val_func(&cls_fn_call); return true; } return false;
+    case RT_WK_PREPARE: if (c == &rt_type_type || cls_is_meta(c)) { *out = rt_val_func(&cls_fn_prepare); return true; } return false;
+    case RT_WK_EQ: *out = rt_val_func(&ond_f_eq); return true;
+    case RT_WK_NE: *out = rt_val_func(&ond_f_ne); return true;
+    case RT_WK_LT: *out = rt_val_func(&ond_f_lt); return true;
+    case RT_WK_LE: *out = rt_val_func(&ond_f_le); return true;
+    case RT_WK_GT: *out = rt_val_func(&ond_f_gt); return true;
+    case RT_WK_GE: *out = rt_val_func(&ond_f_ge); return true;
+    case RT_WK_HASH: *out = rt_val_func(&ond_f_hash); return true;
+    case RT_WK_REPR: *out = rt_val_func(&ond_f_repr); return true;
+    case RT_WK_STR: *out = rt_val_func(&ond_f_str); return true;
+    case RT_WK_FORMAT: *out = rt_val_func(&ond_f_format); return true;
+    case RT_WK_SETATTR: *out = rt_val_func(&ond_f_setattr); return true;
+    case RT_WK_DELATTR: *out = rt_val_func(&ond_f_delattr); return true;
+    case RT_WK_GETATTRIBUTE: *out = rt_val_func(&ond_f_getattribute); return true;
+    case RT_WK_REDUCE: *out = rt_val_func(&ond_f_reduce); return true;
+    case RT_WK_REDUCE_EX: *out = rt_val_func(&ond_f_reduce_ex); return true;
+    case RT_WK_DIR: *out = rt_val_func(&ond_f_dir); return true;
+    case RT_WK_GETSTATE: *out = rt_val_func(&ond_f_getstate); return true;
+    case RT_WK_SIZEOF: *out = rt_val_func(&ond_f_sizeof); return true;
+    case RT_WK_SUBCLASSHOOK: *out = rt_bound_new(rt_val_class(c), rt_val_func(&ond_f_subclasshook)); return true;
+    case RT_WK_INIT_SUBCLASS: *out = rt_bound_new(rt_val_class(c), rt_val_func(&cls_fn_isc)); return true;
+    default: return false;
     }
-    if (is_name(n, "__subclasshook__")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&ond_f_subclasshook)); return true; }
-    if (is_name(n, "__init_subclass__")) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&cls_fn_isc)); return true; }
-    return false;
 }
 
 /* K.name where K's class (its metaclass) defines name: a function binds to K */
@@ -667,7 +676,7 @@ static bool cls_meta_attr(rt_val recv, const rt_name *n, rt_val *out)
     else if (descr_live && v.tag == RT_T_OBJ && descr_kind(v) != 0) *out = descr_get(v, recv, true, m);
     else if (v.tag == RT_T_OBJ) {
         rt_val get_fn;
-        if (mro_method(v.v.o->cls, cls_nm("__get__"), &get_fn)) {
+        if (mro_method(v.v.o->cls, rt_wk(RT_WK_GET), &get_fn)) {
             rt_val args[2] = { recv, rt_val_class(m) };
             *out = call_self(get_fn, v, args, 2);
         } else {
@@ -685,37 +694,44 @@ static const rt_name *ond_attr_name(rt_val v);
 static bool cls_super_fallback(rt_val self, const rt_name *n, rt_val *args, int64_t nargs, rt_val *out)
 {
     if (self.tag == RT_T_OBJ) {
-        if (is_name(n, "__setattr__") && nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; }
-        if (is_name(n, "__delattr__") && nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; }
-        if (is_name(n, "__getattribute__") && nargs == 1) { *out = rt_raw_getattr(self, ond_attr_name(args[0])); return true; }
-        if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
-        if (is_name(n, "__eq__") && nargs == 1) { *out = rt_val_is(self, args[0]) ? rt_val_bool(1) : rt_not_implemented(); return true; }
-        if (is_name(n, "__hash__") && nargs == 0) {
-            int64_t h = self.tag == RT_T_OBJ ? mix64((uint64_t)(uintptr_t)self.v.o) : rt_val_hash(self);
-            *out = rt_val_int(h == -1 ? -2 : h);
+        switch (n->wk) {
+        case RT_WK_SETATTR: if (nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; } return false;
+        case RT_WK_DELATTR: if (nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; } return false;
+        case RT_WK_GETATTRIBUTE: if (nargs == 1) { *out = rt_raw_getattr(self, ond_attr_name(args[0])); return true; } return false;
+        case RT_WK_INIT: *out = rt_val_none(); return true;
+        case RT_WK_EQ: if (nargs == 1) { *out = rt_val_is(self, args[0]) ? rt_val_bool(1) : rt_not_implemented(); return true; } return false;
+        case RT_WK_HASH:
+            if (nargs == 0) {
+                int64_t h = mix64((uint64_t)(uintptr_t)self.v.o);
+                *out = rt_val_int(h == -1 ? -2 : h);
+                return true;
+            }
+            return false;
+        default: return false;
+        }
+    }
+    if (self.tag != RT_T_CLASS) return false;
+    switch (n->wk) {
+    case RT_WK_NEW: *out = cls_native_new(args, nargs); return true;
+    case RT_WK_INIT: *out = rt_val_none(); return true;
+    case RT_WK_CALL: *out = cls_default_construct(self.v.c, args, nargs, NULL, NULL, 0); return true;
+    case RT_WK_INSTANCECHECK: if (nargs == 1) { *out = rt_val_bool(f3_isinstance_plain(args[0], self.v.c)); return true; } return false;
+    case RT_WK_SUBCLASSCHECK:
+        if (nargs == 1) {
+            if (args[0].tag != RT_T_CLASS) rt_fail("TypeError", "issubclass() arg 1 must be a class");
+            *out = rt_val_bool(rt_class_is_subclass(args[0].v.c, self.v.c));
             return true;
         }
         return false;
-    }
-    if (self.tag != RT_T_CLASS) return false;
-    if (is_name(n, "__new__")) { *out = cls_native_new(args, nargs); return true; }
-    if (is_name(n, "__init__")) { *out = rt_val_none(); return true; }
-    if (is_name(n, "__call__")) { *out = cls_default_construct(self.v.c, args, nargs, NULL, NULL, 0); return true; }
-    if (is_name(n, "__instancecheck__") && nargs == 1) { *out = rt_val_bool(f3_isinstance_plain(args[0], self.v.c)); return true; }
-    if (is_name(n, "__subclasscheck__") && nargs == 1) {
-        if (args[0].tag != RT_T_CLASS) rt_fail("TypeError", "issubclass() arg 1 must be a class");
-        *out = rt_val_bool(rt_class_is_subclass(args[0].v.c, self.v.c));
-        return true;
-    }
-    if (is_name(n, "__init_subclass__")) {
+    case RT_WK_INIT_SUBCLASS:
         if (nargs != 0) rt_fail_fmt("TypeError", "%s.__init_subclass__() takes no arguments (%lld given)", self.v.c->name, (long long)nargs);
         *out = rt_val_none();
         return true;
+    case RT_WK_PREPARE: *out = rt_val_dict(rt_dict_new()); return true;
+    case RT_WK_SETATTR: if (nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; } return false;
+    case RT_WK_DELATTR: if (nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; } return false;
+    default: return false;
     }
-    if (is_name(n, "__prepare__")) { *out = rt_val_dict(rt_dict_new()); return true; }
-    if (is_name(n, "__setattr__") && nargs == 2) { rt_raw_setattr(self, ond_attr_name(args[0]), args[1]); *out = rt_val_none(); return true; }
-    if (is_name(n, "__delattr__") && nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; }
-    return false;
 }
 
 /* ---------- the attributes every instance has through `object`, read with a computed name ----------
@@ -759,7 +775,7 @@ static rt_val ond_init(rt_val *a, int64_t n)
 {
     if (n > 1 && a[0].tag == RT_T_OBJ) {
         rt_val nw;
-        if (!mro_method(a[0].v.o->cls, cls_nm("__new__"), &nw))
+        if (!mro_method(a[0].v.o->cls, rt_wk(RT_WK_NEW), &nw))
             rt_fail_fmt("TypeError", "%s.__init__() takes exactly one argument (the instance to initialize)", a[0].v.o->cls->name);
     }
     return rt_val_none();

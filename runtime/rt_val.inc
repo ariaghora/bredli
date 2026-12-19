@@ -1563,7 +1563,10 @@ rt_val rt_val_to_float(rt_val a)
 
 bool name_in(const char *name, const char *const *list)
 {
-    for (; *list; list++) if (strcmp(name, *list) == 0) return true;
+    unsigned char c0 = (unsigned char)name[0];
+    for (; *list; list++) {
+        if ((unsigned char)(*list)[0] == c0 && strcmp(name + 1, *list + 1) == 0) return true;
+    }
     return false;
 }
 
