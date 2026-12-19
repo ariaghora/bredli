@@ -131,7 +131,8 @@ print("large_s", make_young_tuple("ls", 5) in large_s, len(large_s))
 print("old_box", getattr(old_box, "dyn_5")[1], old_box.__dict__["dict_4"][:6])
 print("old_swap", old_swap.kind())
 print("cell", c_get()[1])
-print("fn_def", target_fn()[0][:6], getattr(target_fn, "fa_5")[1])
+dyn_fn: object = target_fn
+print("fn_def", dyn_fn()[0][:6], getattr(target_fn, "fa_5")[1])
 print("old_ba", len(old_ba), old_ba[:5] == b"hello", b"_chunk_5_" in old_ba)
 
 # 5. Weak sbuf string append across minor + major GC
