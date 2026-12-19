@@ -148,7 +148,7 @@ rt_bool rt_val_isinstance_kind(rt_val v, int kind)
 
 rt_val rt_val_str(rt_str s)
 {
-    rt_str_box *p = rt_alloc_kind_uninit(sizeof *p, RT_GCK_STR_BOX);
+    rt_str_box *p = rt_alloc_kind_uninit(sizeof *p, RT_GCK_PTR0);
     p->s = s;
     p->py_hash = -1;
     rt_val v;
@@ -211,10 +211,8 @@ static rt_bool view_contains(const rt_view *w, rt_val item);
 static rt_val view_item(const rt_view *w, const rt_dict_entry *e)
 {
     if (w->kind != RT_VIEW_ITEMS) return e->key;
-    rt_tuple *t = rt_tuple_new(2);
-    t->items[0] = e->key;
-    t->items[1] = e->value;
-    return rt_val_tuple(t);
+    rt_val kv[2] = { e->key, e->value };
+    return rt_val_tuple(rt_tuple_from(2, kv));
 }
 
 /* keys()/items() views compare like sets, also against a set or frozenset; values() views compare only by identity */

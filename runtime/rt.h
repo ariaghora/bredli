@@ -507,7 +507,7 @@ rt_int rt_num_to_int(rt_num);               /* float: truncation rules of rt_flo
 /* ---------- memory and errors ---------- */
 enum {
     RT_GCK_CONSERVATIVE = 0,
-    RT_GCK_STR_BOX      = 1,
+    RT_GCK_PTR0         = 1,   /* single GC pointer at offset 0: rt_str_box, rt_view, rt_name */
     RT_GCK_VALS         = 2,
     RT_GCK_TUPLE        = 3,
     RT_GCK_LIST         = 4,
@@ -519,9 +519,8 @@ enum {
     RT_GCK_NTAB_ENT     = 10,
     RT_GCK_OBJ_PLAIN    = 11,
     RT_GCK_FUNC         = 12,
-    RT_GCK_VIEW         = 13,
-    RT_GCK_BYTES        = 14,
-    RT_GCK_NAME         = 15
+    RT_GCK_IMMUTABLE    = 13,  /* conservatively scanned when young/major; skipped in minor unless card-dirtied */
+    RT_GCK_BYTES        = 14
 };
 void *rt_alloc(size_t n);                                               /* GC-managed, 16 byte aligned, zeroed, scannable for pointers */
 void *rt_alloc_uninit(size_t n);                                        /* GC-managed, 16 byte aligned, scannable, caller initializes every word before next GC */

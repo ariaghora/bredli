@@ -42,7 +42,7 @@ const rt_name *rt_name_intern(rt_str s)
         if (n->s.len == s.len && (s.len == 0 || memcmp(n->s.p, s.p, (size_t)s.len) == 0)) return n;
         j = (j + 1) & mask;
     }
-    rt_name *n = rt_alloc_kind(sizeof *n, RT_GCK_NAME);
+    rt_name *n = rt_alloc_kind(sizeof *n, RT_GCK_PTR0);
     char *p = rt_alloc_atomic((size_t)s.len + 1);
     if (s.len) memcpy(p, s.p, (size_t)s.len);
     p[s.len] = 0;
@@ -321,7 +321,7 @@ static void class_compute_mro(rt_class *c)
 {
     int32_t nb = c->nbases, total = 1;
     for (int32_t i = 0; i < nb; i++) total += c->bases[i]->nmro;
-    rt_class **out = rt_alloc((size_t)(total + 1) * sizeof *out);
+    rt_class **out = rt_alloc_kind((size_t)(total + 1) * sizeof *out, RT_GCK_IMMUTABLE);
     int32_t n = 0;
     out[n++] = c;
     if (nb == 1) {
@@ -332,7 +332,7 @@ static void class_compute_mro(rt_class *c)
                 if (c->bases[i] == c->bases[j]) rt_fail_fmt("TypeError", "duplicate base class %s", c->bases[i]->name);
         int32_t nl = nb + 1;
         rt_class ***lists = rt_alloc((size_t)nl * sizeof *lists);
-        int32_t *len = rt_alloc((size_t)nl * sizeof *len), *pos = rt_alloc((size_t)nl * sizeof *pos);
+        int32_t *len = rt_alloc_atomic((size_t)nl * sizeof *len), *pos = rt_alloc_atomic((size_t)nl * sizeof *pos);
         for (int32_t i = 0; i < nb; i++) { lists[i] = c->bases[i]->mro; len[i] = c->bases[i]->nmro; pos[i] = 0; }
         lists[nb] = rt_alloc((size_t)nb * sizeof(rt_class *));
         for (int32_t i = 0; i < nb; i++) lists[nb][i] = c->bases[i];
@@ -361,6 +361,7 @@ static void class_compute_mro(rt_class *c)
             for (int32_t j = 0; j < nl; j++) if (pos[j] < len[j] && lists[j][pos[j]] == cand) pos[j]++;
         }
     }
+    rt_gc_wb_range(out, (size_t)n * sizeof *out);
     c->mro = out;
     c->nmro = n;
     for (int32_t k = 0; k < n; k++) {
@@ -737,7 +738,7 @@ rt_val rt_closure_new(rt_val fnv, rt_val env, rt_val defaults, const char *qualn
     }
     int64_t npd = d->len;                                   /* the positional defaults come first in the tuple */
     if (f->sig) {                                           /* a signature counts the environment parameter among the leading positional-only ones */
-        rt_sig *sg = rt_alloc(sizeof *sg);
+        rt_sig *sg = rt_alloc_kind(sizeof *sg, RT_GCK_IMMUTABLE);
         *sg = *f->sig;
         if (sg->nposonly > 0) sg->nposonly -= 1;
         int64_t nk2 = 0;
@@ -750,6 +751,7 @@ rt_val rt_closure_new(rt_val fnv, rt_val env, rt_val defaults, const char *qualn
                 else { kvals[i] = rt_val_none(); kvals[i].tag = RT_T_DUMMY; }
             }
             sg->kwvals = kvals;
+            rt_gc_wb(sg);
             npd = d->len - nk2;
         }
         f->sig = sg;

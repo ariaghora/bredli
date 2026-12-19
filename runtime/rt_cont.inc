@@ -736,7 +736,7 @@ void rt_dict_delete(rt_dict *d, rt_val key)
 
 static rt_val make_view(rt_dict *d, int kind)
 {
-    rt_view *w = rt_alloc_kind_uninit(sizeof *w, RT_GCK_VIEW);
+    rt_view *w = rt_alloc_kind_uninit(sizeof *w, RT_GCK_PTR0);
     w->d = d;
     w->kind = kind;
     rt_val v;
@@ -926,10 +926,8 @@ rt_bool rt_iter_next(rt_iter *it, rt_val *out)
         if (it->kind == RT_IT_KEYS) *out = e->key;
         else if (it->kind == RT_IT_VALUES) *out = e->value;
         else {
-            rt_tuple *t = rt_tuple_new(2);
-            t->items[0] = e->key;
-            t->items[1] = e->value;
-            *out = rt_val_tuple(t);
+            rt_val kv[2] = { e->key, e->value };
+            *out = rt_val_tuple(rt_tuple_from(2, kv));
         }
         return true;
     }

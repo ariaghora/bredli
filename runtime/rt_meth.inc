@@ -651,16 +651,14 @@ static rt_val str_strip(rt_str s, rt_val *args, int64_t nargs, bool left, bool r
 
 static rt_val triple(rt_val a, rt_val b, rt_val c)
 {
-    rt_tuple *t = rt_tuple_new(3);
-    t->items[0] = a; t->items[1] = b; t->items[2] = c;
-    return rt_val_tuple(t);
+    rt_val it[3] = { a, b, c };
+    return rt_val_tuple(rt_tuple_from(3, it));
 }
 
 static rt_val pair(rt_val a, rt_val b)
 {
-    rt_tuple *t = rt_tuple_new(2);
-    t->items[0] = a; t->items[1] = b;
-    return rt_val_tuple(t);
+    rt_val it[2] = { a, b };
+    return rt_val_tuple(rt_tuple_from(2, it));
 }
 
 static rt_val str_justify(rt_str s, rt_val *args, int64_t nargs, int kind, const char *who)   /* 0 ljust, 1 rjust, 2 center */

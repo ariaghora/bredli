@@ -134,10 +134,8 @@ static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)
         rt_val idx = rt_iadd(*it->u.bs, rt_pi(it->pos));
         it->pos++;
         if (fill) { fill[0] = idx; fill[1] = v; return true; }
-        rt_tuple *t = rt_tuple_new(2);
-        t->items[0] = idx;
-        t->items[1] = v;
-        *out = rt_val_tuple(t);
+        rt_val kv[2] = { idx, v };
+        *out = rt_val_tuple(rt_tuple_from(2, kv));
         return true;
     }
     case RT_IT_ZIP: {
@@ -184,10 +182,8 @@ static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)
         if (it->step == RT_VIEW_KEYS) *out = e->key;
         else if (it->step == RT_VIEW_VALUES) *out = e->value;
         else {
-            rt_tuple *t = rt_tuple_new(2);
-            t->items[0] = e->key;
-            t->items[1] = e->value;
-            *out = rt_val_tuple(t);
+            rt_val kv[2] = { e->key, e->value };
+            *out = rt_val_tuple(rt_tuple_from(2, kv));
         }
         return true;
     }
