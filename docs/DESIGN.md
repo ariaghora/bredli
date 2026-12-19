@@ -1725,6 +1725,7 @@ Tests: `tests/dynamic/itertools_batched.py`, `tests/dynamic/thread_lock_reinit_l
 
 ### Runtime attribute & MRO lookup optimizations (CPU Waves 1–2) and frozen `importlib` aliases
 
+<!-- dowel:claim key=cpu-waves-1-2-attr-mro-opt kind=derived_fact supports=entity-3805a05cc552f4ba,entity-ea7cd06566db1a1f,entity-a4c65c1113a3fe9f,entity-07800234a4fe7b96,entity-0082bf60ec6d62e6,entity-14952b72b999acd5,entity-528626937c8577c7,entity-d8dead3995c4f659,entity-345de51201e7ac6d,entity-8c20dd4900155801,entity-6e2053be9e9656f6 -->
 Plain-ISO-C11 runtime optimizations eliminate the dominant attribute/MRO/name-lookup overhead observed in SymPy 1.14.0 profiles while keeping `print(1)` at ~51 KB stripped:
 
 * **Cached `rt_name` hashes and prehashed `ntab` dict lookups (`runtime/rt.h`, `runtime/rt_cont.inc`, `runtime/rt_obj.inc`):** `rt_name_intern` caches CPython SipHash-1-3 `py_hash`, dict probe hash `dict_hash`, `RT_NMF_*` classification bitflags, and `RT_WK_*` well-known name IDs on every interned `rt_name`. `dict_find_name`/`dict_lookup_name`/`dict_set_name`/`dict_delete_name` probe dict-backed `ntab` namespaces with `n->dict_hash` and check interned `rt_str *` pointer equality before falling back to `memcmp` or `rt_val_eq` (preserving exact semantics for non-interned equal string keys and `str`-subclass keys).
