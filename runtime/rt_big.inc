@@ -753,50 +753,70 @@ rt_val rt_big_factorial(rt_int n)                                          /* n 
 
 /* ---------- the slow paths of the inline rt_pint operations (rt.h) ---------- */
 
+rt_pint rt_iadd_s(rt_pint a, rt_pint b) { return rt_val_to_pint(rt_big_add(rt_pint_to_val(a), rt_pint_to_val(b))); }
+rt_pint rt_isub_s(rt_pint a, rt_pint b) { return rt_val_to_pint(rt_big_sub(rt_pint_to_val(a), rt_pint_to_val(b))); }
+rt_pint rt_imul_s(rt_pint a, rt_pint b) { return rt_val_to_pint(rt_big_mul(rt_pint_to_val(a), rt_pint_to_val(b))); }
+rt_pint rt_ineg_s(rt_pint a) { return rt_val_to_pint(rt_big_neg(rt_pint_to_val(a))); }
+rt_pint rt_iabs_s(rt_pint a) { return rt_val_to_pint(rt_big_abs(rt_pint_to_val(a))); }
+rt_pint rt_iinvert_s(rt_pint a) { return rt_val_to_pint(rt_big_invert(rt_pint_to_val(a))); }
+rt_pint rt_ishl_s(rt_pint a, rt_pint n) { return rt_val_to_pint(rt_big_shl(rt_pint_to_val(a), rt_pint_to_val(n))); }
+rt_pint rt_ishr_s(rt_pint a, rt_pint n) { return rt_val_to_pint(rt_big_shr(rt_pint_to_val(a), rt_pint_to_val(n))); }
+rt_pint rt_ibitop_s(int op, rt_pint a, rt_pint b) { return rt_val_to_pint(rt_big_bitop(op, rt_pint_to_val(a), rt_pint_to_val(b))); }
+
+int rt_icmp_s(rt_pint a, rt_pint b)
+{
+    if (!a.big && !b.big) return a.i < b.i ? -1 : a.i > b.i ? 1 : 0;
+    if (!a.big) return b.big->neg ? 1 : -1;
+    if (!b.big) return a.big->neg ? -1 : 1;
+    if (a.big->neg != b.big->neg) return a.big->neg ? -1 : 1;
+    int c = mag_cmp(a.big->d, a.big->n, b.big->d, b.big->n);
+    return a.big->neg ? -c : c;
+}
+
 rt_pint rt_ifloordiv_s(rt_pint a, rt_pint b)
 {
-    if (rt_val_is_int(b) && rt_val_i48(b) == -1) return rt_big_neg(a);          /* INT64_MIN // -1 is a big */
-    return rt_big_floordiv(a, b);                                         /* also the ZeroDivisionError */
+    if (!b.big && b.i == -1) return rt_ineg(a);                           /* INT64_MIN // -1 is a big */
+    return rt_val_to_pint(rt_big_floordiv(rt_pint_to_val(a), rt_pint_to_val(b)));   /* also the ZeroDivisionError */
 }
 
 rt_pint rt_imod_s(rt_pint a, rt_pint b)
 {
-    if (rt_val_is_int(b) && rt_val_i48(b) == -1) return rt_val_int(0);
-    return rt_big_mod(a, b);
+    if (!b.big && b.i == -1) return rt_pi(0);
+    return rt_val_to_pint(rt_big_mod(rt_pint_to_val(a), rt_pint_to_val(b)));
 }
 
 static bool pow_mul_fits(rt_int a, rt_int b, rt_int *out) { return rt_wide_to_i64(rt_wide_mul_i64(a, b), out); }
 
 rt_pint rt_ipow(rt_pint base, rt_pint exp)
 {
-    if ((rt_val_tag(base) | rt_val_tag(exp)) == 0) {
-        rt_int result = 1, b = rt_val_i48(base);
-        uint64_t e = (uint64_t)rt_val_i48(exp);
+    if (!base.big && !exp.big) {
+        rt_int result = 1, b = base.i;
+        uint64_t e = (uint64_t)exp.i;
         bool ok = true;
         while (e && ok) {
             if ((e & 1) && !pow_mul_fits(result, b, &result)) ok = false;
             e >>= 1;
             if (ok && e && !pow_mul_fits(b, b, &b)) ok = false;
         }
-        if (ok) return rt_val_int(result);
+        if (ok) return rt_pi(result);
     }
-    return rt_big_pow(base, exp);
+    return rt_val_to_pint(rt_big_pow(rt_pint_to_val(base), rt_pint_to_val(exp)));
 }
 
 
 rt_float rt_itruediv(rt_pint a, rt_pint b)
 {
-    if ((rt_val_tag(a) | rt_val_tag(b)) == 0) return rt_truediv_int(rt_val_i48(a), rt_val_i48(b));
-    return rt_big_truediv(a, b);
+    if (!a.big && !b.big) return rt_truediv_int(a.i, b.i);
+    return rt_big_truediv(rt_pint_to_val(a), rt_pint_to_val(b));
 }
 
-rt_int rt_cmp_pf(rt_pint a, rt_float f) { return rt_big_cmp_f(a, f); }
+rt_int rt_cmp_pf(rt_pint a, rt_float f) { return !a.big ? rt_cmp_if(a.i, f) : rt_big_cmp_f(rt_val_big(a.big), f); }
 
 rt_pint rt_ifrom_float(rt_float x)
 {
     if (isnan(x)) rt_fail("ValueError", "cannot convert float NaN to integer");
     if (isinf(x)) rt_fail("OverflowError", "cannot convert float infinity to integer");
-    return rt_big_from_double(x);
+    return rt_val_to_pint(rt_big_from_double(x));
 }
 
 /* ---------- range with ints of any size ---------- */
@@ -818,16 +838,16 @@ rt_pint rt_range_len_big(rt_pint start, rt_pint stop, rt_pint step)       /* (|s
 
 uint64_t rt_pint_sat_u64(rt_pint n)                                       /* n >= 0 */
 {
-    if (!rt_val_is_big(n)) return (uint64_t)rt_val_i48(n);
-    if (rt_val_big_ptr(n)->n > 2) return UINT64_MAX;
-    uint64_t m = rt_val_big_ptr(n)->d[0];                                            /* a big int is at least 2**63, so 1 or 2 limbs hold it exactly when it is below 2**64 */
-    if (rt_val_big_ptr(n)->n == 2) m |= (uint64_t)rt_val_big_ptr(n)->d[1] << 32;
+    if (!n.big) return (uint64_t)n.i;
+    if (n.big->n > 2) return UINT64_MAX;
+    uint64_t m = n.big->d[0];                                             /* a big int is at least 2**63, so 1 or 2 limbs hold it exactly when it is below 2**64 */
+    if (n.big->n == 2) m |= (uint64_t)n.big->d[1] << 32;
     return m;
 }
 
 rt_pint rt_rng_big_at(rt_pint start, rt_pint step, uint64_t k)
 {
-    rt_pint kk = k <= (uint64_t)INT64_MAX ? rt_pi((rt_int)k) : rt_big_from_u64(k, 0);
+    rt_pint kk = k <= (uint64_t)INT64_MAX ? rt_pi((rt_int)k) : rt_val_to_pint(rt_big_from_u64(k, 0));
     return rt_iadd(start, rt_imul(kk, step));
 }
 rt_pint rt_big_lit(rt_str s)                                              /* a source literal beyond int64: decimal text, '-' first when negative (the parser enforced the 4300 digit limit) */
@@ -837,7 +857,7 @@ rt_pint rt_big_lit(rt_str s)                                              /* a s
     size_t n = (size_t)s.len - (neg ? 1u : 0u);
     unsigned char *vals = arena_alloc(n ? n : 1);
     for (size_t i = 0; i < n; i++) vals[i] = (unsigned char)(p[i + (neg ? 1u : 0u)] - '0');
-    return rt_big_from_digits(vals, (int64_t)n, 10, neg);
+    return rt_val_to_pint(rt_big_from_digits(vals, (int64_t)n, 10, neg));
 }
 
 rt_pint rt_str_to_pint(rt_str s)                                           /* int(s), the same grammar as rt_str_to_int, any size */
@@ -853,12 +873,12 @@ rt_pint rt_str_to_pint(rt_str s)                                           /* in
     if (n <= 18) {
         int64_t v = 0;
         for (size_t i = 0; i < n; i++) v = v * 10 + (digits[i] - '0');
-        return rt_val_int(neg ? -v : v);
+        return rt_pi(neg ? -v : v);
     }
     rt_big_check_digits((int64_t)n, 10);
     unsigned char *vals = arena_alloc(n);
     for (size_t i = 0; i < n; i++) vals[i] = (unsigned char)(digits[i] - '0');
-    return rt_big_from_digits(vals, (int64_t)n, 10, neg);
+    return rt_val_to_pint(rt_big_from_digits(vals, (int64_t)n, 10, neg));
 }
 
 static int pint_digit_val(unsigned char c)
@@ -923,6 +943,6 @@ rt_pint rt_str_to_pint_base(rt_str orig, int base, int is_bytes)
         fail_with_repr("ValueError", pre, orig);
     }
     rt_big_check_digits((int64_t)n, base);
-    if (!overflow) return rt_val_int(neg ? (rt_int)(0 - v) : (rt_int)v);
-    return rt_big_from_digits(vals, (int64_t)n, base, neg ? 1 : 0);
+    if (!overflow) return rt_pi(neg ? (rt_int)(0 - v) : (rt_int)v);
+    return rt_val_to_pint(rt_big_from_digits(vals, (int64_t)n, base, neg ? 1 : 0));
 }

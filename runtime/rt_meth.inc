@@ -1279,8 +1279,9 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
         if (i > l->len) i = l->len;
         rt_list_append(l, args[1]);
         if (l->kind == RT_LIST_INT) {
+            rt_int iv = l->u.i[l->len - 1];
             if (l->len - 1 > i) memmove(l->u.i + i + 1, l->u.i + i, (size_t)(l->len - 1 - i) * sizeof(rt_int));
-            l->u.i[i] = rt_val_i48(args[1]);
+            l->u.i[i] = iv;
         } else {
             if (l->len - 1 > i) memmove(l->u.v + i + 1, l->u.v + i, (size_t)(l->len - 1 - i) * sizeof(rt_val));
             l->u.v[i] = args[1];
@@ -1537,7 +1538,7 @@ static rt_val range_method_bm(rt_val recv, uint16_t bid, const char *name, rt_va
         rt_pint pos;
         bool hit = range_search(rt_val_range_ptr(recv), args[0], &pos);
         if (count) return rt_val_int(hit ? 1 : 0);
-        if (hit) return pos;
+        if (hit) return rt_pint_to_val(pos);
         bool exact = rt_val_is_int(args[0]) || rt_val_is_bool(args[0]) || rt_val_is_big(args[0]);      /* CPython looks an exact int or bool up by arithmetic, anything else by iteration */
         rt_fail("ValueError", exact ? "range.index(x): x not in range" : "sequence.index(x): x not in sequence");
     }

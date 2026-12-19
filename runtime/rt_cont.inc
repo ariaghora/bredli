@@ -125,8 +125,10 @@ rt_list *rt_list_copy(const rt_list *l)
 
 void rt_list_append_slow(rt_list *l, rt_val v)
 {
+    rt_int iv;
     if (l->kind == RT_LIST_EMPTY) {
         if (rt_val_is_int(v)) { list_reserve_int(l, 1); l->u.i[l->len++] = rt_val_i48(v); return; }
+        if (rt_val_is_big(v) && rt_big_to_i64(v, &iv)) { list_reserve_int(l, 1); l->u.i[l->len++] = iv; return; }
         list_reserve_val(l, 1);
         rt_val *dst = &l->u.v[l->len++];
         *dst = v;
@@ -135,6 +137,7 @@ void rt_list_append_slow(rt_list *l, rt_val v)
     }
     if (l->kind == RT_LIST_INT) {
         if (rt_val_is_int(v)) { list_reserve_int(l, l->len + 1); l->u.i[l->len++] = rt_val_i48(v); return; }
+        if (rt_val_is_big(v) && rt_big_to_i64(v, &iv)) { list_reserve_int(l, l->len + 1); l->u.i[l->len++] = iv; return; }
         rt_list_box(l);
     }
     if (l->len == l->cap) list_reserve_val(l, l->len + 1);
@@ -153,7 +156,9 @@ void rt_list_set_slow(rt_list *l, rt_int i, rt_val v)
 {
     if (!index_ok(&i, l->len)) rt_fail("IndexError", "list assignment index out of range");
     if (l->kind == RT_LIST_INT) {
+        rt_int iv;
         if (rt_val_is_int(v)) { l->u.i[i] = rt_val_i48(v); return; }
+        if (rt_val_is_big(v) && rt_big_to_i64(v, &iv)) { l->u.i[i] = iv; return; }
         rt_list_box(l);
     }
     l->u.v[i] = v;
@@ -790,14 +795,14 @@ rt_pint rt_range_arg(rt_val v)                                           /* a ra
         if (rt_val_is_obj(v)) {
             rt_val idx;
             if (obj_dunder_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &idx)) {
-                if (rt_val_is_int(idx) || rt_val_is_big(idx)) return idx;
-                if (rt_val_is_bool(idx)) return rt_val_int(rt_val_i48(idx));
+                if (rt_val_is_int(idx) || rt_val_is_big(idx)) return rt_val_to_pint(idx);
+                if (rt_val_is_bool(idx)) return rt_pi(rt_val_i48(idx));
                 rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));
             }
         }
     }
-    if (rt_val_is_int(v) || rt_val_is_big(v)) return v;
-    if (rt_val_is_bool(v)) return rt_val_int(rt_val_i48(v));
+    if (rt_val_is_int(v) || rt_val_is_big(v)) return rt_val_to_pint(v);
+    if (rt_val_is_bool(v)) return rt_pi(rt_val_i48(v));
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
 }
 
@@ -807,7 +812,7 @@ rt_val rt_val_range_lazy(rt_pint start, rt_pint stop, rt_pint step)
     r->start = 0; r->stop = 0; r->step = 1;
     r->len = rt_pint_sat_u64(rt_range_len_big(start, stop, step));
     r->big = rt_alloc(3 * sizeof(rt_val));
-    r->big[0] = start; r->big[1] = stop; r->big[2] = step;
+    r->big[0] = rt_pint_to_val(start); r->big[1] = rt_pint_to_val(stop); r->big[2] = rt_pint_to_val(step);
     return rt_val_range_ptr_val(r);
 }
 
@@ -820,7 +825,7 @@ static rt_iter range_iter_pints(rt_pint start, rt_pint step, uint64_t n)    /* n
 {
     rt_iter it = iter_blank(RT_IT_RANGE_BIG);
     it.u.bs = rt_alloc(2 * sizeof(rt_val));
-    it.u.bs[0] = start; it.u.bs[1] = step;
+    it.u.bs[0] = rt_pint_to_val(start); it.u.bs[1] = rt_pint_to_val(step);
     it.n = n > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)n;
     return it;
 }
@@ -859,7 +864,7 @@ rt_iter rt_val_iter(rt_val x)
         return dict_iter_kind(rt_val_view_ptr(x)->d, rt_val_view_ptr(x)->kind == RT_VIEW_KEYS ? RT_IT_KEYS : rt_val_view_ptr(x)->kind == RT_VIEW_VALUES ? RT_IT_VALUES : RT_IT_ITEMS);
     case RT_T_RANGE: {
         rt_iter it = iter_blank(RT_IT_RANGE);
-        if (rt_val_range_ptr(x)->big) return rt_range_iter_big(rt_val_range_ptr(x)->big[0], rt_val_range_ptr(x)->big[1], rt_val_range_ptr(x)->big[2]);
+        if (rt_val_range_ptr(x)->big) return rt_range_iter_big(rt_val_to_pint(rt_val_range_ptr(x)->big[0]), rt_val_to_pint(rt_val_range_ptr(x)->big[1]), rt_val_to_pint(rt_val_range_ptr(x)->big[2]));
         it.start = rt_val_range_ptr(x)->start; it.step = rt_val_range_ptr(x)->step; it.n = (int64_t)rt_val_range_ptr(x)->len;
         return it;
     }

@@ -66,16 +66,16 @@ static inline bool index_ok(int64_t *i, int64_t len)
 
 static inline void range_bounds(const rt_range *r, rt_pint *start, rt_pint *stop, rt_pint *step)
 {
-    if (r->big) { *start = r->big[0]; *stop = r->big[1]; *step = r->big[2]; }
+    if (r->big) { *start = rt_val_to_pint(r->big[0]); *stop = rt_val_to_pint(r->big[1]); *step = rt_val_to_pint(r->big[2]); }
     else { *start = rt_pi(r->start); *stop = rt_pi(r->stop); *step = rt_pi(r->step); }
 }
 
 static inline rt_pint range_len_pint(const rt_range *r)
 {
-    return r->big ? rt_range_len_big(r->big[0], r->big[1], r->big[2]) : rt_pi((rt_int)r->len);
+    return r->big ? rt_range_len_big(rt_val_to_pint(r->big[0]), rt_val_to_pint(r->big[1]), rt_val_to_pint(r->big[2])) : rt_pi((rt_int)r->len);
 }
 
-static inline uint64_t pint_hash64(rt_pint p) { return rt_val_is_big(p) ? (uint64_t)rt_big_hash(p) : (uint64_t)rt_val_i48(p); }
+static inline uint64_t pint_hash64(rt_pint p) { return p.big ? (uint64_t)rt_big_hash(rt_val_big(p.big)) : (uint64_t)p.i; }
 
 static inline void list_hint_check(rt_val x)
 {
@@ -114,7 +114,7 @@ extern bool (*rt_dyn_import_hook)(rt_str full, rt_val *out);
 extern void (*rt_atexit_run_hook)(void);
 rt_dict *rt_sys_modules(void);
 extern void (*rt_gc_shutdown_hook)(void);
-extern rt_str (*rt_big_to_str_hook)(rt_pint a);
+extern rt_str (*rt_big_to_str_hook)(rt_val a);
 extern void (*rt_abc_check_abstract_hook)(rt_class *c);
 extern rt_val rt_cls_ns_stack[64];
 extern int rt_cls_ns_top;

@@ -358,7 +358,7 @@ typedef rt_val rt_num;           /* every rt_num_* function and the RT_NUM_* mac
 struct rt_bytes { int64_t len, cap; unsigned char *p; int ro; int64_t stride; int exports; struct rt_bytes *owner; char fmt; int itemsize; };   /* one struct for bytes, bytearray and memoryview (runtime/rt_bytes.inc); p[len] is always 0; stride: a memoryview only (element i is p[i * stride]; may be negative), not set for bytes and bytearray; exports/owner track exported memoryviews on a bytearray; fmt/itemsize: memoryview format (0 => 'B', 1) */
 
 #define RT_LIST_EMPTY 0   /* empty list, no element array allocated yet */
-#define RT_LIST_INT   1   /* unboxed int64_t array in u.i: every element is a plain RT_T_INT (never bool, never big int) */
+#define RT_LIST_INT   1   /* unboxed int64_t array in u.i: every element is a plain int64_t (never bool, never >64-bit big int) */
 #define RT_LIST_VAL   2   /* boxed rt_val array in u.v */
 struct rt_list { int64_t len, cap; uint8_t kind; union { rt_val *v; rt_int *i; } u; };
 struct rt_tuple { int64_t len; int64_t py_hash; rt_val items[]; };
@@ -811,12 +811,13 @@ rt_val rt_val_str(rt_str s);                                             /* BOXE
 rt_val rt_val_range(rt_int start, rt_int stop, rt_int step);             /* range(...) value; step 0 is ValueError */
 
 /* ---------- big ints (docs/DESIGN.md, "Big ints"; runtime/rt_big.inc) ----------
- * An int outside int64 is an rt_big (tag RT_T_BIG): sign and magnitude in 32-bit limbs, least significant first. A value that fits int64 is ALWAYS a
- * plain RT_T_INT, so equal ints have equal tags. rt_pint is the C type of a static `int` slot: an rt_val whose tag is RT_T_INT or RT_T_BIG (never a
- * bool). The fast path of every operation below works on two RT_T_INT values with checked 64-bit arithmetic and no call; only an overflow or a big
- * operand calls the slow function. The rt_big_* functions take RT_T_INT, RT_T_BOOL and RT_T_BIG values and return RT_T_INT or RT_T_BIG. */
+ * In dynamic rt_val slots (8-byte NaN-boxed), signed 48-bit ints [-2**47, 2**47 - 1] live inline as RT_T_INT and ints outside 48 bits live in a
+ * heap rt_big (tag RT_T_BIG, sign and magnitude in 32-bit limbs, least significant first).
+ * In statically-typed `int` slots, rt_pint is a register-passed { int64_t i; rt_big *big; } pair: when big == NULL it holds a full 64-bit signed
+ * int64_t in [INT64_MIN, INT64_MAX] with zero 48-bit pack/unpack overhead and zero allocation; big != NULL ONLY for values strictly outside int64.
+ * The rt_big_* functions take rt_val (RT_T_INT, RT_T_BOOL, RT_T_BIG) and return canonical rt_val (inline RT_T_INT if 48-bit, else RT_T_BIG). */
 struct rt_big { int64_t n; int neg; uint32_t d[]; };                      /* n >= 1 limbs, d[n - 1] != 0, neg: the sign */
-typedef rt_val rt_pint;
+typedef struct { rt_int i; rt_big *big; } rt_pint;
 rt_val rt_big_add(rt_val, rt_val);  rt_val rt_big_sub(rt_val, rt_val);  rt_val rt_big_mul(rt_val, rt_val);
 rt_val rt_big_neg(rt_val);  rt_val rt_big_abs(rt_val);  rt_val rt_big_invert(rt_val);
 rt_val rt_big_floordiv(rt_val, rt_val);  rt_val rt_big_mod(rt_val, rt_val);                  /* ZeroDivisionError; floor semantics */
@@ -842,63 +843,84 @@ int64_t rt_big_hash(rt_val);                                             /* CPyt
 _Noreturn void rt_big_index_fail(int ctx);                               /* 0 IndexError, 1 OverflowError (counts), 2 OverflowError (C ssize_t) */
 rt_val rt_big_gcd(rt_val, rt_val);  rt_val rt_big_isqrt(rt_val);  rt_val rt_big_factorial(rt_int n);
 
-static inline rt_pint rt_pi(rt_int i) { return rt_val_int(i); }
+static inline rt_pint rt_pi(rt_int i) { rt_pint p; p.i = i; p.big = NULL; return p; }
+static inline rt_pint rt_pint_from_big(rt_big *b) { rt_pint p; p.i = 0; p.big = b; return p; }
+static inline rt_val rt_pint_to_val(rt_pint p) { return p.big ? rt_val_big(p.big) : rt_val_int(p.i); }
+static inline rt_pint rt_val_to_pint(rt_val v)
+{
+    if (!rt_val_is_big(v)) return rt_pi(rt_val_i48(v));
+    rt_int i;
+    if (rt_big_to_i64(v, &i)) return rt_pi(i);
+    return rt_pint_from_big(rt_val_big_ptr(v));
+}
+static inline rt_bool rt_pint_all_i64_3(rt_pint a, rt_pint b, rt_pint c) { return (((uintptr_t)a.big | (uintptr_t)b.big | (uintptr_t)c.big) == 0); }
 static inline rt_int rt_i64_abs(rt_int a) { return a < 0 ? -a : a; }
 static inline rt_int rt_i64_fdiv(rt_int a, rt_int b) { rt_int q = a / b, r = a % b; if (r != 0 && ((r < 0) != (b < 0))) q--; return q; }
 static inline rt_int rt_i64_mod(rt_int a, rt_int b) { rt_int r = a % b; if (r != 0 && ((r < 0) != (b < 0))) r += b; return r; }
-static inline rt_int rt_i64_shr(rt_int a, rt_int n) { return a < 0 ? ~(~a >> n) : a >> n; }
+static inline rt_int rt_i64_shr(rt_int a, rt_int n) { return a < 0 ? rt_wrap(~(~(uint64_t)a >> n)) : (rt_int)((uint64_t)a >> n); }
+rt_pint rt_iadd_s(rt_pint, rt_pint);  rt_pint rt_isub_s(rt_pint, rt_pint);  rt_pint rt_imul_s(rt_pint, rt_pint);
+rt_pint rt_ineg_s(rt_pint);  rt_pint rt_iabs_s(rt_pint);  rt_pint rt_iinvert_s(rt_pint);
+rt_pint rt_ifloordiv_s(rt_pint, rt_pint);  rt_pint rt_imod_s(rt_pint, rt_pint);
+rt_pint rt_ishl_s(rt_pint, rt_pint);  rt_pint rt_ishr_s(rt_pint, rt_pint);
+rt_pint rt_ibitop_s(int op, rt_pint, rt_pint);
+int rt_icmp_s(rt_pint, rt_pint);
 static inline rt_pint rt_iadd(rt_pint a, rt_pint b)
 {
-    if (rt_val_both_int(a, b)) return rt_val_int(rt_val_i48(a) + rt_val_i48(b));
-    return rt_big_add(a, b);
+    if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) {
+        uint64_t ua = (uint64_t)a.i, ub = (uint64_t)b.i, ur = ua + ub;
+        if ((((ur ^ ua) & (ur ^ ub)) >> 63) == 0) return rt_pi(rt_wrap(ur));
+    }
+    return rt_iadd_s(a, b);
 }
 static inline rt_pint rt_isub(rt_pint a, rt_pint b)
 {
-    if (rt_val_both_int(a, b)) return rt_val_int(rt_val_i48(a) - rt_val_i48(b));
-    return rt_big_sub(a, b);
+    if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) {
+        uint64_t ua = (uint64_t)a.i, ub = (uint64_t)b.i, ur = ua - ub;
+        if ((((ua ^ ub) & (ua ^ ur)) >> 63) == 0) return rt_pi(rt_wrap(ur));
+    }
+    return rt_isub_s(a, b);
 }
 static inline rt_pint rt_imul(rt_pint a, rt_pint b)
 {
-    if (rt_val_both_int(a, b)) {
-        rt_int ia = rt_val_i48(a), ib = rt_val_i48(b);
+    if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) {
+        rt_int ia = a.i, ib = b.i;
         if (((((uint64_t)ia + UINT64_C(0x80000000)) | ((uint64_t)ib + UINT64_C(0x80000000))) >> 32) == 0)
-            return rt_val_int(ia * ib);
+            return rt_pi(ia * ib);
         double p = (double)ia * (double)ib;
-        if (p > -9.2e18 && p < 9.2e18) return rt_val_int(rt_wrap((uint64_t)ia * (uint64_t)ib));
+        if (p > -9.2e18 && p < 9.2e18) return rt_pi(rt_wrap((uint64_t)ia * (uint64_t)ib));
     }
-    return rt_big_mul(a, b);
+    return rt_imul_s(a, b);
 }
 static inline rt_pint rt_ineg(rt_pint a)
 {
-    if (rt_val_is_int(a)) return rt_val_int(-rt_val_i48(a));
-    return rt_big_neg(a);
+    if (!a.big && a.i != INT64_MIN) return rt_pi(-a.i);
+    return rt_ineg_s(a);
 }
 static inline rt_pint rt_iabs(rt_pint a)
 {
-    if (rt_val_is_int(a)) { rt_int x = rt_val_i48(a); return rt_val_int(x < 0 ? -x : x); }
-    return rt_big_abs(a);
+    if (!a.big && a.i != INT64_MIN) return rt_pi(a.i < 0 ? -a.i : a.i);
+    return rt_iabs_s(a);
 }
-rt_pint rt_ifloordiv_s(rt_pint, rt_pint);  rt_pint rt_imod_s(rt_pint, rt_pint);
 static inline rt_pint rt_ifloordiv(rt_pint a, rt_pint b)
 {
-    if (rt_val_both_int(a, b)) {
-        rt_int ia = rt_val_i48(a), ib = rt_val_i48(b);
-        if (ib != 0) {
+    if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) {
+        rt_int ia = a.i, ib = b.i;
+        if (ib != 0 && !(ia == INT64_MIN && ib == -1)) {
             rt_int q = ia / ib, r = ia % ib;
             if (r != 0 && ((r < 0) != (ib < 0))) q--;
-            return rt_val_int(q);
+            return rt_pi(q);
         }
     }
     return rt_ifloordiv_s(a, b);
 }
 static inline rt_pint rt_imod(rt_pint a, rt_pint b)
 {
-    if (rt_val_both_int(a, b)) {
-        rt_int ia = rt_val_i48(a), ib = rt_val_i48(b);
-        if (ib != 0) {
+    if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) {
+        rt_int ia = a.i, ib = b.i;
+        if (ib != 0 && !(ia == INT64_MIN && ib == -1)) {
             rt_int r = ia % ib;
             if (r != 0 && ((r < 0) != (ib < 0))) r += ib;
-            return rt_val_int_inline(r);
+            return rt_pi(r);
         }
     }
     return rt_imod_s(a, b);
@@ -906,62 +928,55 @@ static inline rt_pint rt_imod(rt_pint a, rt_pint b)
 rt_pint rt_ipow(rt_pint base, rt_pint exp);
 static inline rt_pint rt_ishl(rt_pint a, rt_pint n)
 {
-    if (rt_val_both_int(a, n)) {
-        rt_int s = rt_val_i48(n);
-        if ((uint64_t)s < 47u) {
-            rt_int x = rt_val_i48(a);
+    if (((uintptr_t)a.big | (uintptr_t)n.big) == 0) {
+        rt_int s = n.i;
+        if ((uint64_t)s < 63u) {
+            rt_int x = a.i;
             uint64_t mag = x < 0 ? ~(uint64_t)x : (uint64_t)x;
-            if (mag <= ((uint64_t)RT_INT48_MAX >> s)) return rt_val_int_inline(rt_wrap((uint64_t)x << s));
+            if (mag <= ((uint64_t)INT64_MAX >> s)) return rt_pi(rt_wrap((uint64_t)x << s));
         }
     }
-    return rt_big_shl(a, n);
+    return rt_ishl_s(a, n);
 }
 static inline rt_pint rt_ishr(rt_pint a, rt_pint n)
 {
-    if (rt_val_both_int(a, n)) {
-        rt_int s = rt_val_i48(n);
-        if (s >= 0) {
-            rt_int x = rt_val_i48(a);
-            if (s >= 48) return rt_val_int_inline(x < 0 ? -1 : 0);
-            return rt_val_int_inline(x < 0 ? ~(~x >> s) : x >> s);
-        }
+    if (((uintptr_t)a.big | (uintptr_t)n.big) == 0 && n.i >= 0) {
+        rt_int x = a.i, s = n.i;
+        if (s >= 64) return rt_pi(x < 0 ? -1 : 0);
+        return rt_pi(x < 0 ? rt_wrap(~(~(uint64_t)x >> s)) : (rt_int)((uint64_t)x >> s));
     }
-    return rt_big_shr(a, n);
+    return rt_ishr_s(a, n);
 }
-static inline rt_pint rt_iand(rt_pint a, rt_pint b) { if (rt_val_both_int(a, b)) { rt_pint r; r.bits = a.bits & b.bits; return r; } return rt_big_bitop('&', a, b); }
+static inline rt_pint rt_iand(rt_pint a, rt_pint b) { if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) return rt_pi(rt_wrap((uint64_t)a.i & (uint64_t)b.i)); return rt_ibitop_s('&', a, b); }
 extern volatile int rt_blk;
 rt_pint rt_iadd_o(rt_pint, rt_pint);  rt_pint rt_isub_o(rt_pint, rt_pint);  rt_pint rt_imul_o(rt_pint, rt_pint);
 rt_pint rt_ifloordiv_o(rt_pint, rt_pint);  rt_pint rt_imod_o(rt_pint, rt_pint);  rt_pint rt_ishl_o(rt_pint, rt_pint);  rt_pint rt_ishr_o(rt_pint, rt_pint);
 rt_pint rt_iand_o(rt_pint, rt_pint);  rt_pint rt_ior_o(rt_pint, rt_pint);  rt_pint rt_ixor_o(rt_pint, rt_pint);
 rt_bool rt_ieq_o(rt_pint, rt_pint);  rt_bool rt_ine_o(rt_pint, rt_pint);  rt_bool rt_ilt_o(rt_pint, rt_pint);
 rt_bool rt_ile_o(rt_pint, rt_pint);  rt_bool rt_igt_o(rt_pint, rt_pint);  rt_bool rt_ige_o(rt_pint, rt_pint);
-static inline rt_pint rt_ior(rt_pint a, rt_pint b)  { if (rt_val_both_int(a, b)) { rt_pint r; r.bits = a.bits | b.bits; return r; } return rt_big_bitop('|', a, b); }
-static inline rt_pint rt_ixor(rt_pint a, rt_pint b) { if (rt_val_both_int(a, b)) { rt_pint r; r.bits = a.bits ^ b.bits; return r; } return rt_big_bitop('^', a, b); }
-static inline rt_pint rt_iinvert(rt_pint a) { if (rt_val_is_int(a)) { rt_pint r; r.bits = (~a.bits) & RT_INT48_MASK; return r; } return rt_big_invert(a); }
+static inline rt_pint rt_ior(rt_pint a, rt_pint b)  { if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) return rt_pi(rt_wrap((uint64_t)a.i | (uint64_t)b.i)); return rt_ibitop_s('|', a, b); }
+static inline rt_pint rt_ixor(rt_pint a, rt_pint b) { if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) return rt_pi(rt_wrap((uint64_t)a.i ^ (uint64_t)b.i)); return rt_ibitop_s('^', a, b); }
+static inline rt_pint rt_iinvert(rt_pint a) { if (!a.big) return rt_pi(rt_wrap(~(uint64_t)a.i)); return rt_iinvert_s(a); }
 static inline int rt_icmp(rt_pint a, rt_pint b)
 {
-    if (rt_val_both_int(a, b)) { rt_int ia = rt_val_i48(a), ib = rt_val_i48(b); return ia < ib ? -1 : ia > ib ? 1 : 0; }
-    return rt_big_cmp(a, b);
+    if (((uintptr_t)a.big | (uintptr_t)b.big) == 0) return a.i < b.i ? -1 : a.i > b.i ? 1 : 0;
+    return rt_icmp_s(a, b);
 }
-static inline rt_bool rt_ieq(rt_pint a, rt_pint b) { return rt_val_both_int(a, b) ? a.bits == b.bits : rt_big_cmp(a, b) == 0; }
-static inline rt_bool rt_ine(rt_pint a, rt_pint b) { return rt_val_both_int(a, b) ? a.bits != b.bits : rt_big_cmp(a, b) != 0; }
-static inline rt_bool rt_ilt(rt_pint a, rt_pint b) { return rt_val_both_int(a, b) ? rt_val_i48(a) < rt_val_i48(b) : rt_big_cmp(a, b) < 0; }
-static inline rt_bool rt_ile(rt_pint a, rt_pint b) { return rt_val_both_int(a, b) ? rt_val_i48(a) <= rt_val_i48(b) : rt_big_cmp(a, b) <= 0; }
-static inline rt_bool rt_igt(rt_pint a, rt_pint b) { return rt_val_both_int(a, b) ? rt_val_i48(a) > rt_val_i48(b) : rt_big_cmp(a, b) > 0; }
-static inline rt_bool rt_ige(rt_pint a, rt_pint b) { return rt_val_both_int(a, b) ? rt_val_i48(a) >= rt_val_i48(b) : rt_big_cmp(a, b) >= 0; }
-static inline rt_bool rt_itruth(rt_pint a) { return a.bits != 0u; }
+static inline rt_bool rt_ieq(rt_pint a, rt_pint b) { return ((uintptr_t)a.big | (uintptr_t)b.big) == 0 ? a.i == b.i : rt_icmp_s(a, b) == 0; }
+static inline rt_bool rt_ine(rt_pint a, rt_pint b) { return ((uintptr_t)a.big | (uintptr_t)b.big) == 0 ? a.i != b.i : rt_icmp_s(a, b) != 0; }
+static inline rt_bool rt_ilt(rt_pint a, rt_pint b) { return ((uintptr_t)a.big | (uintptr_t)b.big) == 0 ? a.i < b.i : rt_icmp_s(a, b) < 0; }
+static inline rt_bool rt_ile(rt_pint a, rt_pint b) { return ((uintptr_t)a.big | (uintptr_t)b.big) == 0 ? a.i <= b.i : rt_icmp_s(a, b) <= 0; }
+static inline rt_bool rt_igt(rt_pint a, rt_pint b) { return ((uintptr_t)a.big | (uintptr_t)b.big) == 0 ? a.i > b.i : rt_icmp_s(a, b) > 0; }
+static inline rt_bool rt_ige(rt_pint a, rt_pint b) { return ((uintptr_t)a.big | (uintptr_t)b.big) == 0 ? a.i >= b.i : rt_icmp_s(a, b) >= 0; }
+static inline rt_bool rt_itruth(rt_pint a) { return a.big != NULL || a.i != 0; }
 static inline rt_int rt_idx(rt_pint a)
 {
-    if (rt_val_is_int(a)) return rt_val_i48(a);
-    rt_int i;
-    if (rt_big_to_i64(a, &i)) return i;
+    if (!a.big) return a.i;
     rt_big_index_fail(0);
 }
 static inline rt_int rt_icount(rt_pint a)
 {
-    if (rt_val_is_int(a)) return rt_val_i48(a);
-    rt_int i;
-    if (rt_big_to_i64(a, &i)) return i;
+    if (!a.big) return a.i;
     rt_big_index_fail(1);
 }
 rt_pint rt_rng_big_at(rt_pint start, rt_pint step, uint64_t k);
@@ -970,10 +985,10 @@ uint64_t rt_pint_sat_u64(rt_pint n);
 rt_pint rt_range_arg(rt_val v);
 static inline uint64_t rt_rng_len(rt_pint start, rt_pint stop, rt_pint step)
 {
-    return rt_val_all_int3(start, stop, step) ? rt_range_len(rt_val_i48(start), rt_val_i48(stop), rt_val_i48(step)) : rt_pint_sat_u64(rt_range_len_big(start, stop, step));
+    return rt_pint_all_i64_3(start, stop, step) ? rt_range_len(start.i, stop.i, step.i) : rt_pint_sat_u64(rt_range_len_big(start, stop, step));
 }
 rt_float rt_itruediv(rt_pint a, rt_pint b);
-static inline rt_float rt_ito_float(rt_pint a) { return rt_val_is_int(a) ? (rt_float)rt_val_i48(a) : rt_big_to_double(a); }
+static inline rt_float rt_ito_float(rt_pint a) { return !a.big ? (rt_float)a.i : rt_big_to_double(rt_val_big(a.big)); }
 rt_int rt_cmp_pf(rt_pint a, rt_float f);
 rt_pint rt_ifrom_float(rt_float);
 rt_str rt_pint_to_str(rt_pint);  void rt_write_pint(rt_pint);
@@ -983,10 +998,8 @@ rt_pint rt_val_as_pint(rt_val);
 static inline int rt_cmp_fp(rt_float f, rt_pint b) { int c = (int)rt_cmp_pf(b, f); return c == 2 ? 2 : -c; }
 static inline rt_int rt_isl(rt_pint a)
 {
-    if (rt_val_is_int(a)) return rt_val_i48(a);
-    rt_int i;
-    if (rt_big_to_i64(a, &i)) return i;
-    return rt_big_cmp(a, rt_val_int_inline(0)) < 0 ? -((rt_int)1 << 62) : ((rt_int)1 << 62);
+    if (!a.big) return a.i;
+    return a.big->neg ? -((rt_int)1 << 62) : ((rt_int)1 << 62);
 }
 
 
@@ -1044,6 +1057,26 @@ static inline void rt_list_append_i64(rt_list *l, rt_int x)
     if (l->kind == RT_LIST_INT && l->len < l->cap) { l->u.i[l->len++] = x; return; }
     rt_list_append_slow(l, rt_val_int(x));
 }
+static inline void rt_list_append_pint(rt_list *l, rt_pint p)
+{
+    if (!p.big && l->kind == RT_LIST_INT && l->len < l->cap) { l->u.i[l->len++] = p.i; return; }
+    rt_list_append_slow(l, rt_pint_to_val(p));
+}
+static inline rt_pint rt_list_sum_i64(rt_pint acc, const rt_int *p, rt_int n)
+{
+    rt_int k = 0;
+    if (!acc.big) {
+        uint64_t ua = (uint64_t)acc.i;
+        for (; k < n; k++) {
+            uint64_t ub = (uint64_t)p[k], ur = ua + ub;
+            if ((((ur ^ ua) & (ur ^ ub)) >> 63) != 0) break;
+            ua = ur;
+        }
+        acc.i = rt_wrap(ua);
+    }
+    for (; k < n; k++) acc = rt_iadd(acc, rt_pi(p[k]));
+    return acc;
+}
 rt_val rt_list_get_slow(rt_list *l, rt_int i);
 static inline rt_val rt_list_get(rt_list *l, rt_int i)                   /* IndexError: list index out of range */
 {
@@ -1065,6 +1098,11 @@ static inline void rt_list_set(rt_list *l, rt_int i, rt_val v)           /* Inde
         }
     }
     rt_list_set_slow(l, i, v);
+}
+static inline void rt_list_set_pint(rt_list *l, rt_int i, rt_pint p)
+{
+    if (!p.big && l->kind == RT_LIST_INT && (uint64_t)i < (uint64_t)l->len) { l->u.i[i] = p.i; return; }
+    rt_list_set(l, i, rt_pint_to_val(p));
 }
 void rt_list_delete(rt_list *l, rt_int i);                               /* del l[i]: IndexError: list assignment index out of range */
 rt_list *rt_list_slice(rt_list *l, rt_bool has_a, rt_int a, rt_bool has_b, rt_int b, rt_bool has_c, rt_int c);
@@ -1114,15 +1152,15 @@ rt_iter rt_range_iter_big(rt_pint start, rt_pint stop, rt_pint step);
 rt_iter rt_iter_reversed_range_big(rt_pint start, rt_pint stop, rt_pint step);
 static inline rt_val rt_val_rangep(rt_pint start, rt_pint stop, rt_pint step)
 {
-    return rt_val_all_int3(start, stop, step) ? rt_val_range(rt_val_i48(start), rt_val_i48(stop), rt_val_i48(step)) : rt_val_range_big(start, stop, step);
+    return rt_pint_all_i64_3(start, stop, step) ? rt_val_range(start.i, stop.i, step.i) : rt_val_range_big(start, stop, step);
 }
 static inline rt_iter rt_range_iterp(rt_pint start, rt_pint stop, rt_pint step)
 {
-    return rt_val_all_int3(start, stop, step) ? rt_range_iter(rt_val_i48(start), rt_val_i48(stop), rt_val_i48(step)) : rt_range_iter_big(start, stop, step);
+    return rt_pint_all_i64_3(start, stop, step) ? rt_range_iter(start.i, stop.i, step.i) : rt_range_iter_big(start, stop, step);
 }
 static inline rt_iter rt_iter_reversed_rangep(rt_pint start, rt_pint stop, rt_pint step)
 {
-    return rt_val_all_int3(start, stop, step) ? rt_iter_reversed_range(rt_val_i48(start), rt_val_i48(stop), rt_val_i48(step)) : rt_iter_reversed_range_big(start, stop, step);
+    return rt_pint_all_i64_3(start, stop, step) ? rt_iter_reversed_range(start.i, stop.i, step.i) : rt_iter_reversed_range_big(start, stop, step);
 }
 rt_val rt_iter_collect(rt_iter it);                                      /* the remaining items as a new list value */
 rt_val rt_sorted(rt_val iterable, rt_val key, rt_bool reverse);          /* sorted(iterable, key=, reverse=): a new list; key None: no key function */
@@ -1143,12 +1181,42 @@ rt_bool rt_val_eq(rt_val a, rt_val b);  rt_bool rt_val_ne(rt_val a, rt_val b);
 rt_bool rt_val_lt(rt_val a, rt_val b);  rt_bool rt_val_le(rt_val a, rt_val b);
 rt_bool rt_val_gt(rt_val a, rt_val b);  rt_bool rt_val_ge(rt_val a, rt_val b);      /* TypeError: '<' not supported between instances of 'int' and 'str' */
 rt_bool rt_val_truthy(rt_val a);
-static inline rt_val rt_vadd(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_iadd(a, b) : rt_val_add(a, b); }
-static inline rt_val rt_vappend(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_iadd(a, b) : rt_val_append(a, b); }
-static inline rt_val rt_vsub(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_isub(a, b) : rt_val_sub(a, b); }
-static inline rt_val rt_vmul(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_imul(a, b) : rt_val_mul(a, b); }
-static inline rt_val rt_vfloordiv(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_ifloordiv(a, b) : rt_val_floordiv(a, b); }
-static inline rt_val rt_vmod(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_imod(a, b) : rt_val_mod(a, b); }
+static inline rt_val rt_vadd(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_val_int(rt_val_i48(a) + rt_val_i48(b)) : rt_val_add(a, b); }
+static inline rt_val rt_vappend(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_val_int(rt_val_i48(a) + rt_val_i48(b)) : rt_val_append(a, b); }
+static inline rt_val rt_vsub(rt_val a, rt_val b) { return rt_val_both_int(a, b) ? rt_val_int(rt_val_i48(a) - rt_val_i48(b)) : rt_val_sub(a, b); }
+static inline rt_val rt_vmul(rt_val a, rt_val b)
+{
+    if (rt_val_both_int(a, b)) {
+        rt_int ia = rt_val_i48(a), ib = rt_val_i48(b);
+        if (((((uint64_t)ia + UINT64_C(0x80000000)) | ((uint64_t)ib + UINT64_C(0x80000000))) >> 32) == 0)
+            return rt_val_int(ia * ib);
+    }
+    return rt_val_mul(a, b);
+}
+static inline rt_val rt_vfloordiv(rt_val a, rt_val b)
+{
+    if (rt_val_both_int(a, b)) {
+        rt_int ia = rt_val_i48(a), ib = rt_val_i48(b);
+        if (ib != 0) {
+            rt_int q = ia / ib, r = ia % ib;
+            if (r != 0 && ((r < 0) != (ib < 0))) q--;
+            return rt_val_int(q);
+        }
+    }
+    return rt_val_floordiv(a, b);
+}
+static inline rt_val rt_vmod(rt_val a, rt_val b)
+{
+    if (rt_val_both_int(a, b)) {
+        rt_int ia = rt_val_i48(a), ib = rt_val_i48(b);
+        if (ib != 0) {
+            rt_int r = ia % ib;
+            if (r != 0 && ((r < 0) != (ib < 0))) r += ib;
+            return rt_val_int_inline(r);
+        }
+    }
+    return rt_val_mod(a, b);
+}
 static inline rt_val rt_vand(rt_val a, rt_val b) { if (rt_val_both_int(a, b)) { rt_val r; r.bits = a.bits & b.bits; return r; } return rt_val_and(a, b); }
 static inline rt_val rt_vor(rt_val a, rt_val b)  { if (rt_val_both_int(a, b)) { rt_val r; r.bits = a.bits | b.bits; return r; } return rt_val_or(a, b); }
 static inline rt_val rt_vxor(rt_val a, rt_val b) { if (rt_val_both_int(a, b)) { rt_val r; r.bits = a.bits ^ b.bits; return r; } return rt_val_xor(a, b); }
@@ -1206,8 +1274,8 @@ static inline void rt_sum_step(rt_sum_acc *a, rt_val x)
 }
 static inline void rt_sum_step_int(rt_sum_acc *a, rt_pint v)
 {
-    if (a->phase == 0 && rt_val_is_int(v)) rt_wide_add_i64(&a->isum, rt_val_i48(v));
-    else rt_sum_slow(a, v);
+    if (a->phase == 0 && !v.big) rt_wide_add_i64(&a->isum, v.i);
+    else rt_sum_slow(a, rt_pint_to_val(v));
 }
 typedef struct {
     rt_val best, best_key, key;

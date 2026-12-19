@@ -1087,13 +1087,16 @@ em_is_intlike :: proc(t: Type_Id) -> bool {
 	return false
 }
 
-// A C rt_int expression for an int-like atom (or a Value that must hold an int or a bool).
+// A C rt_int expression for an int-like atom (proven in [INT64_MIN, INT64_MAX] when TY_INT).
 em_i64_val :: proc(v: string, t: Type_Id) -> string {
 	if types[t].kind == .Bool {
 		return fmt.tprintf("((rt_int)%s)", v)
 	}
 	if strings.has_prefix(v, "rt_pi(") && strings.has_suffix(v, ")") {
 		return fmt.tprintf("(%s)", v[6:len(v) - 1])
+	}
+	if types[t].kind == .Int {
+		return fmt.tprintf("(%s).i", v)
 	}
 	return fmt.tprintf("rt_val_i64(%s)", v)
 }
@@ -1122,7 +1125,7 @@ em_zero :: proc(t: Type_Id) -> string {
 	case .Bool:
 		return "false"
 	case .Int:
-		return "{ 0 }"
+		return "{ 0, NULL }"
 	case .Float:
 		return "0.0"
 	case .Str:
@@ -1393,7 +1396,10 @@ em_to_num :: proc(v: string, t: Type_Id) -> string {
 	case .Num:
 		return v
 	case .Int:
-		return v // an rt_pint is an rt_num with the int (or big) tag
+		if strings.has_prefix(v, "rt_pi(") && strings.has_suffix(v, ")") {
+			return fmt.tprintf("rt_num_int(%s)", v[6:len(v) - 1])
+		}
+		return fmt.tprintf("rt_pint_to_val(%s)", v)
 	case .Float:
 		return fmt.tprintf("rt_num_float(%s)", v)
 	case .Bool:
@@ -1410,7 +1416,10 @@ em_box :: proc(v: string, t: Type_Id) -> string {
 	case .Value, .Num:
 		return v
 	case .Int:
-		return v // an rt_pint is an rt_val with the int (or big) tag
+		if strings.has_prefix(v, "rt_pi(") && strings.has_suffix(v, ")") {
+			return fmt.tprintf("rt_val_int(%s)", v[6:len(v) - 1])
+		}
+		return fmt.tprintf("rt_pint_to_val(%s)", v)
 	case .Float:
 		return fmt.tprintf("rt_val_float(%s)", v)
 	case .Bool:
@@ -1530,7 +1539,7 @@ em_coerce_atom :: proc(v: string, from: Type_Id, to: Type_Id, pos: u32) -> strin
 em_num_result :: proc(t: string, res: Type_Id) -> string {
 	#partial switch types[res].kind {
 	case .Int:
-		return em_temp(TY_INT, t)
+		return em_temp(TY_INT, fmt.tprintf("rt_val_to_pint(%s)", t))
 	case .Float:
 		return em_temp(TY_FLOAT, fmt.tprintf("rt_num_to_float(%s)", t))
 	case .Bool:
@@ -2132,18 +2141,21 @@ em_index_load :: proc(obj: string, ot: Type_Id, idx: string, it: Type_Id, ir := 
 
 // x[i] = v for an object of static type List, Dict or Value; v is converted to a Value.
 em_index_store :: proc(obj: string, ot: Type_Id, idx: string, it: Type_Id, v: string, vt: Type_Id, ir := IR_TOP) {
-	bv := em_box(v, vt)
 	#partial switch types[ot].kind {
 	case .List:
 		if em_is_intlike(it) {
-			em_ln("rt_list_set(", obj, ", ", em_int_from(idx, it, ir), ", ", bv, ");")
+			if types[vt].kind == .Int {
+				em_ln("rt_list_set_pint(", obj, ", ", em_int_from(idx, it, ir), ", ", v, ");")
+			} else {
+				em_ln("rt_list_set(", obj, ", ", em_int_from(idx, it, ir), ", ", em_box(v, vt), ");")
+			}
 		} else {
-			em_ln("rt_val_setitem(rt_val_list(", obj, "), ", em_box(idx, it), ", ", bv, ");")
+			em_ln("rt_val_setitem(rt_val_list(", obj, "), ", em_box(idx, it), ", ", em_box(v, vt), ");")
 		}
 	case .Dict:
-		em_ln("rt_dict_set(", obj, ", ", em_box(idx, it), ", ", bv, ");")
+		em_ln("rt_dict_set(", obj, ", ", em_box(idx, it), ", ", em_box(v, vt), ");")
 	case .Value, .Num:
-		em_ln("rt_val_setitem(", obj, ", ", em_box(idx, it), ", ", bv, ");")
+		em_ln("rt_val_setitem(", obj, ", ", em_box(idx, it), ", ", em_box(v, vt), ");")
 	case:
 		em_internal(0, "a subscript store into a value that cannot be assigned to")
 	}
@@ -2351,7 +2363,7 @@ em_loop_open :: proc(it: u32) -> Em_Loop {
 		em_tmp += 1
 		rn := fmt.tprintf("t%d", em_tmp)
 		if all_i64 {
-			em_ln("rt_int ", rn, "a = rt_val_i64(", start, "), ", rn, "b = rt_val_i64(", stop, "), ", rn, "c = rt_val_i64(", step, ");")
+			em_ln("rt_int ", rn, "a = ", em_i64_val(start, TY_INT), ", ", rn, "b = ", em_i64_val(stop, TY_INT), ", ", rn, "c = ", em_i64_val(step, TY_INT), ";")
 			em_ln("uint64_t ", rn, "len = rt_range_len(", rn, "a, ", rn, "b, ", rn, "c);")
 			em_tmp += 1
 			k := fmt.tprintf("t%d", em_tmp)
@@ -2361,10 +2373,10 @@ em_loop_open :: proc(it: u32) -> Em_Loop {
 		}
 		em_ln("rt_pint ", rn, "a = ", start, ", ", rn, "b = ", stop, ", ", rn, "c = ", step, ";")
 		em_ln("uint64_t ", rn, "len = rt_rng_len(", rn, "a, ", rn, "b, ", rn, "c);")
-		em_ln("int ", rn, "big = !rt_val_all_int3(", rn, "a, ", rn, "b, ", rn, "c);")
+		em_ln("int ", rn, "big = !rt_pint_all_i64_3(", rn, "a, ", rn, "b, ", rn, "c);")
 		em_tmp += 1
 		k := fmt.tprintf("t%d", em_tmp)
-		fast := fmt.tprintf("rt_val_int_inline(rt_range_at(rt_val_i48(%sa), rt_val_i48(%sc), %s))", rn, rn, k)
+		fast := fmt.tprintf("rt_pi(rt_range_at(%sa.i, %sc.i, %s))", rn, rn, k)
 		big := fmt.tprintf("rt_rng_big_at(%sa, %sc, %s)", rn, rn, k)
 		cond := fmt.tprintf("(%sbig ? %s : %s)", rn, big, fast)
 		for i in 0 ..< len(em_range_loops) {
@@ -2509,7 +2521,9 @@ em_comprehension :: proc(n: Node) -> string {
 		} else {
 			et := nodes[n.a].type
 			if et == TY_INT && ir_is_i64(ir_range_of(n.a)) {
-				em_ln("rt_list_append_i64(", res, ", rt_val_i64(", elem, "));")
+				em_ln("rt_list_append_i64(", res, ", ", em_i64_val(elem, TY_INT), ");")
+			} else if et == TY_INT {
+				em_ln("rt_list_append_pint(", res, ", ", elem, ");")
 			} else {
 				em_ln("rt_list_append(", res, ", ", em_box(elem, et), ");")
 			}
@@ -2767,7 +2781,7 @@ em_unary :: proc(n: Node) -> string {
 		case .Value:
 			return em_dyn_unary("rt_val_invert", v, n.type, n.pos)
 		case .Num:
-			return em_temp(TY_INT, fmt.tprintf("rt_num_xor(%s, rt_num_int(-1))", v))
+			return em_temp(TY_INT, fmt.tprintf("rt_val_to_pint(rt_num_xor(%s, rt_num_int(-1)))", v))
 		}
 		if ir_is_i64(ir_range_of(n.a)) {
 			return em_temp(TY_INT, fmt.tprintf("rt_pi(~%s)", em_i64_val(v, t)))
@@ -3328,7 +3342,7 @@ em_call :: proc(n: Node) -> string {
 		case .Float:
 			return em_temp(TY_INT, fmt.tprintf("rt_ifrom_float(%s)", a))
 		case .Num:
-			return em_temp(TY_INT, fmt.tprintf("rt_val_to_int(%s)", a))
+			return em_temp(TY_INT, fmt.tprintf("rt_val_to_pint(rt_val_to_int(%s))", a))
 		case .Str:
 			return em_temp(TY_INT, fmt.tprintf("rt_str_to_pint(%s)", a))
 		case .Value:
@@ -3782,7 +3796,9 @@ em_method_call :: proc(n: Node) -> string {
 			if rk == .List && len(args) == 1 {
 				at := nodes[args[0]].type
 				if at == TY_INT && ir_is_i64(ir_range_of(args[0])) {
-					em_ln("rt_list_append_i64(", recv, ", rt_val_i64(", atoms[0], "));")
+					em_ln("rt_list_append_i64(", recv, ", ", em_i64_val(atoms[0], TY_INT), ");")
+				} else if at == TY_INT {
+					em_ln("rt_list_append_pint(", recv, ", ", atoms[0], ");")
 				} else {
 					em_ln("rt_list_append(", recv, ", ", em_box(atoms[0], at), ");")
 				}
@@ -4548,10 +4564,16 @@ em_aug_update :: proc(n: Node, cur: string, ct: Type_Id, v: string, vt: Type_Id)
 	}
 	if (n.op == .Add || (n.op == .Mul && repeat_ok)) && ck == .Value {
 		if n.op == .Add {
-			if vt == TY_INT || vt == TY_VALUE || vt == TY_NUM {
+			if vt == TY_VALUE || vt == TY_NUM {
 				em_ln("if (rt_val_both_int(", cur, ", ", v, ")) {")
 				em_ind += 1
-				em_ln(cur, " = ", em_ifn("rt_iadd"), "(", cur, ", ", v, ");")
+				em_ln(cur, " = rt_val_int(rt_val_i48(", cur, ") + rt_val_i48(", v, "));")
+				em_ind -= 1
+				em_ln("} else if (rt_val_is_list(", cur, ")) {")
+			} else if vt == TY_INT {
+				em_ln("if (rt_val_is_int(", cur, ")) {")
+				em_ind += 1
+				em_ln(cur, " = rt_pint_to_val(", em_ifn("rt_iadd"), "(rt_pi(rt_val_i48(", cur, ")), ", v, "));")
 				em_ind -= 1
 				em_ln("} else if (rt_val_is_list(", cur, ")) {")
 			} else {
@@ -4686,6 +4708,79 @@ em_snapshot :: proc(v: string) -> string {
 	return v
 }
 
+em_for_list_int_sum :: proc(n: Node) -> bool {
+	if types[nodes[n.b].type].kind != .List {
+		return false
+	}
+	tn := nodes[n.a]
+	if tn.kind != .Name || tn.b == 0 {
+		return false
+	}
+	xk := symbols[tn.b].kind
+	if xk != .Local && xk != .Param {
+		return false
+	}
+	stmts := list_get(n.c)
+	if len(stmts) != 1 {
+		return false
+	}
+	st := nodes[stmts[0]]
+	if st.kind != .Aug_Assign || st.op != .Add || .Rt_Error in st.flags {
+		return false
+	}
+	lhs := nodes[st.a]
+	rhs := nodes[st.b]
+	if lhs.kind != .Name || lhs.b == 0 || rhs.kind != .Name || rhs.b != tn.b || lhs.b == tn.b {
+		return false
+	}
+	if .Maybe_Unbound in lhs.flags {
+		return false
+	}
+	lk := symbols[lhs.b].kind
+	if lk != .Local && lk != .Param {
+		return false
+	}
+	acc_t := em_name_type(st.a)
+	acc_k := types[acc_t].kind
+	if acc_k != .Value && acc_k != .Int && !(acc_k == .Num && (types[acc_t].a & NUM_INT) != 0) {
+		return false
+	}
+	xt := em_name_type(n.a)
+	xk_t := types[xt].kind
+	if xk_t != .Value && xk_t != .Int && !(xk_t == .Num && (types[xt].a & NUM_INT) != 0) {
+		return false
+	}
+	lv := em_lower(n.b)
+	if !em_is_temp(lv) {
+		lv = em_temp(TY_LIST, lv)
+	}
+	acc_name := em_name(lhs)
+	if acc_k == .Int {
+		em_ln("if (", lv, "->kind == RT_LIST_INT && ", lv, "->len > 0) {")
+	} else {
+		em_ln("if (", lv, "->kind == RT_LIST_INT && ", lv, "->len > 0 && (rt_val_is_int(", acc_name, ") || rt_val_is_big(", acc_name, ") || rt_val_is_bool(", acc_name, "))) {")
+	}
+	em_ind += 1
+	init_acc := acc_name if acc_k == .Int else fmt.tprintf("rt_val_to_pint(%s)", acc_name)
+	sum_tmp := em_temp(TY_INT, fmt.tprintf("rt_list_sum_i64(%s, %s->u.i, %s->len)", init_acc, lv, lv))
+	em_store(n.a, fmt.tprintf("rt_pi(%s->u.i[%s->len - 1])", lv, lv), TY_INT)
+	em_store(st.a, sum_tmp, TY_INT)
+	em_ind -= 1
+	em_ln("} else {")
+	em_ind += 1
+	em_tmp += 1
+	k := fmt.tprintf("t%d", em_tmp)
+	em_ln("for (", "volatile " if em_vol_temps else "", "rt_int ", k, " = 0; ", k, " < ", lv, "->len; ", k, "++) {")
+	em_ind += 1
+	em_store(n.a, fmt.tprintf("rt_list_item(%s, %s)", lv, k), TY_VALUE)
+	em_block(n.c)
+	em_ind -= 1
+	em_ln("}")
+	em_ind -= 1
+	em_ln("}")
+	return true
+}
+
 em_for :: proc(n: Node) {
 	if em_gen.active {
 		glp := emg_loop_open(n.b)
@@ -4695,6 +4790,9 @@ em_for :: proc(n: Node) {
 		return
 	}
 	if emi_for_unpacked(n) {
+		return
+	}
+	if em_for_list_int_sum(n) {
 		return
 	}
 	lp := em_loop_open(n.b)

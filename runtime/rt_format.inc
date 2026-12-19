@@ -522,7 +522,7 @@ static rt_str fs_int_dispatch(rt_val v, rt_str spec, const char *tname)
 rt_str rt_fmt_int(rt_pint v, rt_str spec)
 {
     if (spec.len == 0) return rt_pint_to_str(v);
-    return fs_int_dispatch(v, spec, "int");
+    return fs_int_dispatch(rt_pint_to_val(v), spec, "int");
 }
 
 rt_str rt_fmt_float(rt_float x, rt_str spec)
@@ -761,7 +761,7 @@ rt_str rt_val_format(rt_val v, rt_str spec)
     switch (rt_val_tag(v)) {
     case RT_T_INT:
     case RT_T_BIG:
-        return rt_fmt_int(v, spec);
+        return rt_fmt_int(rt_val_to_pint(v), spec);
     case RT_T_BOOL:
         if (spec.len == 0) return rt_bool_to_str(rt_val_i48(v) != 0);
         return fs_int_dispatch(v, spec, "bool");

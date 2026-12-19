@@ -23,7 +23,7 @@ rt_val (*rt_compile_val_hook)(void);
 bool (*rt_dyn_import_hook)(rt_str full, rt_val *out);
 void (*rt_atexit_run_hook)(void);
 void (*rt_gc_shutdown_hook)(void);
-rt_str (*rt_big_to_str_hook)(rt_pint a);
+rt_str (*rt_big_to_str_hook)(rt_val a);
 void (*rt_abc_check_abstract_hook)(rt_class *c);
 const rt_bytes_ops_t *rt_bytes_ops;
 const rt_set_ops_t *rt_set_ops;
@@ -580,14 +580,15 @@ size_t fmt_float(double x, char *out)
 }
 
 void rt_write_int(rt_int v) { char b[24]; out_bytes(b, fmt_int(v, b)); }
-void rt_write_pint(rt_pint a) { if (rt_val_is_big(a)) rt_write(rt_big_to_str_hook(a)); else rt_write_int(rt_val_i48(a)); }
+void rt_write_pint(rt_pint a) { if (a.big) rt_write(rt_big_to_str_hook(rt_val_big(a.big))); else rt_write_int(a.i); }
 void rt_write_float(rt_float v) { char b[48]; out_bytes(b, fmt_float(v, b)); }
 
 void rt_write_num(rt_num a)
 {
     if (rt_val_tag(a) == RT_NUM_FLOAT) rt_write_float(rt_val_flt(a));
     else if (rt_val_tag(a) == RT_NUM_BOOL) rt_write_bool(rt_val_i48(a) != 0);
-    else rt_write_pint(a);
+    else if (rt_val_is_big(a)) rt_write(rt_big_to_str_hook(a));
+    else rt_write_int(rt_val_i48(a));
 }
 
 rt_int rt_float_to_int(rt_float x)

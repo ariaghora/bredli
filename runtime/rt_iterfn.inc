@@ -10,7 +10,7 @@ rt_iter rt_iter_enumerate(rt_iter inner, rt_pint start)
     it.sub[0] = inner;
     it.start = 0;
     it.u.bs = rt_alloc(sizeof(rt_val));                                 /* the first index, an int of any size */
-    *it.u.bs = start;
+    *it.u.bs = rt_pint_to_val(start);
     return it;
 }
 
@@ -76,7 +76,7 @@ rt_iter rt_iter_reversed(rt_val x)
         return it;
     }
     case RT_T_RANGE:
-        if (rt_val_range_ptr(x)->big) return rt_iter_reversed_range_big(rt_val_range_ptr(x)->big[0], rt_val_range_ptr(x)->big[1], rt_val_range_ptr(x)->big[2]);
+        if (rt_val_range_ptr(x)->big) return rt_iter_reversed_range_big(rt_val_to_pint(rt_val_range_ptr(x)->big[0]), rt_val_to_pint(rt_val_range_ptr(x)->big[1]), rt_val_to_pint(rt_val_range_ptr(x)->big[2]));
         return rt_iter_reversed_range(rt_val_range_ptr(x)->start, rt_val_range_ptr(x)->stop, rt_val_range_ptr(x)->step);
     case RT_T_DICT:
     case RT_T_VIEW: {
@@ -125,13 +125,13 @@ static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)
     case RT_IT_OBJ: return rt_obj_iter_next(it, out);
     case RT_IT_BYTES: return rt_bytes_iter_next(it, out);
     case RT_IT_RANGE_BIG:
-        if (it->pos < it->n) { *out = rt_rng_big_at(it->u.bs[0], it->u.bs[1], (uint64_t)it->pos); it->pos++; return true; }
+        if (it->pos < it->n) { *out = rt_pint_to_val(rt_rng_big_at(rt_val_to_pint(it->u.bs[0]), rt_val_to_pint(it->u.bs[1]), (uint64_t)it->pos)); it->pos++; return true; }
         it->kind = RT_IT_DONE;
         return false;
     case RT_IT_ENUM: {
         rt_val v;
         if (!rt_iter_next(&it->sub[0], &v)) { it->kind = RT_IT_DONE; return false; }
-        rt_val idx = rt_iadd(*it->u.bs, rt_pi(it->pos));
+        rt_val idx = rt_pint_to_val(rt_iadd(rt_val_to_pint(*it->u.bs), rt_pi(it->pos)));
         it->pos++;
         if (fill) { fill[0] = idx; fill[1] = v; return true; }
         rt_val kv[2] = { idx, v };

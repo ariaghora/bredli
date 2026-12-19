@@ -342,8 +342,8 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
         else if (rt_val_is_big(v)) big = true;
         else if (!octhex && rt_val_is_float(v)) {
             rt_pint pv = rt_ifrom_float(rt_val_flt(v));
-            if (rt_val_is_big(pv)) { v = pv; big = true; }
-            else n = rt_val_i48(pv);
+            if (pv.big) { v = rt_val_big(pv.big); big = true; }
+            else n = pv.i;
         }
         else if (octhex) FMT_ARG_FAIL(c, "TypeError", "%%%c requires an integer, not %s", (char)c->ch, tag_name(v));
         else FMT_ARG_FAIL(c, "TypeError", "%%%c requires a real number, not %s", (char)c->ch, tag_name(v));

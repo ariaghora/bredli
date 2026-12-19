@@ -10,7 +10,7 @@ import vmem "core:mem/virtual"
 // missed arbitrary-precision big-int promotion (F13).
 //
 // An Int_Range with `has_lo && has_hi && lo <= hi` guarantees that at run time the rt_pint holds a
-// plain int64_t (tag == RT_T_INT, never RT_T_BIG) whose exact mathematical value lies in [lo, hi].
+// plain int64_t (`big == NULL`, never heap `rt_big`) whose exact mathematical value lies in [lo, hi].
 // Any missing bound (`!has_lo` or `!has_hi`) means unbounded in that direction (possibly big int).
 
 Int_Range :: struct {

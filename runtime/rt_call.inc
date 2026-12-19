@@ -156,17 +156,17 @@ static rt_val type_construct_int(rt_val *a, int64_t n)
     if (!rt_val_is_int(bv) && !rt_val_is_bool(bv)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
     int64_t base = rt_val_is_bool(bv) ? (rt_val_bval(bv) ? 1 : 0) : rt_val_i48(bv);
     if ((base != 0 && base < 2) || base > 36) rt_fail("ValueError", "int() base must be >= 2 and <= 36, or 0");
-    if (rt_val_is_str(a[0])) return rt_str_to_pint_base(*rt_val_str_ptr(a[0]), (int)base, 0);
+    if (rt_val_is_str(a[0])) return rt_pint_to_val(rt_str_to_pint_base(*rt_val_str_ptr(a[0]), (int)base, 0));
     if (RT_BYTESLIKE_P(a[0])) {
         rt_str bs = { (const char *)rt_val_bytes_ptr(a[0])->p, rt_val_bytes_ptr(a[0])->len };
-        return rt_str_to_pint_base(bs, (int)base, 1);
+        return rt_pint_to_val(rt_str_to_pint_base(bs, (int)base, 1));
     }
     if (rt_val_is_obj(a[0]) && rt_cls_ops) {
         rt_val su = a[0];
-        if (rt_cls_ops->pl_unwrap_tag(&su, RT_T_STR)) return rt_str_to_pint_base(*rt_val_str_ptr(su), (int)base, 0);
+        if (rt_cls_ops->pl_unwrap_tag(&su, RT_T_STR)) return rt_pint_to_val(rt_str_to_pint_base(*rt_val_str_ptr(su), (int)base, 0));
         if (rt_cls_ops->pl_unwrap_tag(&su, RT_T_BYTES) || rt_cls_ops->pl_unwrap_tag(&su, RT_T_BYTEARRAY)) {
             rt_str bs = { (const char *)rt_val_bytes_ptr(su)->p, rt_val_bytes_ptr(su)->len };
-            return rt_str_to_pint_base(bs, (int)base, 1);
+            return rt_pint_to_val(rt_str_to_pint_base(bs, (int)base, 1));
         }
     }
     rt_fail("TypeError", "int() can't convert non-string with explicit base");

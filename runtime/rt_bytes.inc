@@ -1965,7 +1965,7 @@ rt_val rt_int_from_bytes(rt_val *args, int64_t nargs)
     }
     int64_t first = 0;
     while (first < n && p[first] == 0) first++;
-    rt_val r = rt_val_int(0);
+    rt_pint r = rt_pi(0);
     /* 8 bytes at a time, from the most significant end: r = r * 2**(8 * m) + chunk */
     int64_t i = first, rem = (n - first) % 8;
     while (i < n) {
@@ -1974,10 +1974,11 @@ rt_val rt_int_from_bytes(rt_val *args, int64_t nargs)
         uint64_t chunk = 0;
         for (int64_t k = 0; k < m; k++) chunk = (chunk << 8) | p[i + k];
         i += m;
-        if (rt_val_is_int(r) && rt_val_i48(r) == 0) r = rt_big_from_u64(chunk, 0);
-        else r = rt_iadd(rt_ishl(r, rt_val_int(8 * m)), rt_big_from_u64(chunk, 0));
+        rt_pint cv = rt_val_to_pint(rt_big_from_u64(chunk, 0));
+        if (!r.big && r.i == 0) r = cv;
+        else r = rt_iadd(rt_ishl(r, rt_pi(8 * m)), cv);
     }
-    return neg ? rt_ineg(r) : r;
+    return rt_pint_to_val(neg ? rt_ineg(r) : r);
 }
 
 /* ---------- attributes of the builtin classes: int.from_bytes, bytes.fromhex, bytes.maketrans ---------- */

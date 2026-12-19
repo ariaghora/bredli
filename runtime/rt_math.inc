@@ -35,8 +35,8 @@ static double rt_math_double(rt_val v)
 
 static rt_pint rt_math_pindex(rt_val v)
 {
-    if (rt_val_is_int(v) || rt_val_is_big(v)) return v;
-    if (rt_val_is_bool(v)) return rt_val_int(rt_val_i48(v) ? 1 : 0);
+    if (rt_val_is_int(v) || rt_val_is_big(v)) return rt_val_to_pint(v);
+    if (rt_val_is_bool(v)) return rt_pi(rt_val_i48(v) ? 1 : 0);
     rt_str tn = rt_val_type_name(v);
     rt_fail_fmt("TypeError", "'%.*s' object cannot be interpreted as an integer", (int)tn.len, tn.p);
 }
@@ -179,24 +179,24 @@ rt_float rt_math_lgamma(rt_val v)
 
 rt_pint rt_math_floor(rt_val x)
 {
-    if (rt_val_is_int(x) || rt_val_is_big(x)) return x;
-    if (rt_val_is_bool(x)) return rt_val_int(rt_val_i48(x) ? 1 : 0);
+    if (rt_val_is_int(x) || rt_val_is_big(x)) return rt_val_to_pint(x);
+    if (rt_val_is_bool(x)) return rt_pi(rt_val_i48(x) ? 1 : 0);
     double d = rt_math_double(x);
     return rt_ifrom_float(floor(d));
 }
 
 rt_pint rt_math_ceil(rt_val x)
 {
-    if (rt_val_is_int(x) || rt_val_is_big(x)) return x;
-    if (rt_val_is_bool(x)) return rt_val_int(rt_val_i48(x) ? 1 : 0);
+    if (rt_val_is_int(x) || rt_val_is_big(x)) return rt_val_to_pint(x);
+    if (rt_val_is_bool(x)) return rt_pi(rt_val_i48(x) ? 1 : 0);
     double d = rt_math_double(x);
     return rt_ifrom_float(ceil(d));
 }
 
 rt_pint rt_math_trunc(rt_val x)
 {
-    if (rt_val_is_int(x) || rt_val_is_big(x)) return x;
-    if (rt_val_is_bool(x)) return rt_val_int(rt_val_i48(x) ? 1 : 0);
+    if (rt_val_is_int(x) || rt_val_is_big(x)) return rt_val_to_pint(x);
+    if (rt_val_is_bool(x)) return rt_pi(rt_val_i48(x) ? 1 : 0);
     if (rt_val_is_float(x)) return rt_ifrom_float(rt_val_flt(x));
     rt_str tn = rt_val_type_name(x);
     rt_fail_fmt("TypeError", "type %.*s doesn't define __trunc__ method", (int)tn.len, tn.p);
@@ -414,13 +414,13 @@ rt_float rt_math_ldexp(rt_val xv, rt_val iv)
     rt_pint ev = rt_math_pindex(iv);
     if (x == 0.0 || isnan(x) || isinf(x)) return x;
     int exp_i;
-    if (rt_val_is_big(ev)) {
-        if (!rt_ilt(ev, rt_val_int(0))) rt_fail("OverflowError", "math range error");
+    if (ev.big) {
+        if (!ev.big->neg) rt_fail("OverflowError", "math range error");
         return copysign(0.0, x);
     }
-    if (rt_val_i48(ev) > 1000000LL) rt_fail("OverflowError", "math range error");
-    if (rt_val_i48(ev) < -1000000LL) return copysign(0.0, x);
-    exp_i = (int)rt_val_i48(ev);
+    if (ev.i > 1000000LL) rt_fail("OverflowError", "math range error");
+    if (ev.i < -1000000LL) return copysign(0.0, x);
+    exp_i = (int)ev.i;
     errno = 0;
     double r = ldexp(x, exp_i);
     if (isinf(r)) rt_fail("OverflowError", "math range error");
@@ -588,21 +588,21 @@ rt_val rt_math_prod(rt_val iterable, rt_val start)
 
 rt_pint rt_math_gcd(int64_t n, const rt_val *args)
 {
-    rt_pint res = rt_val_int(0);
-    for (int64_t i = 0; i < n; i++) res = rt_big_gcd(res, rt_math_pindex(args[i]));
-    return res;
+    rt_val res = rt_val_int(0);
+    for (int64_t i = 0; i < n; i++) res = rt_big_gcd(res, rt_pint_to_val(rt_math_pindex(args[i])));
+    return rt_val_to_pint(res);
 }
 
 rt_pint rt_math_lcm(int64_t n, const rt_val *args)
 {
-    if (n == 0) return rt_val_int(1);
-    rt_pint res = rt_big_abs(rt_math_pindex(args[0]));
+    if (n == 0) return rt_pi(1);
+    rt_pint res = rt_iabs(rt_math_pindex(args[0]));
     for (int64_t i = 1; i < n; i++) {
         rt_pint x = rt_math_pindex(args[i]);
-        if (rt_val_is_int(res) && rt_val_i48(res) == 0) continue;
-        if (rt_val_is_int(x) && rt_val_i48(x) == 0) { res = x; continue; }
-        rt_pint g = rt_big_gcd(res, x);
-        res = rt_big_abs(rt_imul(rt_ifloordiv(res, g), x));              /* lcm(a, b) = |a // gcd * b| */
+        if (!res.big && res.i == 0) continue;
+        if (!x.big && x.i == 0) { res = x; continue; }
+        rt_pint g = rt_val_to_pint(rt_big_gcd(rt_pint_to_val(res), rt_pint_to_val(x)));
+        res = rt_iabs(rt_imul(rt_ifloordiv(res, g), x));                 /* lcm(a, b) = |a // gcd * b| */
     }
     return res;
 }
@@ -610,16 +610,16 @@ rt_pint rt_math_lcm(int64_t n, const rt_val *args)
 rt_pint rt_math_isqrt(rt_val nv)
 {
     rt_pint n = rt_math_pindex(nv);
-    if (rt_big_cmp(n, rt_val_int(0)) < 0) rt_fail("ValueError", "isqrt() argument must be nonnegative");
-    return rt_big_isqrt(n);
+    if (rt_ilt(n, rt_pi(0))) rt_fail("ValueError", "isqrt() argument must be nonnegative");
+    return rt_val_to_pint(rt_big_isqrt(rt_pint_to_val(n)));
 }
 
 static rt_pint rt_math_factorial_val(rt_val nv)
 {
     rt_pint n = rt_math_pindex(nv);
-    if (rt_big_cmp(n, rt_val_int(0)) < 0) rt_fail("ValueError", "factorial() not defined for negative values");
-    if (rt_val_is_big(n)) rt_fail("OverflowError", "factorial() argument should not exceed 9223372036854775807");
-    return rt_big_factorial(rt_val_i48(n));
+    if (rt_ilt(n, rt_pi(0))) rt_fail("ValueError", "factorial() not defined for negative values");
+    if (n.big) rt_fail("OverflowError", "factorial() argument should not exceed 9223372036854775807");
+    return rt_val_to_pint(rt_big_factorial(n.i));
 }
 
 rt_pint rt_math_factorial(rt_val nv) { return rt_math_factorial_val(nv); }
@@ -629,17 +629,17 @@ rt_pint rt_math_comb(rt_val nv, rt_val kv)
 {
     rt_pint n = rt_math_pindex(nv);
     rt_pint k = rt_math_pindex(kv);
-    rt_pint zero = rt_val_int(0);
-    if (rt_big_cmp(n, zero) < 0) rt_fail("ValueError", "n must be a non-negative integer");
-    if (rt_big_cmp(k, zero) < 0) rt_fail("ValueError", "k must be a non-negative integer");
-    if (rt_igt(k, n)) return rt_val_int(0);
+    rt_pint zero = rt_pi(0);
+    if (rt_ilt(n, zero)) rt_fail("ValueError", "n must be a non-negative integer");
+    if (rt_ilt(k, zero)) rt_fail("ValueError", "k must be a non-negative integer");
+    if (rt_igt(k, n)) return zero;
     rt_pint nk = rt_isub(n, k);
     if (rt_igt(k, nk)) k = nk;
-    if (rt_val_is_big(k)) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
-    rt_pint result = rt_val_int(1);
+    if (k.big) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+    rt_pint result = rt_pi(1);
     rt_pint base = rt_isub(n, k);
-    for (rt_int i = 1; i <= rt_val_i48(k); i++) {                               /* C(base + i, i) = C(base + i - 1, i - 1) * (base + i) / i, exact at every step */
-        result = rt_ifloordiv(rt_imul(result, rt_iadd(base, rt_val_int(i))), rt_val_int(i));
+    for (rt_int i = 1; i <= k.i; i++) {                                  /* C(base + i, i) = C(base + i - 1, i - 1) * (base + i) / i, exact at every step */
+        result = rt_ifloordiv(rt_imul(result, rt_iadd(base, rt_pi(i))), rt_pi(i));
     }
     return result;
 }
@@ -649,12 +649,12 @@ rt_pint rt_math_perm(rt_val nv, int has_k, rt_val kv)
     if (!has_k || rt_val_is_none(kv)) return rt_math_factorial_val(nv);
     rt_pint n = rt_math_pindex(nv);
     rt_pint k = rt_math_pindex(kv);
-    rt_pint zero = rt_val_int(0);
-    if (rt_big_cmp(n, zero) < 0) rt_fail("ValueError", "n must be a non-negative integer");
-    if (rt_big_cmp(k, zero) < 0) rt_fail("ValueError", "k must be a non-negative integer");
-    if (rt_igt(k, n)) return rt_val_int(0);
-    if (rt_val_is_big(k)) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
-    rt_pint result = rt_val_int(1);
-    for (rt_int i = 0; i < rt_val_i48(k); i++) result = rt_imul(result, rt_isub(n, rt_val_int(i)));
+    rt_pint zero = rt_pi(0);
+    if (rt_ilt(n, zero)) rt_fail("ValueError", "n must be a non-negative integer");
+    if (rt_ilt(k, zero)) rt_fail("ValueError", "k must be a non-negative integer");
+    if (rt_igt(k, n)) return zero;
+    if (k.big) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+    rt_pint result = rt_pi(1);
+    for (rt_int i = 0; i < k.i; i++) result = rt_imul(result, rt_isub(n, rt_pi(i)));
     return result;
 }

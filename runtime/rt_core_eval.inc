@@ -366,7 +366,7 @@ static rt_val ev_parse_int_radix(const char *digits, size_t len, int base)
             for (size_t i = 0; i < len; i++) v = v * 10 + (digits[i] - '0');
             return rt_val_int(v);
         }
-        return rt_big_lit((rt_str){ digits, (int64_t)len });
+        return rt_pint_to_val(rt_big_lit((rt_str){ digits, (int64_t)len }));
     }
     /* Fast path for small hex/oct/bin fitting safely in int64 */
     if ((base == 16 && len <= 15) || (base == 8 && len <= 20) || (base == 2 && len <= 62)) {
@@ -375,14 +375,14 @@ static rt_val ev_parse_int_radix(const char *digits, size_t len, int base)
         return rt_val_int(v);
     }
     /* Arbitrary-precision conversion using Canopy's rt_pint arithmetic */
-    rt_pint acc = rt_val_int(0);
-    rt_pint rbase = rt_val_int(base);
+    rt_pint acc = rt_pi(0);
+    rt_pint rbase = rt_pi(base);
     for (size_t i = 0; i < len; i++) {
         acc = rt_imul(acc, rbase);
         int d = ev_hex_val((unsigned char)digits[i]);
-        if (d > 0) acc = rt_iadd(acc, rt_val_int(d));
+        if (d > 0) acc = rt_iadd(acc, rt_pi(d));
     }
-    return acc;
+    return rt_pint_to_val(acc);
 }
 
 static EvTok ev_lex_number(EvLexer *L, int line, int col)
@@ -7902,7 +7902,7 @@ static rt_val ev_math_factorial(rt_val *a, int64_t n) {
 static rt_val ev_math_gcd(rt_val *a, int64_t n) {
     rt_val g = rt_val_int(0);
     for (int64_t i = 0; i < n; i++) {
-        rt_val v = rt_val_abs(rt_val_as_pint(a[i]));
+        rt_val v = rt_pint_to_val(rt_iabs(rt_val_as_pint(a[i])));
         while (rt_vtruthy(v)) {
             rt_val r = rt_val_mod(g, v);
             g = v;
@@ -7914,7 +7914,7 @@ static rt_val ev_math_gcd(rt_val *a, int64_t n) {
 static rt_val ev_math_lcm(rt_val *a, int64_t n) {
     rt_val l = rt_val_int(1);
     for (int64_t i = 0; i < n; i++) {
-        rt_val v = rt_val_abs(rt_val_as_pint(a[i]));
+        rt_val v = rt_pint_to_val(rt_iabs(rt_val_as_pint(a[i])));
         if (!rt_vtruthy(v)) return rt_val_int(0);
         rt_val args2[2] = { l, v };
         rt_val g = ev_math_gcd(args2, 2);

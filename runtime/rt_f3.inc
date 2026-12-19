@@ -202,7 +202,7 @@ rt_val rt_f3_round(rt_val *a, int64_t n)
     if (f3_int(x)) return has_nd ? f3_round_int(f3_int_val(x), nd) : f3_int_val(x);
     if (!rt_val_is_float(x)) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
     double v = rt_val_flt(x);
-    if (!has_nd) return rt_ifrom_float(rint(v));
+    if (!has_nd) return rt_pint_to_val(rt_ifrom_float(rint(v)));
     if (!isfinite(v) || v == 0.0) return x;
     if (rt_val_is_big(nd)) return rt_big_cmp(nd, rt_val_int(0)) > 0 ? x : rt_val_float(0.0 * v);
     int64_t d = rt_val_i48(nd);

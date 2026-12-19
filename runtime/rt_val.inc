@@ -9,11 +9,11 @@ static _Noreturn void index_type_error(const char *what, rt_val i);
 
 static bool range_pint_of(rt_val x, rt_pint *out)                /* an int, a bool or a float with an integer value, as an int of any size */
 {
-    if (IS_INTLIKE(x)) { *out = rt_val_is_big(x) ? x : rt_pi(rt_val_i48(x)); return true; }
+    if (IS_INTLIKE(x)) { *out = rt_val_to_pint(x); return true; }
     if (rt_val_is_float(x)) {
         double f = rt_val_flt(x);
         if (!isfinite(f) || f != floor(f)) return false;
-        *out = (f >= -9223372036854775808.0 && f < 9223372036854775808.0) ? rt_pi((rt_int)f) : rt_big_from_double(f);
+        *out = (f >= -9223372036854775808.0 && f < 9223372036854775808.0) ? rt_pi((rt_int)f) : rt_val_to_pint(rt_big_from_double(f));
         return true;
     }
     return false;
@@ -66,16 +66,16 @@ static rt_val range_item_pint(const rt_range *r, rt_val i)
 {
     rt_pint st, sp, stp;
     range_bounds(r, &st, &sp, &stp);
-    rt_pint len = range_len_pint(r), k = rt_val_is_big(i) ? i : rt_pi(rt_val_i48(i));
+    rt_pint len = range_len_pint(r), k = rt_val_to_pint(i);
     if (rt_ilt(k, rt_pi(0))) k = rt_iadd(k, len);
     if (rt_ilt(k, rt_pi(0)) || !rt_ilt(k, len)) rt_fail("IndexError", "range object index out of range");
-    return rt_iadd(st, rt_imul(k, stp));
+    return rt_pint_to_val(rt_iadd(st, rt_imul(k, stp)));
 }
 
 static rt_pint slice_pint(rt_val v)                                     /* a bound of a slice of a range, as an int of any size */
 {
     if (!IS_INTLIKE(v)) rt_fail("TypeError", "slice indices must be integers or None or have an __index__ method");
-    return rt_val_is_big(v) ? v : rt_pi(rt_val_i48(v));
+    return rt_val_to_pint(v);
 }
 
 /* r[a:b:c] where r has big[] or a bound of the slice is beyond int64: CPython's compute_slice with _PySlice_GetLongIndices */
@@ -196,7 +196,7 @@ rt_pint rt_val_as_pint(rt_val v)    /* a Value that must be an int (enumerate's 
 {
     if (rt_val_is_obj(v) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
     if (!rt_val_is_int(v) && !rt_val_is_big(v)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
-    return v;
+    return rt_val_to_pint(v);
 }
 rt_float rt_val_as_float(rt_val v) { if (!rt_val_is_float(v)) expected("float", v); return rt_val_flt(v); }
 rt_bool rt_val_as_bool(rt_val v) { if (!rt_val_is_bool(v)) expected("bool", v); return rt_val_i48(v) != 0; }
@@ -1533,12 +1533,12 @@ rt_val rt_val_to_int(rt_val a)
     switch (rt_val_tag(a)) {
     case RT_T_INT: case RT_T_BIG: return a;
     case RT_T_BOOL: return rt_val_int(rt_val_i48(a));
-    case RT_T_FLOAT: return rt_ifrom_float(rt_val_flt(a));
+    case RT_T_FLOAT: return rt_pint_to_val(rt_ifrom_float(rt_val_flt(a)));
     case RT_T_STR:
-        return rt_str_to_pint(*rt_val_str_ptr(a));
+        return rt_pint_to_val(rt_str_to_pint(*rt_val_str_ptr(a)));
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: {
         rt_str bs = { (const char *)rt_val_bytes_ptr(a)->p, rt_val_bytes_ptr(a)->len };
-        return rt_str_to_pint_base(bs, 10, 1);
+        return rt_pint_to_val(rt_str_to_pint_base(bs, 10, 1));
     }
     case RT_T_OBJ: {
         rt_val r;
@@ -1553,7 +1553,7 @@ rt_val rt_val_to_int(rt_val a)
             if (rt_val_is_bool(r)) return rt_val_int(rt_val_i48(r));
             rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(r));
         }
-        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&a, RT_T_STR)) return rt_str_to_pint(*rt_val_str_ptr(a));
+        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&a, RT_T_STR)) return rt_pint_to_val(rt_str_to_pint(*rt_val_str_ptr(a)));
         rt_fail_fmt("TypeError", "int() argument must be a string, a bytes-like object or a real number, not '%s'", tag_name(a));
     }
     default: rt_fail_fmt("TypeError", "int() argument must be a string, a bytes-like object or a real number, not '%s'", tag_name(a));
