@@ -753,6 +753,11 @@ static rt_val call_special_kw(rt_val o, rt_class *c, rt_val fn, rt_val *args, in
     return rt_call_kw(fn, args, nargs, kn, kv, nkw);
 }
 
+rt_val rt_call_special_kw(rt_val o, rt_class *c, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw)
+{
+    return call_special_kw(o, c, fn, args, nargs, kn, kv, nkw);
+}
+
 rt_val class_construct(rt_class *c, rt_val *args, int64_t nargs)
 {
     class_ready(c);

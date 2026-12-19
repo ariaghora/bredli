@@ -398,10 +398,7 @@ static bool cls_construct_hook(rt_class *c, rt_val *args, int64_t nargs, const c
     rt_val cv = rt_val_class(c);
     rt_class *m = cls_meta(c);
     if (m != &rt_type_type && mro_method(m, cls_nm("__call__"), &fn)) {
-        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof *buf);
-        buf[0] = cv;
-        for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
-        *out = nkw ? rt_call_kw(fn, buf, nargs + 1, kn, kv, nkw) : rt_val_call(fn, buf, nargs + 1);
+        *out = rt_call_special_kw(cv, m, fn, args, nargs, kn, kv, nkw);
         return true;
     }
     if (mro_method(c, cls_nm("__new__"), &fn)) {
