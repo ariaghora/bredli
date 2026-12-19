@@ -1244,13 +1244,13 @@ static rt_val typ_ann_get_annotations(rt_val *a, int64_t n)
     rt_val miss;
     memset(&miss, 0, sizeof miss);
     miss.tag = RT_T_DUMMY;
-    rt_val ann = rt_val_getattr_default(obj, rt_name_c("__annotations__"), miss);
-    if (ann.tag != RT_T_DICT) {
-        rt_val afn = rt_val_getattr_default(obj, rt_name_c("__annotate__"), miss);
-        if (afn.tag != RT_T_DUMMY && afn.tag != RT_T_NONE) {
-            rt_val fv = rt_val_int(fmt);
-            ann = rt_val_call(afn, &fv, 1);
-        }
+    rt_val ann = miss;
+    rt_val afn = rt_val_getattr_default(obj, rt_name_c("__annotate__"), miss);
+    if (afn.tag != RT_T_DUMMY && afn.tag != RT_T_NONE) {
+        rt_val fv = rt_val_int(fmt);
+        ann = rt_val_call(afn, &fv, 1);
+    } else {
+        ann = rt_val_getattr_default(obj, rt_name_c("__annotations__"), miss);
     }
     if (ann.tag != RT_T_DICT) return rt_val_dict(rt_dict_new());
     if (fmt == 4) return typ_ann_to_string(&ann, 1);

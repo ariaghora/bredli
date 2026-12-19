@@ -85,6 +85,13 @@ static rt_val cls_type_get_annotations(rt_val *a, int64_t n)
     const rt_name *an = rt_wk(RT_WK_ANNOTATIONS);
     const ntab_ent *e = ntab_find((const ntab *)c->extra, an);
     if (e) return e->v;
+    const ntab_ent *ae = ntab_find((const ntab *)c->extra, cls_nm("__annotate__"));
+    if (ae && ae->v.tag != RT_T_NONE) {
+        rt_val fmt = rt_val_int(1);
+        rt_val r = rt_val_call(ae->v, &fmt, 1);
+        if (r.tag != RT_T_DICT) rt_fail_fmt("TypeError", "__annotate__ returned non-dict of type '%s'", tag_name(r));
+        return r;
+    }
     if (rt_class_is_builtin(c)) {
         rt_fail_fmt("AttributeError", "type object '%s' has no attribute '__annotations__'", c->name);
     }

@@ -986,7 +986,24 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
     if (rt_cls_ops && n->wk == RT_WK_DICT) { *out = rt_cls_ops->dict_view(c); return true; }   /* found on type, before the namespace of the class */
     if (n->wk == RT_WK_ANNOTATIONS) {
         const ntab_ent *e = ntab_find((const ntab *)c->extra, n);
-        *out = e ? e->v : rt_val_dict(rt_dict_new());
+        if (e) { *out = e->v; return true; }
+        const ntab_ent *ae = ntab_find((const ntab *)c->extra, rt_name_c("__annotate__"));
+        if (ae && ae->v.tag != RT_T_NONE) {
+            rt_val fmt = rt_val_int(1);
+            rt_val r = rt_val_call(ae->v, &fmt, 1);
+            if (r.tag != RT_T_DICT) rt_fail_fmt("TypeError", "__annotate__ returned non-dict of type '%s'", tag_name(r));
+            *out = r;
+            return true;
+        }
+        *out = rt_val_dict(rt_dict_new());
+        return true;
+    }
+    if (is_name(n, "__annotate__")) {
+        extern int rt_class_is_builtin(rt_class *c);
+        const ntab_ent *e = ntab_find((const ntab *)c->extra, n);
+        if (e) { *out = e->v; return true; }
+        if (rt_class_is_builtin(c)) return false;
+        *out = rt_val_none();
         return true;
     }
     bool cacheable = (n->flags & RT_NMF_CLS_TAIL) == 0;
@@ -1130,7 +1147,16 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
         return true;
     }
     if (is_name(n, "__type_params__")) { *out = rt_val_tuple(rt_tuple_from(0, NULL)); return true; }
+    if (is_name(n, "__annotate__")) { *out = rt_val_none(); return true; }
     if (is_name(n, "__annotations__")) {
+        const ntab_ent *ae = t ? ntab_find(*t, rt_name_c("__annotate__")) : NULL;
+        if (ae && ae->v.tag != RT_T_NONE) {
+            rt_val fmt = rt_val_int(1);
+            rt_val r = rt_val_call(ae->v, &fmt, 1);
+            if (r.tag != RT_T_DICT) rt_fail_fmt("TypeError", "__annotate__ returned non-dict of type '%s'", tag_name(r));
+            *out = r;
+            return true;
+        }
         rt_val ad = rt_val_dict(rt_dict_new());
         ntab_put(func_attrs(f, true), n, ad);
         *out = ad;
