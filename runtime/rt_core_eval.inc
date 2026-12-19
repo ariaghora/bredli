@@ -6098,10 +6098,7 @@ static rt_val ev_super_getattr(rt_val *a, int64_t n)
 
 static rt_val ev_make_super(rt_val cls, rt_val self)
 {
-    EvSuperObj *so = (EvSuperObj *)rt_obj_new(&ev_super_cls, sizeof *so);
-    so->cls = cls;
-    so->self = self;
-    return rt_val_obj(&so->hdr);
+    return rt_super_new_v(cls, self);
 }
 
 /* Map/filter lightweight iterators inside eval builtins (zero dependency on rt_core_itertools) */

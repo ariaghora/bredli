@@ -2053,7 +2053,7 @@ static rt_val type_construct_complex(rt_val *a, int64_t n) {
 }
 rt_class rt_type_complex = { .name = "complex", .construct = type_construct_complex, .ready = RT_CLS_BUILTIN };
 static rt_val type_construct_super(rt_val *a, int64_t n) {
-    (void)a; (void)n;
+    if (n == 2) return rt_super_new_v(a[0], a[1]);
     rt_fail("NotImplementedError", "dynamic super() call through a value is not supported");
 }
 rt_class rt_type_super = { .name = "super", .construct = type_construct_super, .ready = RT_CLS_BUILTIN };
