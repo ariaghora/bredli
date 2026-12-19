@@ -18,13 +18,13 @@ def make_young_str(tag: str, k: int) -> str:
 
 
 # 1. Module globals mutated inside a function after promotion (dirty-tracked module roots)
-g_list: list[object] = []
-g_dict: dict[str, object] = {}
-g_obj: object = None
-g_str: str = ""
-g_big: int = 0
-g_aug: list[object] = [0]
-g_dyn_val: object = None
+g_list = []
+g_dict = {}
+g_obj = None
+g_str = ""
+g_big = 0
+g_aug = [0]
+g_dyn_val = None
 
 
 class BaseItem:
@@ -55,7 +55,7 @@ class ChildItem(BaseItem, MixinTag):
         return (self.a, self.b, self.c, self.tag)
 
 
-del_log: list[str] = []
+del_log = []
 
 
 class FinalizableExact:
@@ -165,7 +165,7 @@ def call_ic_meth(obj: object, x: int) -> object:
     return obj.compute(x)
 
 
-held_ic_results: list[object] = []
+held_ic_results = []
 for r in range(4):
     val_token = make_young_str("ic_val", r)
 
@@ -210,7 +210,7 @@ class DescrHolder(abc.ABC):
 dh = DescrHolder.make_cls(make_young_str("dh", 0))
 rk = _thread.RLock()
 rk.acquire()
-ns: dict[str, object] = {}
+ns = {}
 exec(
     "def dyn_adder(base):\n"
     "    def inner(x):\n"
@@ -226,5 +226,24 @@ assert dh.val == make_young_str("dh", 0)
 assert DescrHolder.tag_fn(42) == ("static", 42)
 assert fn_adder(99) == make_young_str("eval_base", 7) + ":99"
 rk.release()
+
+# 6. ABC _abc_data negative-cache invalidation across minor GC churn
+class OldABC(abc.ABC):
+    pass
+
+class UnrelatedA:
+    pass
+
+class RegB:
+    pass
+
+gc.collect()
+churn(400)
+assert not isinstance(UnrelatedA(), OldABC)
+OldABC.register(RegB)  # bumps abc_counter -> next negative check allocates a fresh young set in old _abc_data
+assert not isinstance(UnrelatedA(), OldABC)
+churn(500)
+assert not isinstance(UnrelatedA(), OldABC)
+assert isinstance(RegB(), OldABC)
 
 print("dirty_roots_ok", len(g_aug), len(held_ic_results), "dead_1" in del_log)
