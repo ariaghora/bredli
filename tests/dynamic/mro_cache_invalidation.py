@@ -63,7 +63,7 @@ print("3_nondata:", before_set[-1])
 def _dset(self, obj, value):
     obj.__dict__["_stored"] = value
 
-DynDescr.__set__ = _dset
+setattr(DynDescr, "__set__", _dset)
 print("3_after_add_set:", h.x)
 h.x = "written"
 print("3_after_write:", h.__dict__.get("_stored"))
@@ -76,7 +76,7 @@ print("3_after_del_set:", h.x)
 def _ddel(self, obj):
     obj.__dict__["_deleted"] = True
 
-DynDescr.__delete__ = _ddel
+setattr(DynDescr, "__delete__", _ddel)
 print("3_after_add_delete:", h.x)
 delattr(h, "x")
 print("3_after_del_call:", h.__dict__.get("_deleted"))
@@ -107,7 +107,7 @@ D2 = type("D2", (), {"tag": "d2"})
 Child = type("Child", (D1,), {})
 ch = Child()
 print("5_before_bases:", [ch.tag for _ in range(5)][-1])
-Child.__bases__ = (D2,)
+setattr(Child, "__bases__", (D2,))
 print("5_after_bases:", ch.tag)
 
 # 6. Dynamic __hash__ mutation after caching
@@ -119,7 +119,7 @@ class Hashable:
 
 ho = Hashable(7)
 print("6_hash_before:", hash(ho))
-Hashable.__hash__ = lambda self: self.n * 100
+setattr(Hashable, "__hash__", lambda self: self.n * 100)
 print("6_hash_after:", hash(ho))
 
 # 7. GC safety: creating and dropping dynamic classes/instances in a loop must not be pinned by MRO cache
