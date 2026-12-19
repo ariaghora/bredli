@@ -18,13 +18,14 @@ for label, fn in [
     ("in_list", lambda: bad_key in d0),
     ("get_list", lambda: d0.get(bad_key)),
     ("getitem_list", lambda: d0[bad_key]),
-    ("pop_list", lambda: d0.pop(bad_key, 0)),
+    ("pop_nonempty_list", lambda: {1: 2}.pop(bad_key, 0)),
 ]:
     try:
         fn()
         print("1_err_" + label + ": FAIL")
     except TypeError:
         print("1_err_" + label + ": TypeError")
+print("1_pop_empty_unhashable:", d0.pop(bad_key, 0))
 
 try:
     d0.popitem()

@@ -1604,6 +1604,10 @@ static rt_val dict_method_bm(rt_dict *d, uint16_t bid, const char *name, rt_val 
     }
     case RT_BM_pop: {
         need_args("dict", name, nargs, 1, 2);
+        if (d->len == 0) {
+            if (nargs > 1) return args[1];
+            rt_fail_key(args[0]);
+        }
         rt_val v;
         if (rt_dict_lookup(d, args[0], &v)) { rt_dict_delete(d, args[0]); return v; }
         if (nargs > 1) return args[1];
