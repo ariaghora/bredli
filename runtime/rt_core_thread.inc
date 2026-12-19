@@ -208,6 +208,13 @@ static rt_val rlock_at_fork_reinit(rt_val *a, int64_t n)
     return rt_val_none();
 }
 
+static rt_val rlock_locked(rt_val *a, int64_t n)
+{
+    rt_rlock_obj *rk = rlock_self(a, n, "locked");
+    if (n != 1) rt_fail_fmt("TypeError", "locked() takes no arguments (%lld given)", (long long)(n - 1));
+    return rt_val_bool(rk->count > 0);
+}
+
 /* ---------- Module functions ---------- */
 
 static void thr_init_classes(void);
@@ -288,6 +295,7 @@ SYS_FUNC(thrf_rlock_enter, rlock_enter, "RLock.__enter__");
 SYS_FUNC(thrf_rlock_exit, rlock_exit, "RLock.__exit__");
 SYS_FUNC(thrf_rlock_repr, rlock_repr, "RLock.__repr__");
 SYS_FUNC(thrf_rlock_reinit, rlock_at_fork_reinit, "RLock._at_fork_reinit");
+SYS_FUNC(thrf_rlock_locked, rlock_locked, "RLock.locked");
 
 SYS_FUNC(thrf_alloc_lock, thr_allocate_lock, "allocate_lock");
 SYS_FUNC(thrf_get_ident, thr_get_ident, "get_ident");
@@ -307,6 +315,7 @@ static rt_slot thr_lock_slots[] = {
 
 static rt_slot thr_rlock_slots[] = {
     IOS("__init__", thrf_rlock_init), IOS("acquire", thrf_rlock_acq), IOS("release", thrf_rlock_rel),
+    IOS("locked", thrf_rlock_locked),
     IOS("_is_owned", thrf_rlock_owned), IOS("_release_save", thrf_rlock_relsave), IOS("_acquire_restore", thrf_rlock_acqrest),
     IOS("__enter__", thrf_rlock_enter), IOS("__exit__", thrf_rlock_exit), IOS("__repr__", thrf_rlock_repr),
     IOS("_at_fork_reinit", thrf_rlock_reinit),
