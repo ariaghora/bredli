@@ -10729,10 +10729,120 @@ rt_val rt_compile_fn_val(void)
     return rt_val_func(&evf_compile);
 }
 
+static bool ev_dyn_import(rt_str full, rt_val *out)
+{
+    ev_init_fns();
+    rt_dict *mods = rt_sys_modules();
+    rt_val existing;
+    if (rt_dict_lookup(mods, rt_val_str(full), &existing)) { *out = existing; return true; }
+
+    int64_t last_dot = -1;
+    for (int64_t i = full.len - 1; i >= 0; i--) {
+        if (full.p[i] == '.') { last_dot = i; break; }
+    }
+    rt_val parent_mod = rt_val_none();
+    rt_str parent_name = { "", 0 };
+    rt_str leaf = full;
+    rt_list *search_dirs = rt_list_new();
+
+    if (last_dot > 0) {
+        parent_name = (rt_str){ full.p, last_dot };
+        leaf = (rt_str){ full.p + last_dot + 1, full.len - last_dot - 1 };
+        if (!rt_dict_lookup(mods, rt_val_str(parent_name), &parent_mod)) {
+            if (!ev_dyn_import(parent_name, &parent_mod)) return false;
+        }
+        if (rt_dict_lookup(mods, rt_val_str(full), &existing)) { *out = existing; return true; }
+        rt_val dflt = { RT_T_DUMMY, { 0 } };
+        rt_val ppath = rt_val_getattr_default(parent_mod, rt_name_c("__path__"), dflt);
+        if (ppath.tag != RT_T_DUMMY) {
+            rt_iter it = rt_val_iter(ppath);
+            rt_val item;
+            while (rt_iter_next(&it, &item)) {
+                if (item.tag == RT_T_STR) rt_list_append(search_dirs, item);
+            }
+        } else {
+            rt_val pfile = rt_val_getattr_default(parent_mod, rt_name_c("__file__"), dflt);
+            if (pfile.tag == RT_T_STR && pfile.v.s->len > 12 &&
+                memcmp(pfile.v.s->p + pfile.v.s->len - 12, "/__init__.py", 12) == 0) {
+                rt_list_append(search_dirs, rt_val_str(make_str(pfile.v.s->p, (size_t)(pfile.v.s->len - 12))));
+            }
+        }
+    } else {
+        rt_val sys_mod = rt_native_module("sys");
+        rt_val sp = rt_val_getattr_default(sys_mod, rt_name_c("path"), rt_val_none());
+        if (sp.tag == RT_T_LIST) {
+            for (int64_t i = 0; i < sp.v.l->len; i++) {
+                rt_val item = rt_list_item(sp.v.l, i);
+                if (item.tag == RT_T_STR) rt_list_append(search_dirs, item);
+            }
+        }
+    }
+
+    for (int64_t i = 0; i < search_dirs->len; i++) {
+        rt_str dir = *rt_list_item(search_dirs, i).v.s;
+        for (int is_pkg = 1; is_pkg >= 0; is_pkg--) {
+            size_t mark = g_sb.len;
+            if (dir.len > 0) { sb_put(dir.p, (size_t)dir.len); sb_putc('/'); }
+            sb_put(leaf.p, (size_t)leaf.len);
+            rt_str pkg_dir = { NULL, 0 };
+            if (is_pkg) {
+                pkg_dir = make_str(g_sb.p + mark, g_sb.len - mark);
+                sb_puts("/__init__.py");
+            } else {
+                sb_puts(".py");
+            }
+            rt_str fpath = sb_take(mark);
+            FILE *fp = fopen(fpath.p, "rb");
+            if (!fp) continue;
+            if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); continue; }
+            long fsz = ftell(fp);
+            if (fsz < 0) { fclose(fp); continue; }
+            rewind(fp);
+            char *buf = rt_alloc_atomic((size_t)fsz + 1);
+            size_t got = fsz > 0 ? fread(buf, 1, (size_t)fsz, fp) : 0;
+            fclose(fp);
+            buf[got] = '\0';
+
+            rt_val mod = rt_mod_new(full);
+            nm_set(mod.v.o, "__file__", rt_val_str(fpath));
+            nm_set(mod.v.o, "__package__", rt_val_str(is_pkg ? full : parent_name));
+            if (is_pkg) {
+                rt_list *pl = rt_list_new();
+                rt_list_append(pl, rt_val_str(pkg_dir));
+                nm_set(mod.v.o, "__path__", rt_val_list(pl));
+            }
+            rt_dict_set(mods, rt_val_str(full), mod);
+            rt_val mod_dict = rt_val_getattr(mod, rt_name_c("__dict__"));
+
+            rt_try tr;
+            rt_try_push(&tr);
+            if (RT_SETJMP(tr.jb) == 0) {
+                EvCode *code = ev_compile_internal(buf, (int64_t)got, fpath.p, EV_MODE_EXEC);
+                rt_val eargs[4] = { rt_val_obj(&code->hdr), mod_dict, mod_dict, rt_val_none() };
+                (void)ev_exec_impl(eargs, 4);
+                rt_try_pop(&tr);
+            } else {
+                rt_val exc = rt_try_caught(&tr);
+                rt_dict_delete(mods, rt_val_str(full));
+                rt_raise_val(exc);
+            }
+            if (parent_mod.tag != RT_T_NONE) {
+                rt_val_setattr(parent_mod, rt_name_intern(leaf), mod);
+            }
+            rt_val final_mod;
+            if (rt_dict_lookup(mods, rt_val_str(full), &final_mod)) *out = final_mod;
+            else *out = mod;
+            return true;
+        }
+    }
+    return false;
+}
+
 void rt_reg_mod__eval(void)
 {
     ev_init_fns();
     rt_eval_val_hook = rt_eval_fn_val;
     rt_exec_val_hook = rt_exec_fn_val;
     rt_compile_val_hook = rt_compile_fn_val;
+    rt_dyn_import_hook = ev_dyn_import;
 }

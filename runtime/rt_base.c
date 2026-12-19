@@ -20,6 +20,7 @@ rt_val (*rt_io_open_val_hook)(void);
 rt_val (*rt_eval_val_hook)(void);
 rt_val (*rt_exec_val_hook)(void);
 rt_val (*rt_compile_val_hook)(void);
+bool (*rt_dyn_import_hook)(rt_str full, rt_val *out);
 void (*rt_atexit_run_hook)(void);
 void (*rt_gc_shutdown_hook)(void);
 rt_str (*rt_big_to_str_hook)(rt_pint a);

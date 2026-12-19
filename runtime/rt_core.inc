@@ -189,6 +189,9 @@ static rt_val bi_import_fn(rt_val *a, int64_t n)
             found = true;
         }
     }
+    if (!found && rt_dyn_import_hook && rt_dyn_import_hook(full, &mod)) {
+        found = true;
+    }
     if (!found) rt_fail_fmt("ModuleNotFoundError", "No module named '%.*s'", (int)full.len, full.p);
     if (rt_vtruthy(a[3])) return mod;
     int64_t dot = -1;

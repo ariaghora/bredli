@@ -377,6 +377,7 @@ ld_expand_dynamic :: proc(mi: int) {
 	rw_dyn_body = true
 	mark := len(ld_pre)
 	body := make([dynamic]u32, 0, 16)
+	ld_emit_self_replaced_meta(mi, &body)
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
 		sync_items := make([dynamic]Ld_Sync_Item, 0, 2, context.temp_allocator)

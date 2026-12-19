@@ -4477,6 +4477,15 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 			})})
 			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa_file}))
 		}
+		if rec.is_package && rec.dir != "" {
+			path_list := node_add(Node{kind = .List_Display, pos = pos, a = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern(rec.dir)})})})
+			sa_path := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("setattr")}), b = list_add([]u32{
+				node_add(Node{kind = .Name, pos = pos, a = m_name}),
+				node_add(Node{kind = .Str_Lit, pos = pos, a = intern("__path__")}),
+				path_list,
+			})})
+			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa_path}))
+		}
 		for nat in rec.native_stars {
 			ntext := intern_get(nat)
 			alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))
@@ -5732,6 +5741,31 @@ ld_emit_sync_items :: proc(mi: int, pos: u32, items: []Ld_Sync_Item, out: ^[dyna
 	}
 }
 
+ld_emit_self_replaced_meta :: proc(mi: int, out: ^[dynamic]u32) {
+	if !ld_modules[mi].self_replaced {
+		return
+	}
+	rec := ld_modules[mi]
+	pos := nodes[rec.root].pos
+	shown := intern(ld_shown_name(mi))
+	mk_nm := intern("__canopy_mkmod")
+	sa_nm := intern("setattr")
+	if rec.path != "" && !rec.is_namespace {
+		mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = mk_nm}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = shown})})})
+		sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = sa_nm}), b = list_add([]u32{mk, node_add(Node{kind = .Str_Lit, pos = pos, a = intern("__file__")}), node_add(Node{kind = .Str_Lit, pos = pos, a = intern(rec.path)})})})
+		append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa}))
+	}
+	if rec.is_package && rec.dir != "" {
+		mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = mk_nm}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = shown})})})
+		path_list := node_add(Node{kind = .List_Display, pos = pos, a = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern(rec.dir)})})})
+		sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = sa_nm}), b = list_add([]u32{mk, node_add(Node{kind = .Str_Lit, pos = pos, a = intern("__path__")}), path_list})})
+		append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa}))
+	}
+	mk := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = mk_nm}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = shown})})})
+	sa_pkg := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = sa_nm}), b = list_add([]u32{mk, node_add(Node{kind = .Str_Lit, pos = pos, a = intern("__package__")}), node_add(Node{kind = .Str_Lit, pos = pos, a = intern(rec.pkg)})})})
+	append(out, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa_pkg}))
+}
+
 // Expand the top-level statements of a module into `out`, once, at the first import that runs it.
 ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	if ld_modules[mi].expanded {
@@ -5755,6 +5789,7 @@ ld_run_module :: proc(mi: int, out: ^[dynamic]u32, depth: int) {
 	rw_shadow = make([dynamic]u32, 0, 16)
 	rw_f = Rw_Fscope{}
 	rw_bound_top = make(map[u32]bool, 32, context.temp_allocator)
+	ld_emit_self_replaced_meta(mi, out)
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
 		ld_cur_out_len = len(out^)
@@ -5961,7 +5996,8 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 
 
 ld_mark_eval_mod_objs :: proc() {
-	if !ld_refs[intern("eval")] && !ld_refs[intern("exec")] {
+	has_dyn_imp := ld_refs[intern("__import__")]
+	if !ld_refs[intern("eval")] && !ld_refs[intern("exec")] && !has_dyn_imp {
 		return
 	}
 	wanted := make(map[string]bool, 16, context.temp_allocator)
@@ -5996,7 +6032,7 @@ ld_mark_eval_mod_objs :: proc() {
 		}
 	}
 	for mi in 1 ..< len(ld_modules) {
-		if ld_modules[mi].parent == -1 || wanted[ld_modules[mi].name_text] {
+		if ld_modules[mi].parent == -1 || wanted[ld_modules[mi].name_text] || (has_dyn_imp && ld_modules[mi].parent >= 0 && ld_modules[ld_modules[mi].parent].self_replaced) {
 			ld_modules[mi].sync_mod_obj = true
 		}
 	}
