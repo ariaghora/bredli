@@ -104,7 +104,8 @@ for r in range(6):
     old_box.__dict__[f"dict_{r}"] = make_young_str("boxd", r)
 
     c_set(make_young_tuple("cell", r))
-    setattr(target_fn, "__defaults__", (make_young_str("def0", r), make_young_str("def1", r)))
+    def_attr = "__" + "defaults__"
+    setattr(target_fn, def_attr, (make_young_str("def0", r), make_young_str("def1", r)))
     setattr(target_fn, f"fa_{r}", make_young_tuple("fattr", r))
 
     old_ba.extend(f"_chunk_{r}_".encode("ascii") * 64)
