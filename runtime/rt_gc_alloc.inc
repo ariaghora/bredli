@@ -132,7 +132,8 @@ typedef struct {
     uint16_t next_word;
     uint16_t nwords;
     uint16_t bump_idx;
-    uint16_t _pad[3];
+    uint16_t bump_start;
+    uint16_t _pad[2];
 } gc_bin;
 
 typedef union gc_large {
@@ -420,6 +421,7 @@ static void gc_prepare_flat_map(void)
             if (!nb || !mb || !ob) {
                 gc_flat_span = 0;
                 gc_flat_complete = 0;
+                gc_pdir_rebuild(64);
                 return;
             }
             gc_flat_words = words;
@@ -437,6 +439,7 @@ static void gc_prepare_flat_map(void)
     }
     gc_flat_span = 0;
     gc_flat_complete = 0;
+    gc_pdir_rebuild(64);
 }
 
 typedef void (*gc_hook_fn)(void);
@@ -585,28 +588,6 @@ static void gc_wb_mark_large(uintptr_t addr, size_t nbytes)
     }
 }
 
-static inline int gc_card_has_old(const gc_page *p, unsigned card)
-{
-    size_t card_lo = (size_t)card << 8;
-    size_t card_hi = card_lo + 256u;
-    if (card_hi <= GC_PAGE_BASE_OFF || card_lo >= p->h.end_off) return 0;
-    size_t eff_lo = card_lo > GC_PAGE_BASE_OFF ? card_lo : GC_PAGE_BASE_OFF;
-    size_t eff_hi = card_hi < p->h.end_off ? card_hi : p->h.end_off;
-    size_t s_lo = (size_t)(((uint64_t)((eff_lo - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
-    size_t s_hi = (size_t)(((uint64_t)(((eff_hi - 1u) - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
-    if (s_hi >= p->h.nslots) s_hi = p->h.nslots - 1u;
-    if (s_lo > s_hi) return 0;
-    size_t w0 = s_lo >> 6, w1 = s_hi >> 6;
-    uint64_t m0 = ~0ULL << (s_lo & 63u);
-    uint64_t m1 = ~0ULL >> (63u - (s_hi & 63u));
-    if (w0 == w1) return (p->h.u.sc.scanned[w0] & (m0 & m1)) != 0;
-    if (p->h.u.sc.scanned[w0] & m0) return 1;
-    for (size_t w = w0 + 1u; w < w1; w++) {
-        if (p->h.u.sc.scanned[w]) return 1;
-    }
-    return (p->h.u.sc.scanned[w1] & m1) != 0;
-}
-
 static inline void gc_wb_mark_page(gc_page *p, uintptr_t addr)
 {
     size_t poff = (size_t)(addr & (GC_PAGE_TOTAL - 1u));
@@ -616,11 +597,7 @@ static inline void gc_wb_mark_page(gc_page *p, uintptr_t addr)
     if (p->h.wb_skip & bit) return;
     size_t idx = (size_t)(((uint64_t)((poff - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
     if (idx >= p->h.nslots) return;
-    /* Only dirty the card when the mutated slot itself is OLD (avoid false dirty cards from young objects on reused pages). */
-    if (!((p->h.u.sc.scanned[idx >> 6] >> (idx & 63u)) & 1u)) {
-        if (!gc_card_has_old(p, card)) p->h.wb_skip |= bit;
-        return;
-    }
+    if (!((p->h.u.sc.scanned[idx >> 6] >> (idx & 63u)) & 1u)) return;
     p->h.dirty_cards |= bit;
     p->h.wb_skip |= bit;
     if (!p->h.on_rem) gc_rem_push_page(p);
@@ -1039,12 +1016,94 @@ static void gc_adopt_page(gc_page *p, gc_bin *b)
     b->bump_cur = p->h.base + (size_t)p->h.bump_used * p->h.slot_size;
     b->bump_end = p->h.end;
     b->bump_idx = p->h.bump_used;
+    b->bump_start = p->h.bump_used;
     b->free_word = 0;
     b->word_base = 0;
     b->next_word = 0;
     b->nwords = (uint16_t)(((size_t)p->h.bump_used + 63u) >> 6);
     gc_dirty_page_push(p);
     gc_alloc_since_gc += (size_t)(p->h.nslots - p->h.live_count) * p->h.slot_size;
+}
+
+/* Advance Pool-0 bin to its next contiguous run of pure-young (zero-old-object) 256-byte cards. */
+static inline int gc_p0_next_run(gc_bin *b)
+{
+    gc_page *p = b->cur_page;
+    size_t ssz = p->h.slot_size;
+    uint64_t pc = b->free_word;
+    while (pc) {
+        unsigned c0 = gc_ctz64(pc);
+        uint64_t shifted = pc >> c0;
+        unsigned run_len = (~shifted) ? gc_ctz64(~shifted) : (64u - c0);
+        uint64_t rmask = (run_len == 64u) ? ~0ULL : (((uint64_t)1 << run_len) - 1u);
+        pc &= ~(rmask << c0);
+        size_t run_lo = (size_t)c0 << 8;
+        if (run_lo < GC_PAGE_BASE_OFF) run_lo = GC_PAGE_BASE_OFF;
+        size_t run_hi = (size_t)(c0 + run_len) << 8;
+        if (run_hi > p->h.end_off) run_hi = p->h.end_off;
+        size_t s_lo = (run_lo <= GC_PAGE_BASE_OFF) ? 0u : gc_page_slot_idx(p, (uintptr_t)p + run_lo);
+        while (s_lo < p->h.nslots && GC_PAGE_BASE_OFF + s_lo * ssz < run_lo) s_lo++;
+        size_t s_end = (run_hi >= p->h.end_off) ? p->h.nslots : gc_page_slot_idx(p, (uintptr_t)p + run_hi);
+        while (s_end > s_lo && GC_PAGE_BASE_OFF + s_end * ssz > run_hi) s_end--;
+        if (s_end > p->h.nslots) s_end = p->h.nslots;
+        if (s_lo < s_end) {
+            b->free_word = pc;
+            if (s_lo < p->h.bump_used) {
+                size_t z_end = s_end < p->h.bump_used ? s_end : p->h.bump_used;
+                memset(p->h.base + s_lo * ssz, 0, (z_end - s_lo) * ssz);
+            }
+            b->bump_cur = p->h.base + s_lo * ssz;
+            b->bump_end = p->h.base + s_end * ssz;
+            b->bump_start = (uint16_t)s_lo;
+            b->bump_idx = (uint16_t)s_lo;
+            gc_alloc_since_gc += (s_end - s_lo) * ssz;
+            return 1;
+        }
+    }
+    b->free_word = 0;
+    return 0;
+}
+
+static int gc_adopt_p0_page(gc_page *p, gc_bin *b)
+{
+    uint64_t oc = 0;
+    size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
+    size_t ssz = p->h.slot_size;
+    for (size_t w = 0; w < nwords; w++) {
+        uint64_t m = p->h.u.sc.scanned[w];
+        if (!m) continue;
+        size_t wb = w << 6;
+        while (m) {
+            unsigned bit = gc_ctz64(m);
+            m &= m - 1u;
+            size_t off0 = GC_PAGE_BASE_OFF + (wb + bit) * ssz;
+            unsigned c0 = (unsigned)(off0 >> 8);
+            unsigned c1 = (unsigned)((off0 + ssz - 1u) >> 8);
+            oc |= (~0ULL >> (63u - (c1 - c0))) << c0;
+        }
+    }
+    unsigned c_first = (unsigned)(GC_PAGE_BASE_OFF >> 8);
+    unsigned c_last = (unsigned)((p->h.end_off - 1u) >> 8);
+    uint64_t valid = (~0ULL >> (63u - (c_last - c_first))) << c_first;
+    uint64_t pure = (~oc) & valid;
+    if (!pure) return 0;
+    b->cur_page = p;
+    b->slot_size = p->h.slot_size;
+    b->free_word = pure;
+    b->bump_cur = NULL;
+    b->bump_end = NULL;
+    b->bump_start = 0;
+    b->bump_idx = 0;
+    b->word_base = 0;
+    b->next_word = 0;
+    b->nwords = 0;
+    if (!gc_p0_next_run(b)) {
+        b->cur_page = NULL;
+        return 0;
+    }
+    p->h.wb_skip = p->h.dirty_cards | ~oc;
+    gc_dirty_page_push(p);
+    return 1;
 }
 
 static gc_page *gc_new_page(size_t cls_idx, int pool)
@@ -1088,8 +1147,17 @@ static gc_page *gc_new_page(size_t cls_idx, int pool)
     gc_npages++;
     if ((uintptr_t)p->h.base < gc_min_addr) gc_min_addr = (uintptr_t)p->h.base;
     if ((uintptr_t)p->h.end > gc_max_addr) gc_max_addr = (uintptr_t)p->h.end;
-    gc_pdir_register(p);
-    gc_young_page_push(p);
+    if (gc_flat_complete) {
+        uintptr_t foff = (uintptr_t)p - gc_flat_base;
+        if (foff < gc_flat_span) {
+            size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
+            gc_flat_bits[pg >> 6] |= (uint64_t)1 << (pg & 63u);
+        } else {
+            gc_flat_need_rebuild = 1;
+        }
+    } else {
+        gc_pdir_register(p);
+    }
     return p;
 }
 
@@ -1111,28 +1179,46 @@ static void *gc_refill(size_t cls_idx, int pool, int zero, uint8_t kind)
     gc_bin *b = &gc_bins[pool][cls_idx];
     for (;;) {
         if (b->cur_page) {
-            if (b->next_word < b->nwords && gc_bin_next_word(b)) {
-                uint64_t fw = b->free_word;
-                unsigned bit = gc_ctz64(fw);
-                b->free_word = fw & (fw - 1u);
-                size_t idx = (size_t)b->word_base + bit;
-                void *r = b->cur_page->h.base + idx * b->slot_size;
-                if (pool != 1) {
-                    if (zero) gc_zero_slot(r, cls_idx);
-                    if (pool == 0) gc_set_slot_kind_idx(b->cur_page, idx, kind);
+            if (pool == 0) {
+                gc_page *old = b->cur_page;
+                if (b->bump_idx > b->bump_start) {
+                    gc_set_alloc_range(old, b->bump_start, b->bump_idx);
+                    if (b->bump_idx > old->h.bump_used) old->h.bump_used = b->bump_idx;
                 }
-                return r;
+                if (b->free_word && gc_p0_next_run(b)) {
+                    void *r = b->bump_cur;
+                    b->bump_cur += b->slot_size;
+                    gc_set_slot_kind_idx(old, b->bump_idx++, kind);
+                    return r;
+                }
+                b->cur_page = NULL;
+                b->bump_cur = NULL;
+                b->bump_end = NULL;
+                b->free_word = 0;
+                b->bump_idx = 0;
+                b->bump_start = 0;
+            } else {
+                if (b->next_word < b->nwords && gc_bin_next_word(b)) {
+                    uint64_t fw = b->free_word;
+                    unsigned bit = gc_ctz64(fw);
+                    b->free_word = fw & (fw - 1u);
+                    size_t idx = (size_t)b->word_base + bit;
+                    void *r = b->cur_page->h.base + idx * b->slot_size;
+                    if (pool != 1 && zero) gc_zero_slot(r, cls_idx);
+                    return r;
+                }
+                gc_page *old = b->cur_page;
+                gc_set_alloc_range(old, old->h.bump_used, b->bump_idx);
+                old->h.bump_used = b->bump_idx;
+                b->cur_page = NULL;
+                b->bump_cur = NULL;
+                b->bump_end = NULL;
+                b->free_word = 0;
+                b->next_word = 0;
+                b->nwords = 0;
+                b->bump_idx = 0;
+                b->bump_start = 0;
             }
-            gc_page *old = b->cur_page;
-            gc_set_alloc_range(old, old->h.bump_used, b->bump_idx);
-            old->h.bump_used = b->bump_idx;
-            b->cur_page = NULL;
-            b->bump_cur = NULL;
-            b->bump_end = NULL;
-            b->free_word = 0;
-            b->next_word = 0;
-            b->nwords = 0;
-            b->bump_idx = 0;
         }
         if (!gc_collecting && rt_gc_stack_base && gc_alloc_since_gc >= gc_threshold) {
             gc_trigger_collect(1, 1, 0);
@@ -1141,12 +1227,18 @@ static void *gc_refill(size_t cls_idx, int pool, int zero, uint8_t kind)
         if (p) {
             gc_avail[pool][cls_idx] = p->h.next_avail;
             p->h.next_avail = NULL;
+            if (pool == 0) {
+                if (!gc_adopt_p0_page(p, b)) continue;
+                void *r = b->bump_cur;
+                b->bump_cur += b->slot_size;
+                gc_set_slot_kind_idx(p, b->bump_idx++, kind);
+                return r;
+            }
             gc_adopt_page(p, b);
             if (b->bump_cur < b->bump_end) {
                 void *r = b->bump_cur;
                 b->bump_cur += b->slot_size;
-                size_t idx = b->bump_idx++;
-                if (pool == 0) gc_set_slot_kind_idx(p, idx, kind);
+                b->bump_idx++;
                 return r;
             }
             continue;
@@ -1157,6 +1249,7 @@ static void *gc_refill(size_t cls_idx, int pool, int zero, uint8_t kind)
         b->bump_cur = p->h.base;
         b->bump_end = p->h.end;
         b->bump_idx = 0;
+        b->bump_start = 0;
         b->free_word = 0;
         b->word_base = 0;
         b->next_word = 0;
@@ -1280,16 +1373,6 @@ void *rt_alloc_kind(size_t n, uint8_t kind)
             gc_set_slot_kind_idx(b->cur_page, b->bump_idx++, kind);
             return p;
         }
-        uint64_t fw = b->free_word;
-        if (fw || (b->next_word < b->nwords && gc_bin_next_word(b) && (fw = b->free_word) != 0)) {
-            unsigned bit = gc_ctz64(fw);
-            b->free_word = fw & (fw - 1u);
-            size_t idx = (size_t)b->word_base + bit;
-            void *p = b->cur_page->h.base + idx * b->slot_size;
-            gc_zero_slot(p, c);
-            gc_set_slot_kind_idx(b->cur_page, idx, kind);
-            return p;
-        }
         return gc_refill(c, 0, 1, kind);
     }
     return gc_alloc_large(n, 0, kind);
@@ -1305,15 +1388,6 @@ void *rt_alloc_kind_uninit(size_t n, uint8_t kind)
             void *p = b->bump_cur;
             b->bump_cur += b->slot_size;
             gc_set_slot_kind_idx(b->cur_page, b->bump_idx++, kind);
-            return p;
-        }
-        uint64_t fw = b->free_word;
-        if (fw || (b->next_word < b->nwords && gc_bin_next_word(b) && (fw = b->free_word) != 0)) {
-            unsigned bit = gc_ctz64(fw);
-            b->free_word = fw & (fw - 1u);
-            size_t idx = (size_t)b->word_base + bit;
-            void *p = b->cur_page->h.base + idx * b->slot_size;
-            gc_set_slot_kind_idx(b->cur_page, idx, kind);
             return p;
         }
         return gc_refill(c, 0, 0, kind);

@@ -728,12 +728,20 @@ static void gc_flush_bins(void)
             gc_bin *b = &gc_bins[a][c];
             gc_page *p = b->cur_page;
             if (!p) continue;
-            if (b->free_word) {
-                gc_page_bp(p, b->word_base >> 6)->alloc &= ~b->free_word;
+            if (a == 0) {
+                if (b->bump_idx > b->bump_start) {
+                    gc_set_alloc_range(p, b->bump_start, b->bump_idx);
+                    if (b->bump_idx > p->h.bump_used) p->h.bump_used = b->bump_idx;
+                }
                 b->free_word = 0;
+            } else {
+                if (b->free_word) {
+                    gc_page_bp(p, b->word_base >> 6)->alloc &= ~b->free_word;
+                    b->free_word = 0;
+                }
+                gc_set_alloc_range(p, p->h.bump_used, b->bump_idx);
+                p->h.bump_used = b->bump_idx;
             }
-            gc_set_alloc_range(p, p->h.bump_used, b->bump_idx);
-            p->h.bump_used = b->bump_idx;
             b->bump_cur = NULL;
             b->bump_end = NULL;
             b->cur_page = NULL;
@@ -741,6 +749,7 @@ static void gc_flush_bins(void)
             b->next_word = 0;
             b->nwords = 0;
             b->bump_idx = 0;
+            b->bump_start = 0;
         }
     }
 }

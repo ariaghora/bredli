@@ -721,6 +721,7 @@ typedef struct {
     uintptr_t flat_base;
     uintptr_t flat_span;
     const uint64_t *old_p0_fbits;
+    const uint64_t *all_fbits;
     uintptr_t old_lmin;
     uintptr_t old_lspan;
     int active;
@@ -736,14 +737,15 @@ static inline void rt_gc_wb(const void *addr)
     uintptr_t foff = a - rt_gc_wb_st.flat_base;
     if (foff < rt_gc_wb_st.flat_span) {
         size_t pg = (size_t)(foff >> 14);
-        if ((rt_gc_wb_st.old_p0_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+        size_t wi = pg >> 6;
+        uint64_t pb = (uint64_t)1 << (pg & 63u);
+        if (rt_gc_wb_st.old_p0_fbits[wi] & pb) {
             const uint64_t *skip = (const uint64_t *)(a & ~(uintptr_t)16383u);
             if ((*skip >> ((a & 16383u) >> 8)) & 1u) return;
             rt_gc_wb_slow(addr);
             return;
         }
-        if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_slow(addr);
-        return;
+        if (rt_gc_wb_st.all_fbits[wi] & pb) return;
     }
     if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_slow(addr);
 }
@@ -759,12 +761,13 @@ static inline void rt_gc_wb_range(const void *addr, size_t nbytes)
     uintptr_t foff = a - rt_gc_wb_st.flat_base;
     if (foff < rt_gc_wb_st.flat_span) {
         size_t pg = (size_t)(foff >> 14);
-        if ((rt_gc_wb_st.old_p0_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+        size_t wi = pg >> 6;
+        uint64_t pb = (uint64_t)1 << (pg & 63u);
+        if (rt_gc_wb_st.old_p0_fbits[wi] & pb) {
             rt_gc_wb_range_slow(addr, nbytes);
             return;
         }
-        if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_range_slow(addr, nbytes);
-        return;
+        if (rt_gc_wb_st.all_fbits[wi] & pb) return;
     }
     if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_range_slow(addr, nbytes);
 }

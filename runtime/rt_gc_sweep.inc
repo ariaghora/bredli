@@ -242,7 +242,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             live_bytes += live * p->h.slot_size;
             if ((uintptr_t)p->h.base < new_min) new_min = (uintptr_t)p->h.base;
             if ((uintptr_t)p->h.end > new_max) new_max = (uintptr_t)p->h.end;
-            if (p->h.pool == 0 ? (live * 4u < (size_t)p->h.nslots * 3u) : (live < p->h.nslots)) {
+            if (p->h.pool == 0 ? (live * 2u < (size_t)p->h.nslots) : (live < p->h.nslots)) {
                 uint8_t a = p->h.pool, c = p->h.cls_idx;
                 if (live * 2u < p->h.nslots) {
                     p->h.next_avail = gc_avail[a][c];
@@ -264,7 +264,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             else gc_avail[a][c] = low_avail[a][c];
         }
     }
-    if (freed_pages > 0) gc_pdir_rebuild(64);
+    if (freed_pages > 0 && !gc_flat_complete) gc_pdir_rebuild(64);
 
     uintptr_t new_lmin = UINTPTR_MAX, new_lmax = 0;
     uintptr_t new_old_lmin = UINTPTR_MAX, new_old_lmax = 0;
@@ -323,12 +323,14 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
         rt_gc_wb_st.flat_base = gc_flat_base;
         rt_gc_wb_st.flat_span = gc_flat_span;
         rt_gc_wb_st.old_p0_fbits = gc_old_p0_fbits;
+        rt_gc_wb_st.all_fbits = gc_flat_bits;
         rt_gc_wb_st.old_lmin = new_old_lmin;
         rt_gc_wb_st.old_lspan = new_old_lmax > new_old_lmin ? new_old_lmax - new_old_lmin : 0u;
     } else {
         rt_gc_wb_st.flat_base = 0;
         rt_gc_wb_st.flat_span = 0;
         rt_gc_wb_st.old_p0_fbits = NULL;
+        rt_gc_wb_st.all_fbits = NULL;
         rt_gc_wb_st.old_lmin = 0;
         rt_gc_wb_st.old_lspan = UINTPTR_MAX;
     }
