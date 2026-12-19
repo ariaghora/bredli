@@ -443,15 +443,21 @@ static _Noreturn void arg_count_fail(const rt_func *fn, int64_t nargs)
 /* the C function of a function value; a closure gets its environment in front of the arguments */
 static rt_val invoke_func(const rt_func *fn, rt_val *args, int64_t nargs)
 {
-    if (!(fn->has_env & 1)) return fn->fn(args, nargs);
-    if (nargs == 0) {
+    rt_val r;
+    if (!(fn->has_env & 1)) {
+        r = fn->fn(args, nargs);
+    } else if (nargs == 0) {
         rt_val env = fn->env;
-        return fn->fn(&env, 1);
+        r = fn->fn(&env, 1);
+    } else {
+        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        buf[0] = fn->env;
+        for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
+        r = fn->fn(buf, nargs + 1);
     }
-    rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
-    buf[0] = fn->env;
-    for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
-    return fn->fn(buf, nargs + 1);
+    if ((fn->co_flags & 0x100) && r.tag == RT_T_OBJ && r.v.o->cls && strcmp(r.v.o->cls->name, "generator") == 0)
+        ((rt_gen *)r.v.o)->iter_coro = 1;
+    return r;
 }
 
 static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, int64_t *out_n);   /* rt_sig.inc */
@@ -670,6 +676,7 @@ bool obj_dunder(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val 
 static bool builtin_attr(rt_val recv, const rt_name *n, rt_val *out)
 {
     rt_val tmp;
+    if (is_name(n, "__doc__")) { if (out) *out = rt_val_none(); return true; }
     if (is_name(n, "__new__") && rt_cls_ops) {
         rt_val tv = recv.tag == RT_T_BIG ? rt_val_class(&rt_type_int) : rt_val_type(recv);
         return rt_cls_ops->builtin_attr(tv.v.c, n, out ? out : &tmp);
@@ -1938,7 +1945,50 @@ static rt_val type_construct_sentinel_kw(rt_val *a, int64_t n, const char *const
 }
 rt_class rt_type_sentinel = { .name = "sentinel", .slots = sentinel_slots, .nslots = 4, .construct = type_construct_sentinel, .ready = RT_CLS_BUILTIN };
 rt_class rt_type_union = { .name = "UnionType", .qual = "types.UnionType", .ready = RT_CLS_BUILTIN };
-rt_class rt_type_code = { .name = "code", .ready = RT_CLS_BUILTIN };
+
+static rt_val code_replace(rt_val *a, int64_t n)
+{
+    /* rt_sig: nposonly=1 (self), varkw=1 -> a[0]=self, a[1]=kwargs dict */
+    (void)n;
+    if (a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_type_code)
+        rt_fail("TypeError", "descriptor 'replace' requires a 'code' object");
+    rt_obj *src = a[0].v.o;
+    rt_obj *dst = rt_obj_new(&rt_type_code, sizeof(rt_obj));
+    const ntab *t = (const ntab *)src->extra;
+    if (t) {
+        if (t->dict) {
+            for (int64_t i = 0; i < t->dict->nent; i++) {
+                rt_val k = t->dict->ent[i].key;
+                if (k.tag == RT_T_STR) ntab_put((ntab **)&dst->extra, rt_name_intern(*k.v.s), t->dict->ent[i].value);
+            }
+        } else {
+            for (int64_t i = 0; i < t->cap; i++) {
+                if (t->ent[i].name && t->ent[i].name != &ntab_tomb)
+                    ntab_put((ntab **)&dst->extra, t->ent[i].name, t->ent[i].v);
+            }
+        }
+    }
+    if (a[1].tag == RT_T_DICT) {
+        rt_dict *kw = a[1].v.d;
+        for (int64_t i = 0; i < kw->nent; i++) {
+            rt_val k = kw->ent[i].key;
+            if (k.tag == RT_T_DUMMY) continue;
+            if (k.tag != RT_T_STR) rt_fail("TypeError", "keywords must be strings");
+            ntab_put((ntab **)&dst->extra, rt_name_intern(*k.v.s), kw->ent[i].value);
+        }
+    }
+    return rt_val_obj(dst);
+}
+
+static const char *const code_replace_pnames[] = { "self" };
+static const rt_sig code_replace_sig = { .nposonly = 1, .nkwonly = 0, .varargs = 0, .varkw = 1 };
+static rt_func code_fn_replace = {
+    .fn = code_replace, .name = "code.replace", .nparams = 1, .pnames = code_replace_pnames, .sig = &code_replace_sig
+};
+static rt_slot code_slots[] = {
+    { "replace", { RT_T_FUNC, { .fn = &code_fn_replace } }, 1, 0, NULL },
+};
+rt_class rt_type_code = { .name = "code", .slots = code_slots, .nslots = 1, .ready = RT_CLS_BUILTIN };
 
 rt_val rt_val_type(rt_val v)
 {
@@ -2410,6 +2460,9 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             else if (v.tag == RT_T_TUPLE) { o.v.fn->ndefaults = v.v.t->len; o.v.fn->defaults = v.v.t->items; }
         } else if (is_name(name, "__name__") && v.tag == RT_T_STR) {
             o.v.fn->name = v.v.s->p;
+        } else if (is_name(name, "__code__") && v.tag == RT_T_OBJ && v.v.o->cls == &rt_type_code) {
+            const ntab_ent *fe = ntab_find((const ntab *)v.v.o->extra, rt_name_c("co_flags"));
+            if (fe && fe->v.tag == RT_T_INT) o.v.fn->co_flags = (int32_t)fe->v.v.i;
         }
         return;
     default: no_dict_fail(o, name, &v);

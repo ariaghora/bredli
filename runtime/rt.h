@@ -1149,6 +1149,7 @@ struct rt_gen {
     rt_val code_obj;        /* lazy code object */
     rt_val name_val;        /* __name__ override (RT_T_NONE: derive from name) */
     rt_val qual_val;        /* __qualname__ override (RT_T_NONE: derive from name) */
+    int iter_coro;          /* 1 when created by a @types.coroutine generator (CO_ITERABLE_COROUTINE 0x100) */
 };
 extern rt_class rt_gen_class;
 void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), const char *name);

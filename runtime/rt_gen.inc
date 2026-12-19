@@ -640,7 +640,7 @@ static rt_val gen_prop_code(rt_val *a, int64_t n)
     rt_gen *g = gen_self(a, n, "code");
     if (g->code_obj.tag != RT_T_NONE) return g->code_obj;
     rt_obj *co = rt_obj_new(&rt_type_code, sizeof(rt_obj));
-    int64_t flags = g->base.cls == &rt_agen_class ? 0x200 : g->base.cls == &rt_coro_class ? 0x80 : 0x20;
+    int64_t flags = (g->base.cls == &rt_agen_class ? 0x200 : g->base.cls == &rt_coro_class ? 0x80 : 0x20) | (g->iter_coro ? 0x100 : 0);
     rt_val empty_t = rt_val_tuple(rt_tuple_empty());
     ntab_put((ntab **)&co->extra, rt_name_c("co_name"), gen_cstr(gen_short_name(g->name)));
     ntab_put((ntab **)&co->extra, rt_name_c("co_qualname"), gen_cstr(g->name ? g->name : "?"));
@@ -829,6 +829,10 @@ rt_iter rt_await_iter(rt_val x)
         rt_val f;
         bool bind;
         if (c == &rt_coro_class || c == &aw_class) {
+            it.u.o = x.v.o;
+            return it;
+        }
+        if (c == &rt_gen_class && ((rt_gen *)x.v.o)->iter_coro) {
             it.u.o = x.v.o;
             return it;
         }
