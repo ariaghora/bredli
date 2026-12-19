@@ -52,7 +52,7 @@ static int64_t plain_key_hash(rt_val key)                            /* the same
 
 static rt_set_entry *set_alloc_table(int64_t n)
 {
-    rt_set_entry *t = rt_alloc((size_t)n * sizeof *t);
+    rt_set_entry *t = rt_alloc_kind((size_t)n * sizeof *t, RT_GCK_SET_ENT);
     for (int64_t i = 0; i < n; i++) { t[i].key.tag = RT_SET_NULL; t[i].key.v.i = 0; t[i].hash = 0; }
     return t;
 }
@@ -71,7 +71,7 @@ static const rt_set_ops_t set_ops_table = {
 static rt_set *set_new(int frozen)
 {
     if (!rt_set_ops) rt_set_ops = &set_ops_table;
-    rt_set *s = rt_alloc(sizeof *s);
+    rt_set *s = rt_alloc_kind(sizeof *s, RT_GCK_SET);
     s->fill = 0; s->used = 0; s->mask = SET_MINSIZE - 1;
     s->table = set_alloc_table(SET_MINSIZE);
     s->hash = -1; s->finger = 0; s->frozen = frozen;

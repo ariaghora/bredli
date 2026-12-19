@@ -42,7 +42,7 @@ const rt_name *rt_name_intern(rt_str s)
         if (n->s.len == s.len && (s.len == 0 || memcmp(n->s.p, s.p, (size_t)s.len) == 0)) return n;
         j = (j + 1) & mask;
     }
-    rt_name *n = rt_alloc(sizeof *n);
+    rt_name *n = rt_alloc_kind(sizeof *n, RT_GCK_NAME);
     char *p = rt_alloc_atomic((size_t)s.len + 1);
     if (s.len) memcpy(p, s.p, (size_t)s.len);
     p[s.len] = 0;
@@ -234,7 +234,7 @@ static void ntab_rehash(ntab *t)
     while (ncap < (t->live + 2) * 2) ncap <<= 1;
     ntab_ent *old = t->ent;
     int64_t ocap = t->cap;
-    t->ent = rt_alloc((size_t)ncap * sizeof(ntab_ent));
+    t->ent = rt_alloc_kind((size_t)ncap * sizeof(ntab_ent), RT_GCK_NTAB_ENT);
     t->cap = ncap;
     t->used = 0;
     for (int64_t i = 0; i < ocap; i++) if (old[i].name && old[i].name != &ntab_tomb) ntab_insert_raw(t, old[i].name, old[i].v, old[i].seq);
@@ -244,7 +244,7 @@ void ntab_put(ntab **tp, const rt_name *n, rt_val v)
 {
     ntab *t = *tp;
     if (!t) {
-        t = rt_alloc(sizeof *t);
+        t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         *tp = t;
     }
     if (t->dict) { dict_set_name(t->dict, n, v); return; }
@@ -463,7 +463,7 @@ rt_obj *rt_obj_new(rt_class *c, size_t size)
     if (!obj_roots_done) obj_roots_init();
     class_ready(c);
     if (size < sizeof(rt_obj)) size = sizeof(rt_obj);
-    rt_obj *o = rt_alloc(size);
+    rt_obj *o = size == sizeof(rt_obj) ? rt_alloc_kind(size, RT_GCK_OBJ_PLAIN) : rt_alloc(size);
     o->cls = c;
     if (c->ready & RT_CLS_HAS_DEL) {
         rt_gc_set_finalizer_runner(rt_obj_run_finalizer);
@@ -610,7 +610,7 @@ rt_func *rt_func_new(rt_val (*fn)(rt_val *args, int64_t nargs), const char *name
 
 rt_val rt_bound_new(rt_val self, rt_val fn)
 {
-    rt_bound *b = rt_alloc_uninit(sizeof *b);
+    rt_bound *b = rt_alloc_kind_uninit(sizeof *b, RT_GCK_VALS);
     b->self = self;
     b->fn = fn;
     return rt_val_bound(b);
@@ -722,7 +722,7 @@ rt_val rt_closure_new(rt_val fnv, rt_val env, rt_val defaults, const char *qualn
 {
     const rt_func *base = rt_val_as_func(fnv);
     rt_tuple *d = rt_val_as_tuple(defaults);
-    rt_func *f = rt_alloc(sizeof *f);
+    rt_func *f = rt_alloc_kind(sizeof *f, RT_GCK_FUNC);
     *f = *base;
     f->has_env = 1;
     f->env = env;
@@ -739,7 +739,7 @@ rt_val rt_closure_new(rt_val fnv, rt_val env, rt_val defaults, const char *qualn
         int64_t nk2 = 0;
         if (sg->kwhasdef) for (int32_t i = 0; i < sg->nkwonly; i++) if (sg->kwhasdef[i] == 2) nk2++;
         if (nk2 > 0 && nk2 <= d->len) {                     /* keyword-only defaults evaluated where the closure was made: the last items of the tuple */
-            rt_val *kvals = rt_alloc((size_t)sg->nkwonly * sizeof(rt_val));
+            rt_val *kvals = rt_alloc_kind((size_t)sg->nkwonly * sizeof(rt_val), RT_GCK_VALS);
             int64_t next = d->len - nk2;
             for (int32_t i = 0; i < sg->nkwonly; i++) {
                 if (sg->kwhasdef[i] == 2) kvals[i] = d->items[next++];
@@ -753,7 +753,7 @@ rt_val rt_closure_new(rt_val fnv, rt_val env, rt_val defaults, const char *qualn
     f->ndefaults = npd;
     f->defaults = NULL;
     if (npd > 0) {
-        f->defaults = rt_alloc((size_t)npd * sizeof(rt_val));
+        f->defaults = rt_alloc_kind((size_t)npd * sizeof(rt_val), RT_GCK_VALS);
         for (int64_t i = 0; i < npd; i++) f->defaults[i] = d->items[i];
     }
     return rt_val_func(f);
@@ -1289,8 +1289,7 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
             for (int64_t i = 0; i < cnt; i++) rt_dict_set(d, ntab_key(order[i]->name), order[i]->v);
         }
         if (!t) {
-            t = rt_alloc(sizeof *t);
-            memset(t, 0, sizeof *t);
+            t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
             *tp = t;
         }
         t->dict = d;
@@ -1454,7 +1453,7 @@ static rt_val obj_dict(rt_obj *o)
     }
     if (copy) return rt_val_dict(d);
     if (!t) {
-        t = rt_alloc(sizeof *t);
+        t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         o->extra = t;
     }
     t->dict = d;
@@ -1469,7 +1468,7 @@ static void obj_dict_assign(rt_obj *o, rt_dict *d)
     rt_class *c = o->cls;
     ntab *t = (ntab *)o->extra;
     if (!t) {
-        t = rt_alloc(sizeof *t);
+        t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         o->extra = t;
     }
     if (!cls_has_fields(c) && !obj_hidden_attrs(c)) {

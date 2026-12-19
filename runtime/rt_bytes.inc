@@ -60,7 +60,7 @@ rt_bytes *by_alloc(int64_t len, int64_t cap)
 {
     if (!rt_bytes_ops) rt_bytes_ops = &by_ops_table;
     if (len < 0 || cap < len || cap > BY_MAX) rt_fail("MemoryError", "");
-    rt_bytes *b = rt_alloc(sizeof *b);
+    rt_bytes *b = rt_alloc_kind(sizeof *b, RT_GCK_BYTES);
     b->len = len;
     b->cap = cap;
     b->ro = 0;
@@ -99,7 +99,7 @@ rt_val rt_bytes_lit(const char *p, int64_t n)
     size_t h = (size_t)(((uintptr_t)p >> 3) ^ ((uintptr_t)p >> 13)) & 1023u;
     by_lit_ent *e = &by_lit_cache[h];
     if (e->b && e->p == p && e->n == n) return by_val(RT_T_BYTES, e->b);
-    rt_bytes *b = rt_alloc(sizeof *b);
+    rt_bytes *b = rt_alloc_kind(sizeof *b, RT_GCK_BYTES);
     b->len = n;
     b->cap = n;
     b->ro = 1;
@@ -450,7 +450,7 @@ rt_val rt_bytes_slice(rt_val x, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_b
     if (cnt < 0) cnt = 0;
     if (x.tag == RT_T_MEMVIEW) {
 
-        rt_bytes *v = rt_alloc(sizeof *v);
+        rt_bytes *v = rt_alloc_kind(sizeof *v, RT_GCK_BYTES);
         v->len = cnt;
         v->cap = cnt;
         v->ro = s->ro;

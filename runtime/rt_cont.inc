@@ -4,13 +4,13 @@
 
 rt_list *rt_list_new_cap(int64_t cap)
 {
-    rt_list *l = rt_alloc(sizeof *l);
+    rt_list *l = rt_alloc_kind(sizeof *l, RT_GCK_LIST);
     l->len = 0;
     l->cap = cap > 0 ? cap : 0;
     if (l->cap > RT_MAX_ELEMS) rt_fail("MemoryError", "");
     if (l->cap > 0) {
         l->kind = RT_LIST_VAL;
-        l->u.v = rt_alloc((size_t)l->cap * sizeof(rt_val));
+        l->u.v = rt_alloc_kind((size_t)l->cap * sizeof(rt_val), RT_GCK_VALS);
     } else {
         l->kind = RT_LIST_EMPTY;
         l->u.v = NULL;
@@ -20,7 +20,7 @@ rt_list *rt_list_new_cap(int64_t cap)
 
 rt_list *rt_list_new_int_cap(int64_t cap)
 {
-    rt_list *l = rt_alloc(sizeof *l);
+    rt_list *l = rt_alloc_kind(sizeof *l, RT_GCK_LIST);
     l->len = 0;
     l->cap = cap > 0 ? cap : 0;
     if (l->cap > RT_MAX_ELEMS) rt_fail("MemoryError", "");
@@ -40,7 +40,7 @@ void rt_list_box(rt_list *l)
 {
     if (l->kind == RT_LIST_VAL) return;
     int64_t n = l->len, cap = l->cap;
-    rt_val *nv = cap ? rt_alloc((size_t)cap * sizeof(rt_val)) : NULL;
+    rt_val *nv = cap ? rt_alloc_kind((size_t)cap * sizeof(rt_val), RT_GCK_VALS) : NULL;
     if (l->kind == RT_LIST_INT) {
         const rt_int *src = l->u.i;
         for (int64_t k = 0; k < n; k++) nv[k] = rt_val_int(src[k]);
@@ -69,7 +69,7 @@ static void list_reserve_val(rt_list *l, int64_t need)
     if (need > RT_MAX_ELEMS) rt_fail("MemoryError", "");
     int64_t nc = l->cap < 4 ? 4 : l->cap + l->cap / 2 + 1;
     if (nc < need) nc = need;
-    rt_val *ni = rt_alloc((size_t)nc * sizeof(rt_val));
+    rt_val *ni = rt_alloc_kind((size_t)nc * sizeof(rt_val), RT_GCK_VALS);
     if (l->len > 0) memcpy(ni, l->u.v, (size_t)l->len * sizeof(rt_val));
     l->u.v = ni;
     l->cap = nc;
@@ -342,14 +342,7 @@ rt_tuple *tuple_alloc_uninit(int64_t n)
     if (n < 0 || n > RT_MAX_ELEMS) rt_fail("MemoryError", "");
     if (n == 0) return rt_tuple_empty();
     size_t sz = sizeof(rt_tuple) + (size_t)n * sizeof(rt_val);
-    rt_tuple *t;
-    if (sz <= 128u) {
-        t = rt_alloc_uninit(sz);
-        size_t rem = (16u - (sz & 15u)) & 15u;
-        if (rem) memset((char *)t + sz, 0, rem);
-    } else {
-        t = rt_alloc(sz);
-    }
+    rt_tuple *t = sz <= 128u ? rt_alloc_kind_uninit(sz, RT_GCK_TUPLE) : rt_alloc_kind(sz, RT_GCK_TUPLE);
     t->len = n;
     t->py_hash = -1;
     return t;
@@ -386,7 +379,7 @@ static rt_tuple *rt_empty_tuple;
 rt_tuple *rt_tuple_empty(void)
 {
     if (!rt_empty_tuple) {
-        rt_empty_tuple = rt_alloc(sizeof(rt_tuple));
+        rt_empty_tuple = rt_alloc_kind(sizeof(rt_tuple), RT_GCK_TUPLE);
         rt_empty_tuple->len = 0;
         rt_empty_tuple->py_hash = -1;
         rt_gc_add_root(&rt_empty_tuple, sizeof rt_empty_tuple);
@@ -522,7 +515,7 @@ void dict_alloc(rt_dict *d, int64_t sz)                  /* sz: power of two >= 
     if (sz > ((int64_t)1 << 30)) rt_fail("MemoryError", "");
     d->mask = sz - 1;
     d->cap = sz * 2 / 3;
-    d->ent = rt_alloc((size_t)d->cap * sizeof(rt_dict_entry));
+    d->ent = rt_alloc_kind((size_t)d->cap * sizeof(rt_dict_entry), RT_GCK_DICT_ENT);
     d->idx = rt_alloc_atomic((size_t)sz * sizeof(int32_t));
     memset(d->idx, 0xFF, (size_t)sz * sizeof(int32_t));        /* -1: empty */
     d->nent = 0;
@@ -530,7 +523,7 @@ void dict_alloc(rt_dict *d, int64_t sz)                  /* sz: power of two >= 
 
 rt_dict *rt_dict_new_cap(int64_t n)
 {
-    rt_dict *d = rt_alloc(sizeof *d);
+    rt_dict *d = rt_alloc_kind(sizeof *d, RT_GCK_DICT);
     if (n <= 0) return d;
     int64_t sz = 8;
     while (sz * 2 / 3 < n) sz <<= 1;
@@ -715,7 +708,7 @@ void rt_dict_delete(rt_dict *d, rt_val key)
 
 static rt_val make_view(rt_dict *d, int kind)
 {
-    rt_view *w = rt_alloc(sizeof *w);
+    rt_view *w = rt_alloc_kind_uninit(sizeof *w, RT_GCK_VIEW);
     w->d = d;
     w->kind = kind;
     rt_val v;

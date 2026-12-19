@@ -127,6 +127,8 @@ typedef union gc_large {
         size_t size;
         uint8_t atomic;
         uint8_t mark;
+        uint8_t kind;
+        uint8_t dirty;
     } h;
     max_align_t align;
     char pad[32];
@@ -140,6 +142,7 @@ typedef struct {
 typedef struct {
     const char *base;
     size_t size;
+    uint8_t kind;
 } gc_mark_item;
 
 typedef struct {
@@ -452,20 +455,21 @@ void rt_gc_mark_subclasses_del(rt_class *base)
 
 /* ---------- marking ---------- */
 
-static void gc_mark_push_grow(const char *base, size_t size);
+static void gc_mark_push_grow(const char *base, size_t size, uint8_t kind);
 
-static inline void gc_mark_push(const char *base, size_t size)
+static inline void gc_mark_push(const char *base, size_t size, uint8_t kind)
 {
     if (gc_mstack_len < gc_mstack_cap) {
         gc_mstack[gc_mstack_len].base = base;
         gc_mstack[gc_mstack_len].size = size;
+        gc_mstack[gc_mstack_len].kind = kind;
         gc_mstack_len++;
         return;
     }
-    gc_mark_push_grow(base, size);
+    gc_mark_push_grow(base, size, kind);
 }
 
-static void gc_mark_push_grow(const char *base, size_t size)
+static void gc_mark_push_grow(const char *base, size_t size, uint8_t kind)
 {
     size_t nc = gc_mstack_cap ? gc_mstack_cap * 2 : 1024;
     gc_mark_item *nm = realloc(gc_mstack, nc * sizeof *nm);
@@ -477,6 +481,7 @@ static void gc_mark_push_grow(const char *base, size_t size)
     gc_mstack_cap = nc;
     gc_mstack[gc_mstack_len].base = base;
     gc_mstack[gc_mstack_len].size = size;
+    gc_mstack[gc_mstack_len].kind = kind;
     gc_mstack_len++;
 }
 
@@ -513,6 +518,24 @@ static inline size_t gc_page_slot_idx(const gc_page *p, uintptr_t addr)
     return (size_t)(((uint64_t)(off >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
 }
 
+static inline uint8_t gc_get_slot_kind(const gc_page *p, size_t idx)
+{
+    uint8_t b = p->h.u.sc.kinds[idx >> 1];
+    return (uint8_t)((idx & 1u) ? (b >> 4) : (b & 0x0Fu));
+}
+
+static inline void gc_set_slot_kind(gc_page *p, const void *ptr, uint8_t kind)
+{
+    size_t idx = gc_page_slot_idx(p, (uintptr_t)ptr);
+    uint8_t *kp = &p->h.u.sc.kinds[idx >> 1];
+    if (idx & 1u) *kp = (uint8_t)((*kp & 0x0Fu) | (uint8_t)(kind << 4));
+    else *kp = (uint8_t)((*kp & 0xF0u) | kind);
+    if (p->h.uniform_kind != kind) {
+        if (p->h.uniform_kind == 0xFEu) p->h.uniform_kind = kind;
+        else p->h.uniform_kind = 0xFFu;
+    }
+}
+
 static inline void gc_mark_small(gc_page *p, uintptr_t addr)
 {
     size_t idx = gc_page_slot_idx(p, addr);
@@ -543,7 +566,7 @@ static void gc_mark_large(uintptr_t addr)
         if (addr >= base && addr < base + l->h.size) {
             if (!l->h.mark) {
                 l->h.mark = 1;
-                if (!l->h.atomic) gc_mark_push((const char *)base, l->h.size);
+                if (!l->h.atomic) gc_mark_push((const char *)base, l->h.size, l->h.kind);
             }
         }
     }
@@ -679,11 +702,172 @@ static void gc_scan_range(const void *base, size_t size)
     }
 }
 
-static void gc_scan_page_slots(gc_page *p)
+typedef struct {
+    uintptr_t lo;
+    uintptr_t span;
+    uintptr_t fbase;
+    uintptr_t fspan;
+    const uint64_t *fbits;
+    uintptr_t lmin;
+    uintptr_t lspan;
+    int flat;
+} gc_scan_ctx;
+
+static inline void gc_init_scan_ctx(gc_scan_ctx *c)
+{
+    uintptr_t lo = gc_min_addr;
+    c->lo = lo;
+    c->span = gc_max_addr > lo ? gc_max_addr - lo : 0u;
+    c->fbase = gc_flat_base;
+    c->fspan = gc_flat_span;
+    c->fbits = gc_flat_bits;
+    c->lmin = gc_large_min;
+    c->lspan = (gc_nlarge > 0 && gc_large_max > gc_large_min) ? gc_large_max - gc_large_min : 0u;
+    c->flat = gc_flat_complete;
+}
+
+static inline void gc_mark_word_ctx(const gc_scan_ctx *c, uintptr_t w)
+{
+    if (w - c->lo >= c->span) return;
+    if (c->flat) {
+        uintptr_t foff = w - c->fbase;
+        if (foff < c->fspan) {
+            size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
+            if ((c->fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+                gc_page *gp = (gc_page *)(w & ~(uintptr_t)(GC_PAGE_TOTAL - 1u));
+                size_t poff = (size_t)(w & (GC_PAGE_TOTAL - 1u));
+                if (poff >= GC_PAGE_BASE_OFF && poff < gp->h.end_off) {
+                    gc_mark_small(gp, w);
+                }
+                return;
+            }
+        }
+        if (c->lspan && (w - c->lmin) < c->lspan) gc_mark_large(w);
+        return;
+    }
+    gc_mark_ptr(w);
+}
+
+static inline void gc_mark_val_ctx(const gc_scan_ctx *c, rt_val v)
+{
+    if ((unsigned)(v.tag - RT_T_STR) <= (unsigned)(RT_T_COMPLEX - RT_T_STR)) {
+        gc_mark_word_ctx(c, (uintptr_t)v.v.s);
+    }
+}
+
+static inline void gc_scan_obj_exact(const gc_scan_ctx *c, const void *ptr, size_t sz, uint8_t kind)
+{
+    switch (kind) {
+    case RT_GCK_STR_BOX:
+        gc_mark_word_ctx(c, (uintptr_t)((const rt_str_box *)ptr)->s.p);
+        return;
+    case RT_GCK_VALS: {
+        size_t nv = sz / sizeof(rt_val);
+        const rt_val *vs = (const rt_val *)ptr;
+        for (size_t i = 0; i < nv; i++) gc_mark_val_ctx(c, vs[i]);
+        return;
+    }
+    case RT_GCK_TUPLE: {
+        const rt_tuple *t = (const rt_tuple *)ptr;
+        int64_t n = t->len;
+        for (int64_t i = 0; i < n; i++) gc_mark_val_ctx(c, t->items[i]);
+        return;
+    }
+    case RT_GCK_LIST:
+        gc_mark_word_ctx(c, (uintptr_t)((const rt_list *)ptr)->u.v);
+        return;
+    case RT_GCK_DICT: {
+        const rt_dict *d = (const rt_dict *)ptr;
+        gc_mark_word_ctx(c, (uintptr_t)d->ent);
+        gc_mark_word_ctx(c, (uintptr_t)d->idx);
+        return;
+    }
+    case RT_GCK_DICT_ENT: {
+        size_t ne = sz / sizeof(rt_dict_entry);
+        const rt_dict_entry *es = (const rt_dict_entry *)ptr;
+        for (size_t i = 0; i < ne; i++) {
+            gc_mark_val_ctx(c, es[i].key);
+            gc_mark_val_ctx(c, es[i].value);
+        }
+        return;
+    }
+    case RT_GCK_SET:
+        gc_mark_word_ctx(c, (uintptr_t)((const rt_set *)ptr)->table);
+        return;
+    case RT_GCK_SET_ENT: {
+        size_t ne = sz / sizeof(rt_set_entry);
+        const rt_set_entry *es = (const rt_set_entry *)ptr;
+        for (size_t i = 0; i < ne; i++) gc_mark_val_ctx(c, es[i].key);
+        return;
+    }
+    case RT_GCK_NTAB: {
+        const ntab *t = (const ntab *)ptr;
+        gc_mark_word_ctx(c, (uintptr_t)t->ent);
+        gc_mark_word_ctx(c, (uintptr_t)t->dict);
+        return;
+    }
+    case RT_GCK_NTAB_ENT: {
+        size_t ne = sz / sizeof(ntab_ent);
+        const ntab_ent *es = (const ntab_ent *)ptr;
+        for (size_t i = 0; i < ne; i++) {
+            gc_mark_word_ctx(c, (uintptr_t)es[i].name);
+            gc_mark_val_ctx(c, es[i].v);
+        }
+        return;
+    }
+    case RT_GCK_OBJ_PLAIN: {
+        const rt_obj *o = (const rt_obj *)ptr;
+        gc_mark_word_ctx(c, (uintptr_t)o->cls);
+        gc_mark_word_ctx(c, (uintptr_t)o->extra);
+        return;
+    }
+    case RT_GCK_FUNC: {
+        const rt_func *f = (const rt_func *)ptr;
+        gc_mark_word_ctx(c, (uintptr_t)f->name);
+        gc_mark_word_ctx(c, (uintptr_t)f->defaults);
+        gc_mark_word_ctx(c, (uintptr_t)f->pnames);
+        gc_mark_val_ctx(c, f->env);
+        gc_mark_word_ctx(c, (uintptr_t)f->sig);
+        return;
+    }
+    case RT_GCK_VIEW:
+        gc_mark_word_ctx(c, (uintptr_t)((const rt_view *)ptr)->d);
+        return;
+    case RT_GCK_BYTES: {
+        const rt_bytes *b = (const rt_bytes *)ptr;
+        gc_mark_word_ctx(c, (uintptr_t)b->p);
+        gc_mark_word_ctx(c, (uintptr_t)b->owner);
+        return;
+    }
+    case RT_GCK_NAME:
+        gc_mark_word_ctx(c, (uintptr_t)((const rt_name *)ptr)->s.p);
+        return;
+    default:
+        gc_scan_range(ptr, sz);
+        return;
+    }
+}
+
+static void gc_scan_page_slots(const gc_scan_ctx *ctx, gc_page *p)
 {
     size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
     size_t slot_sz = p->h.slot_size;
     const char *base = p->h.base;
+    uint8_t uk = p->h.uniform_kind;
+    if (uk < 16u) {
+        for (size_t w = 0; w < nwords; w++) {
+            uint64_t todo = p->h.bits[w].mark & ~p->h.u.sc.scanned[w];
+            if (!todo) continue;
+            p->h.u.sc.scanned[w] |= todo;
+            size_t wbase = w << 6;
+            while (todo) {
+                unsigned b = gc_ctz64(todo);
+                todo &= todo - 1u;
+                gc_scan_obj_exact(ctx, base + (wbase + b) * slot_sz, slot_sz, uk);
+            }
+        }
+        return;
+    }
     for (size_t w = 0; w < nwords; w++) {
         uint64_t todo = p->h.bits[w].mark & ~p->h.u.sc.scanned[w];
         if (!todo) continue;
@@ -692,24 +876,28 @@ static void gc_scan_page_slots(gc_page *p)
         while (todo) {
             unsigned b = gc_ctz64(todo);
             todo &= todo - 1u;
-            gc_scan_range(base + (wbase + b) * slot_sz, slot_sz);
+            size_t idx = wbase + b;
+            gc_scan_obj_exact(ctx, base + idx * slot_sz, slot_sz, gc_get_slot_kind(p, idx));
         }
     }
 }
 
 static void gc_drain_marks(void)
 {
+    gc_scan_ctx ctx;
+    gc_init_scan_ctx(&ctx);
+    if (ctx.span == 0u) return;
     for (;;) {
         while (gc_pq_head != gc_pq_tail || gc_mstack_len > 0) {
             while (gc_pq_head != gc_pq_tail) {
                 gc_page *p = gc_pq[gc_pq_head & gc_pq_mask];
                 gc_pq_head++;
                 p->h.on_queue = 0;
-                gc_scan_page_slots(p);
+                gc_scan_page_slots(&ctx, p);
             }
             while (gc_mstack_len > 0) {
                 gc_mark_item it = gc_mstack[--gc_mstack_len];
-                gc_scan_range(it.base, it.size);
+                gc_scan_obj_exact(&ctx, it.base, it.size, it.kind);
             }
         }
         if (!gc_pq_overflow && !gc_mark_overflow) break;
@@ -718,10 +906,10 @@ static void gc_drain_marks(void)
         for (gc_page *p = gc_all_pages; p; p = p->h.next_all) {
             if (p->h.atomic) continue;
             p->h.on_queue = 0;
-            gc_scan_page_slots(p);
+            gc_scan_page_slots(&ctx, p);
         }
         for (gc_large *l = gc_large_list; l; l = l->h.next) {
-            if (!l->h.atomic && l->h.mark) gc_scan_range((const char *)(l + 1), l->h.size);
+            if (!l->h.atomic && l->h.mark) gc_scan_obj_exact(&ctx, (const char *)(l + 1), l->h.size, l->h.kind);
         }
     }
 }
@@ -1096,6 +1284,7 @@ static gc_page *gc_new_page(size_t cls_idx, int atomic)
     p->h.inv_slot8 = (uint32_t)((((uint64_t)1 << 24) + slot8 - 1u) / slot8);
     p->h.cls_idx = (uint8_t)cls_idx;
     p->h.atomic = (uint8_t)atomic;
+    p->h.uniform_kind = 0xFEu;
     p->h.next_all = gc_all_pages;
     gc_all_pages = p;
     gc_npages++;
@@ -1117,7 +1306,7 @@ static inline void gc_zero_slot(void *p, size_t c)
     }
 }
 
-static void *gc_refill(size_t cls_idx, int atomic, int zero)
+static void *gc_refill(size_t cls_idx, int atomic, int zero, uint8_t kind)
 {
     if (!rt_gc_shutdown_hook) rt_gc_shutdown_hook = rt_gc_shutdown;
     gc_bin *b = &gc_bins[atomic][cls_idx];
@@ -1151,15 +1340,19 @@ static void *gc_refill(size_t cls_idx, int atomic, int zero)
     if (b->fl) {
         void *r = b->fl;
         b->fl = *(void **)r;
-        if (!atomic && zero) gc_zero_slot(r, cls_idx);
+        if (!atomic) {
+            if (zero) gc_zero_slot(r, cls_idx);
+            if (kind != 0 || b->cur_page->h.uniform_kind != 0) gc_set_slot_kind(b->cur_page, r, kind);
+        }
         return r;
     }
     void *r = b->bump_cur;
     b->bump_cur += gc_class_size[cls_idx];
+    if (!atomic && (kind != 0 || b->cur_page->h.uniform_kind != 0)) gc_set_slot_kind(b->cur_page, r, kind);
     return r;
 }
 
-static void *gc_alloc_large(size_t n, int atomic)
+static void *gc_alloc_large(size_t n, int atomic, uint8_t kind)
 {
     if (!rt_gc_shutdown_hook) rt_gc_shutdown_hook = rt_gc_shutdown;
     if (n > SIZE_MAX - sizeof(gc_large)) rt_fail("MemoryError", "");
@@ -1187,6 +1380,8 @@ static void *gc_alloc_large(size_t n, int atomic)
     l->h.size = alloc_n;
     l->h.atomic = (uint8_t)atomic;
     l->h.mark = 0;
+    l->h.kind = kind;
+    l->h.dirty = 0;
     gc_large_list = l;
     gc_nlarge++;
     uintptr_t base = (uintptr_t)(l + 1);
@@ -1212,16 +1407,18 @@ void *rt_alloc(size_t n)
         if (p) {
             b->fl = *(void **)p;
             gc_zero_slot(p, c);
+            if (b->cur_page->h.uniform_kind != 0) gc_set_slot_kind(b->cur_page, p, 0);
             return p;
         }
         if (b->bump_cur < b->bump_end) {
             p = b->bump_cur;
             b->bump_cur += gc_class_size[c];
+            if (b->cur_page->h.uniform_kind != 0) gc_set_slot_kind(b->cur_page, p, 0);
             return p;
         }
-        return gc_refill(c, 0, 1);
+        return gc_refill(c, 0, 1, 0);
     }
-    return gc_alloc_large(n, 0);
+    return gc_alloc_large(n, 0, 0);
 }
 
 void *rt_alloc_uninit(size_t n)
@@ -1232,16 +1429,63 @@ void *rt_alloc_uninit(size_t n)
         void *p = b->fl;
         if (p) {
             b->fl = *(void **)p;
+            if (b->cur_page->h.uniform_kind != 0) gc_set_slot_kind(b->cur_page, p, 0);
             return p;
         }
         if (b->bump_cur < b->bump_end) {
             p = b->bump_cur;
             b->bump_cur += gc_class_size[c];
+            if (b->cur_page->h.uniform_kind != 0) gc_set_slot_kind(b->cur_page, p, 0);
             return p;
         }
-        return gc_refill(c, 0, 0);
+        return gc_refill(c, 0, 0, 0);
     }
-    return gc_alloc_large(n, 0);
+    return gc_alloc_large(n, 0, 0);
+}
+
+void *rt_alloc_kind(size_t n, uint8_t kind)
+{
+    if (n <= GC_SMALL_MAX) {
+        size_t c = gc_size_class(n, 0);
+        gc_bin *b = &gc_bins[0][c];
+        void *p = b->fl;
+        if (p) {
+            b->fl = *(void **)p;
+            gc_zero_slot(p, c);
+            gc_set_slot_kind(b->cur_page, p, kind);
+            return p;
+        }
+        if (b->bump_cur < b->bump_end) {
+            p = b->bump_cur;
+            b->bump_cur += gc_class_size[c];
+            gc_set_slot_kind(b->cur_page, p, kind);
+            return p;
+        }
+        return gc_refill(c, 0, 1, kind);
+    }
+    return gc_alloc_large(n, 0, kind);
+}
+
+void *rt_alloc_kind_uninit(size_t n, uint8_t kind)
+{
+    if (n <= GC_SMALL_MAX) {
+        size_t c = gc_size_class(n, 0);
+        gc_bin *b = &gc_bins[0][c];
+        void *p = b->fl;
+        if (p) {
+            b->fl = *(void **)p;
+            gc_set_slot_kind(b->cur_page, p, kind);
+            return p;
+        }
+        if (b->bump_cur < b->bump_end) {
+            p = b->bump_cur;
+            b->bump_cur += gc_class_size[c];
+            gc_set_slot_kind(b->cur_page, p, kind);
+            return p;
+        }
+        return gc_refill(c, 0, 0, kind);
+    }
+    return gc_alloc_large(n, 0, kind);
 }
 
 void *rt_alloc_atomic(size_t n)
@@ -1259,7 +1503,7 @@ void *rt_alloc_atomic(size_t n)
             b->bump_cur += gc_class_size[c];
             return p;
         }
-        return gc_refill(c, 1, 0);
+        return gc_refill(c, 1, 0, 0);
     }
-    return gc_alloc_large(n, 1);
+    return gc_alloc_large(n, 1, 0);
 }

@@ -505,8 +505,28 @@ rt_int rt_num_to_int(rt_num);               /* float: truncation rules of rt_flo
  * Error texts follow CPython 3.12+ wording; every failure is rt_fail(`Class`, text), exit 1. Containers hold rt_val elements. */
 
 /* ---------- memory and errors ---------- */
+enum {
+    RT_GCK_CONSERVATIVE = 0,
+    RT_GCK_STR_BOX      = 1,
+    RT_GCK_VALS         = 2,
+    RT_GCK_TUPLE        = 3,
+    RT_GCK_LIST         = 4,
+    RT_GCK_DICT         = 5,
+    RT_GCK_DICT_ENT     = 6,
+    RT_GCK_SET          = 7,
+    RT_GCK_SET_ENT      = 8,
+    RT_GCK_NTAB         = 9,
+    RT_GCK_NTAB_ENT     = 10,
+    RT_GCK_OBJ_PLAIN    = 11,
+    RT_GCK_FUNC         = 12,
+    RT_GCK_VIEW         = 13,
+    RT_GCK_BYTES        = 14,
+    RT_GCK_NAME         = 15
+};
 void *rt_alloc(size_t n);                                               /* GC-managed, 16 byte aligned, zeroed, scannable for pointers */
 void *rt_alloc_uninit(size_t n);                                        /* GC-managed, 16 byte aligned, scannable, caller initializes every word before next GC */
+void *rt_alloc_kind(size_t n, uint8_t kind);                            /* GC-managed, 16 byte aligned, zeroed, exact-traced by RT_GCK_* kind */
+void *rt_alloc_kind_uninit(size_t n, uint8_t kind);                     /* GC-managed, 16 byte aligned, uninitialized, exact-traced by RT_GCK_* kind */
 void *rt_alloc_atomic(size_t n);                                        /* GC-managed, 16 byte aligned, contents unspecified, pointer-free */
 void rt_gc_set_stack_base(const void *p);                               /* stack base for conservative scanning (called at main entry) */
 void rt_run_main(void (*fn)(int, char **), int argc, char **argv);      /* run main body in a child stack frame below stack_base */

@@ -148,10 +148,9 @@ rt_bool rt_val_isinstance_kind(rt_val v, int kind)
 
 rt_val rt_val_str(rt_str s)
 {
-    rt_str_box *p = rt_alloc_uninit(sizeof *p);
+    rt_str_box *p = rt_alloc_kind_uninit(sizeof *p, RT_GCK_STR_BOX);
     p->s = s;
     p->py_hash = -1;
-    if (sizeof *p < 32u) memset((char *)p + sizeof *p, 0, 32u - sizeof *p);
     rt_val v;
     v.tag = RT_T_STR;
     v.v.s = &p->s;
