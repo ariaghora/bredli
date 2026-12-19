@@ -377,6 +377,11 @@ ld_expand_dynamic :: proc(mi: int) {
 	rw_dyn_body = true
 	mark := len(ld_pre)
 	body := make([dynamic]u32, 0, 16)
+	if mi > 0 {
+		mpos := nodes[ld_modules[mi].root].pos
+		mk := node_add(Node{kind = .Call, pos = mpos, a = node_add(Node{kind = .Name, pos = mpos, a = intern("__canopy_mkmod")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = mpos, a = intern(ld_shown_name(mi))})})})
+		append(&body, node_add(Node{kind = .Expr_Stmt, pos = mpos, a = mk}))
+	}
 	ld_emit_self_replaced_meta(mi, &body)
 	for stmt, i in list_get(nodes[ld_modules[mi].root].a) {
 		ld_modules[mi].progress = i
