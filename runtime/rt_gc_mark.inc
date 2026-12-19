@@ -564,7 +564,7 @@ static void gc_mark_runtime_roots(int is_major)
         gc_dirty_mod_roots_len = 0;
         for (size_t i = 0; i < gc_mod_roots_len; i++) {
             rt_gc_mod_roots *m = gc_mod_roots[i];
-            m->dirty = 0;
+            if (m->dirty) m->dirty = 0;
             for (size_t j = 0; j < m->nents; j++) {
                 gc_scan_range(m->ents[j].addr, m->ents[j].size);
             }
@@ -588,7 +588,7 @@ static void gc_mark_runtime_roots(int is_major)
             gc_dirty_classes_len = 0;
             for (size_t i = 0; i < gc_nstatic_classes; i++) {
                 rt_class *c = gc_static_classes[i];
-                c->ready &= ~RT_CLS_GC_DIRTY;
+                if (c->ready & RT_CLS_GC_DIRTY) c->ready &= ~RT_CLS_GC_DIRTY;
                 gc_scan_static_class(&ctx, c);
             }
         } else {
@@ -599,38 +599,87 @@ static void gc_mark_runtime_roots(int is_major)
             }
             gc_dirty_classes_len = 0;
         }
-        /* Dirty-tracked per-callsite IC tables */
+        /* Dirty-tracked & live-tracked per-callsite IC tables (never fault untouched BSS IC pages) */
         if (gc_ic_epoch_ptr) {
             uint64_t ep = *gc_ic_epoch_ptr;
             if (is_major || gc_dirty_aic_overflow) {
                 gc_dirty_aic_overflow = 0;
                 gc_dirty_aic_len = 0;
-                for (size_t i = 0; i < gc_aic_len; i++) gc_scan_aic_one(&ctx, &gc_aic_tab[i], ep);
+                if (!gc_live_aic_overflow) {
+                    for (size_t i = 0; i < gc_live_aic_len; i++) {
+                        rt_attr_ic *ic = gc_live_aic[i];
+                        if (ic->e[0]._pad & 2u) ic->e[0]._pad &= (uint16_t)~2u;
+                        gc_scan_aic_one(&ctx, ic, ep);
+                    }
+                } else {
+                    for (size_t i = 0; i < gc_aic_len; i++) {
+                        if (gc_aic_tab[i].e[0]._pad & 2u) gc_aic_tab[i].e[0]._pad &= (uint16_t)~2u;
+                        gc_scan_aic_one(&ctx, &gc_aic_tab[i], ep);
+                    }
+                }
             } else {
-                for (size_t i = 0; i < gc_dirty_aic_len; i++) gc_scan_aic_one(&ctx, gc_dirty_aic[i], ep);
+                for (size_t i = 0; i < gc_dirty_aic_len; i++) {
+                    rt_attr_ic *ic = gc_dirty_aic[i];
+                    ic->e[0]._pad &= (uint16_t)~2u;
+                    gc_scan_aic_one(&ctx, ic, ep);
+                }
                 gc_dirty_aic_len = 0;
             }
             if (is_major || gc_dirty_cic_overflow) {
                 gc_dirty_cic_overflow = 0;
                 gc_dirty_cic_len = 0;
-                for (size_t i = 0; i < gc_cic_len; i++) gc_scan_cic_one(&ctx, &gc_cic_tab[i], ep);
+                if (!gc_live_cic_overflow) {
+                    for (size_t i = 0; i < gc_live_cic_len; i++) {
+                        rt_call_ic *ic = gc_live_cic[i];
+                        if (ic->e[0]._pad & 2u) ic->e[0]._pad &= ~2u;
+                        gc_scan_cic_one(&ctx, ic, ep);
+                    }
+                } else {
+                    for (size_t i = 0; i < gc_cic_len; i++) {
+                        if (gc_cic_tab[i].e[0]._pad & 2u) gc_cic_tab[i].e[0]._pad &= ~2u;
+                        gc_scan_cic_one(&ctx, &gc_cic_tab[i], ep);
+                    }
+                }
             } else {
-                for (size_t i = 0; i < gc_dirty_cic_len; i++) gc_scan_cic_one(&ctx, gc_dirty_cic[i], ep);
+                for (size_t i = 0; i < gc_dirty_cic_len; i++) {
+                    rt_call_ic *ic = gc_dirty_cic[i];
+                    ic->e[0]._pad &= ~2u;
+                    gc_scan_cic_one(&ctx, ic, ep);
+                }
                 gc_dirty_cic_len = 0;
             }
             if (is_major || gc_dirty_sic_overflow) {
                 gc_dirty_sic_overflow = 0;
                 gc_dirty_sic_len = 0;
-                for (size_t i = 0; i < gc_sic_len; i++) gc_scan_sic_one(&ctx, &gc_sic_tab[i], ep);
+                if (!gc_live_sic_overflow) {
+                    for (size_t i = 0; i < gc_live_sic_len; i++) {
+                        rt_setattr_ic *ic = gc_live_sic[i];
+                        if (ic->e[0]._pad & 2u) ic->e[0]._pad &= (uint16_t)~2u;
+                        gc_scan_sic_one(&ctx, ic, ep);
+                    }
+                } else {
+                    for (size_t i = 0; i < gc_sic_len; i++) {
+                        if (gc_sic_tab[i].e[0]._pad & 2u) gc_sic_tab[i].e[0]._pad &= (uint16_t)~2u;
+                        gc_scan_sic_one(&ctx, &gc_sic_tab[i], ep);
+                    }
+                }
             } else {
-                for (size_t i = 0; i < gc_dirty_sic_len; i++) gc_scan_sic_one(&ctx, gc_dirty_sic[i], ep);
+                for (size_t i = 0; i < gc_dirty_sic_len; i++) {
+                    rt_setattr_ic *ic = gc_dirty_sic[i];
+                    ic->e[0]._pad &= (uint16_t)~2u;
+                    gc_scan_sic_one(&ctx, ic, ep);
+                }
                 gc_dirty_sic_len = 0;
             }
         }
     } else {
+        for (size_t i = 0; i < gc_dirty_classes_len; i++) gc_dirty_classes[i]->ready &= ~RT_CLS_GC_DIRTY;
         gc_dirty_classes_len = 0;
+        for (size_t i = 0; i < gc_dirty_aic_len; i++) gc_dirty_aic[i]->e[0]._pad &= (uint16_t)~2u;
         gc_dirty_aic_len = 0;
+        for (size_t i = 0; i < gc_dirty_cic_len; i++) gc_dirty_cic[i]->e[0]._pad &= ~2u;
         gc_dirty_cic_len = 0;
+        for (size_t i = 0; i < gc_dirty_sic_len; i++) gc_dirty_sic[i]->e[0]._pad &= (uint16_t)~2u;
         gc_dirty_sic_len = 0;
     }
     /* Optional runtime subsystem root callbacks (registered lazily on first use) */
@@ -811,7 +860,7 @@ static void gc_scan_remembered(const gc_scan_ctx *ctx)
         gc_page *p = gc_rem_pages[i];
         uint64_t cards = p->h.dirty_cards;
         p->h.dirty_cards = 0;
-        p->h.wb_skip = ~p->h.old_cards;
+        p->h.wb_skip = (p->h.pool == 0 && p->h.has_old) ? 0ULL : ~0ULL;
         p->h.on_rem = 0;
         if (p->h.pool != 0 || !cards || !p->h.has_old) continue;
         size_t slot_sz = p->h.slot_size;

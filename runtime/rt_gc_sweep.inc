@@ -17,7 +17,6 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             p->h.on_queue = 0;
             p->h.on_rem = 0;
             p->h.dirty_cards = 0;
-            p->h.old_cards = 0;
             p->h.wb_skip = ~0ULL;
             p->h.has_old = 0;
             p->h.has_cons_old = 0;
@@ -190,31 +189,13 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
             if (!p->h.atomic) {
                 p->h.on_queue = 0;
-                uint64_t oc = 0;
-                size_t ssz = p->h.slot_size;
-                int is_p0 = (p->h.pool == 0);
                 for (size_t w = 0; w < nwords; w++) {
                     uint64_t m = p->h.bits[w].mark;
                     p->h.bits[w].alloc = m;
                     p->h.u.sc.scanned[w] = m;
-                    if (m) {
-                        live += gc_popcount64(m);
-                        if (is_p0) {
-                            uint64_t tmp = m;
-                            size_t wb = w << 6;
-                            while (tmp) {
-                                unsigned b = gc_ctz64(tmp);
-                                tmp &= tmp - 1u;
-                                size_t off0 = GC_PAGE_BASE_OFF + (wb + b) * ssz;
-                                unsigned c0 = (unsigned)(off0 >> 8);
-                                unsigned c1 = (unsigned)((off0 + ssz - 1u) >> 8);
-                                oc |= (~0ULL >> (63u - (c1 - c0))) << c0;
-                            }
-                        }
-                    }
+                    if (m) live += gc_popcount64(m);
                 }
-                p->h.old_cards = oc;
-                p->h.wb_skip = ~oc;
+                p->h.wb_skip = (p->h.pool == 0 && live > 0) ? 0ULL : ~0ULL;
                 p->h.has_cons_old = (p->h.pool == 2 && live > 0) ? 1 : 0;
             } else {
                 for (size_t w = 0; w < nwords; w++) {
@@ -261,7 +242,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             live_bytes += live * p->h.slot_size;
             if ((uintptr_t)p->h.base < new_min) new_min = (uintptr_t)p->h.base;
             if ((uintptr_t)p->h.end > new_max) new_max = (uintptr_t)p->h.end;
-            if (live < p->h.nslots) {
+            if (p->h.pool == 0 ? (live * 4u < (size_t)p->h.nslots * 3u) : (live < p->h.nslots)) {
                 uint8_t a = p->h.pool, c = p->h.cls_idx;
                 if (live * 2u < p->h.nslots) {
                     p->h.next_avail = gc_avail[a][c];
