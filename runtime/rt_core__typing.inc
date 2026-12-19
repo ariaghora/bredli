@@ -1729,6 +1729,17 @@ static void typ_init_classes(void)
     rt_class_init(&typ_forwardref_cls);
     typ_set_mod(&typ_forwardref_cls, "annotationlib");
     io_set_prop(&typ_forwardref_cls, "__forward_code__", &typf_fref_code);
+    {
+        static const char *const fref_slot_names[] = {
+            "__forward_is_argument__", "__forward_is_class__", "__forward_module__", "__weakref__",
+            "__arg__", "__globals__", "__extra_names__", "__code__", "__ast_node__", "__cell__",
+            "__owner__", "__stringifier_dict__", "__resolved_str_cache__",
+        };
+        rt_tuple *st = rt_tuple_new((int64_t)(sizeof fref_slot_names / sizeof fref_slot_names[0]));
+        for (size_t i = 0; i < sizeof fref_slot_names / sizeof fref_slot_names[0]; i++)
+            st->items[i] = cstr_val(fref_slot_names[i]);
+        ntab_put((ntab **)&typ_forwardref_cls.extra, rt_name_c("__slots__"), rt_val_tuple(st));
+    }
 
     rt_val amod = rt_mod_new((rt_str){ "annotationlib", 13 });
     rt_class_init(&itl_ns_class);
