@@ -3576,6 +3576,9 @@ em_call :: proc(n: Node) -> string {
 	case .Mod_New:
 		name := intern_get(nodes[args[0]].a)
 		return em_temp(TY_VALUE, fmt.tprintf("rt_mod_register(RT_STR(%s))", emf_c_lit(name)))
+	case .Cls_Set_Names:
+		cls_v := em_lower(args[0])
+		return em_temp(TY_NONE, fmt.tprintf("(rt_class_set_names(%s), 0)", em_box(cls_v, nodes[args[0]].type)))
 	case .Aiter:
 		a0 := em_box(em_lower(args[0]), nodes[args[0]].type)
 		return em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method(%s, \"__aiter__\", NULL, 0)", a0))

@@ -461,6 +461,7 @@ Builtin :: enum u8 {
 	Map, // the name `map`: the class value, and map(f, it, ...) a call of it (runtime/rt_core_itertools.inc)
 	Filter, // the name `filter`: the class value, and filter(f, it) a call of it (runtime/rt_core_itertools.inc)
 	Open, // the builtin `open(...)`: native _io.open (runtime/rt_core_io.inc)
+	Cls_Set_Names, // internal: `__canopy_set_names(cls)` invokes __set_name__ on descriptor class attributes of a static class
 	Cls_Prepare, // hidden `__canopy_prepare(meta, name, bases, **kw)` for PEP 3115 metaclass __prepare__
 	Cls_Ns_Req, // hidden `__canopy_ns_req(ns, key)` for class-body LOAD_NAME with no enclosing binding
 	Cls_Ns_Set, // hidden `__canopy_ns_set(ns, key, val)` for class-body walrus store into ns

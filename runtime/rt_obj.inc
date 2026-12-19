@@ -420,6 +420,23 @@ void rt_class_define(rt_class *c, const char *const *method_names, rt_val *funcs
     rt_mro_cache_invalidate();
 }
 
+rt_val rt_class_set_names(rt_val cv)
+{
+    if (cv.tag != RT_T_CLASS) return rt_val_none();
+    rt_class *c = cv.v.c;
+    class_ready(c);
+    const rt_name *n_sn = rt_wk(RT_WK_SET_NAME);
+    for (int32_t i = 0; i < c->ncattrs; i++) {
+        if (!c->cattrs[i].present || c->cattrs[i].value.tag != RT_T_OBJ) continue;
+        rt_val sn;
+        if (mro_method(c->cattrs[i].value.v.o->cls, n_sn, &sn)) {
+            rt_val args[2] = { cv, rt_val_str(c->cattrs[i].id->s) };
+            call_self(sn, c->cattrs[i].value, args, 2);
+        }
+    }
+    return rt_val_none();
+}
+
 rt_bool rt_class_is_subclass(rt_class *c, rt_class *base)
 {
     class_ready(c);

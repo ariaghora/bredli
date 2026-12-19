@@ -995,6 +995,7 @@ rt_bool rt_is_ellipsis(rt_val v);
 rt_val rt_slice_new(rt_val start, rt_val stop, rt_val step);             /* slice(start, stop, step) object */
 rt_bool rt_val_is(rt_val a, rt_val b);                                   /* `a is b` for values that are not None literals */
 void rt_class_init(rt_class *c);                                         /* the class statement of a hierarchy class: computes the MRO (TypeError for an inconsistent one) */
+rt_val rt_class_set_names(rt_val cv);                                    /* call __set_name__(cls, name) on descriptor class attributes of a static class */
 rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw);   /* f(args, kn[0]=kv[0], ...): a function, bound method or class value */
 extern rt_class rt_type_int, rt_type_float, rt_type_bool, rt_type_str, rt_type_list, rt_type_dict, rt_type_tuple, rt_type_set, rt_type_frozenset,
     rt_type_NoneType, rt_type_function, rt_type_method, rt_type_type, rt_type_range, rt_type_view, rt_type_frozendict, rt_type_object,

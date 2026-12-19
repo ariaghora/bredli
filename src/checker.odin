@@ -1334,6 +1334,7 @@ CK_NEW_BUILTINS := [?]struct {
 	{"__canopy_ns_req", .Cls_Ns_Req},
 	{"__canopy_ns_set", .Cls_Ns_Set},
 	{"__canopy_mkmod", .Mod_New},
+	{"__canopy_set_names", .Cls_Set_Names},
 	{"aiter", .Aiter},
 	{"anext", .Anext},
 }
@@ -8400,6 +8401,10 @@ ck_builtin_call :: proc(n: u32, b: Builtin, name: string) -> Type_Id {
 			ck_expr(a, false)
 		}
 		return TY_VALUE
+	case .Cls_Set_Names:
+		args := ck_args(nd, name, 1, 1)
+		ck_expr(args[0], false)
+		return TY_NONE
 	case .Aiter:
 		args := ck_args(nd, name, 1, 1)
 		ck_expr(args[0], false)

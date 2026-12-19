@@ -2847,6 +2847,26 @@ p_class_attrs :: proc(out: ^[dynamic]u32, cls: u32) {
 	}
 	nodes[cls].b = list_add(kept[:])
 	append(out, ..moved[:])
+	needs_set_name := false
+	for m in moved {
+		mn := nodes[m]
+		if mn.kind == .Assign && mn.b != 0 {
+			#partial switch nodes[mn.b].kind {
+			case .Int_Lit, .Float_Lit, .Str_Lit, .Bool_Lit, .None_Lit, .Ellipsis_Lit,
+			     .List_Display, .Dict_Display, .Set_Display, .Tuple_Display, .Unary:
+			case:
+				needs_set_name = true
+			}
+		}
+		if needs_set_name {
+			break
+		}
+	}
+	if needs_set_name {
+		pos := nodes[cls].pos
+		sn_call := p_mk(.Call, pos, p_mk(.Name, pos, intern("__canopy_set_names")), list_add([]u32{p_mk(.Name, pos, cname)}))
+		append(out, p_mk(.Expr_Stmt, pos, sn_call))
+	}
 }
 
 // The further targets of a chained assignment (`a = b = v`, a list ref or 0) are all plain names.
