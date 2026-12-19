@@ -190,7 +190,7 @@ emit_c :: proc() -> string {
 		em_ln(name, "();")
 	}
 	if len(em_cached_order) > 0 {
-		em_ln(fmt.tprintf("static const rt_str canopy_nm_strs[%d] = {", len(em_cached_order)))
+		em_ln(fmt.tprintf("static const rt_str canopy_nm_strs[%d] = {{", len(em_cached_order)))
 		em_ind += 1
 		row := strings.builder_make(context.temp_allocator)
 		for id, idx in em_cached_order {
@@ -200,7 +200,7 @@ emit_c :: proc() -> string {
 			} else {
 				strings.write_string(&row, " ")
 			}
-			fmt.sbprintf(&row, "{ %s, %d },", emf_c_lit(text), len(text))
+			fmt.sbprintf(&row, "{{ %s, %d }},", emf_c_lit(text), len(text))
 			if idx % 8 == 7 || idx + 1 == len(em_cached_order) {
 				em_ln(strings.to_string(row))
 			}
