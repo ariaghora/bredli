@@ -28,9 +28,9 @@
 #define GC_NCLASSES 26
 #define GC_MIN_THRESHOLD ((size_t)2 << 20)
 #define GC_MINOR_MIN_THRESHOLD ((size_t)4 << 20)
-#define GC_MINOR_MAX_THRESHOLD ((size_t)16 << 20)
+#define GC_MINOR_MAX_THRESHOLD ((size_t)12 << 20)
 #define GC_MAJOR_MIN_THRESHOLD ((size_t)8 << 20)
-#define GC_MAX_MINORS 48u
+#define GC_MAX_MINORS 32u
 #define GC_FLAT_MAX_PAGES ((size_t)1 << 17) /* 2 GB VA span -> 16 KB flat page bitmap */
 
 static const uint16_t gc_class_size[GC_NCLASSES] = {
@@ -186,6 +186,11 @@ static size_t gc_nlarge;
 static gc_large **gc_large_sorted;
 static size_t gc_large_sorted_len;
 static size_t gc_large_sorted_cap;
+static gc_large **gc_young_large;
+static size_t gc_young_large_len;
+static size_t gc_young_large_cap;
+static gc_large **gc_mark_large_arr;
+static size_t gc_mark_large_len;
 static int gc_large_need_sort;
 static uintptr_t gc_large_min = UINTPTR_MAX;
 static uintptr_t gc_large_max = 0;
@@ -818,15 +823,17 @@ static inline void gc_mark_small(gc_page *p, uintptr_t addr)
 
 static void gc_mark_large(uintptr_t addr)
 {
-    size_t lo = 0, hi = gc_nlarge;
+    size_t lo = 0, hi = gc_mark_large_len;
+    gc_large **arr = gc_mark_large_arr;
+    if (!arr || hi == 0) return;
     while (lo < hi) {
         size_t mid = lo + ((hi - lo) >> 1);
-        uintptr_t base = (uintptr_t)(gc_large_sorted[mid] + 1);
+        uintptr_t base = (uintptr_t)(arr[mid] + 1);
         if (base <= addr) lo = mid + 1;
         else hi = mid;
     }
     if (lo > 0) {
-        gc_large *l = gc_large_sorted[lo - 1];
+        gc_large *l = arr[lo - 1];
         uintptr_t base = (uintptr_t)(l + 1);
         if (addr >= base && addr < base + l->h.size) {
             if (!l->h.mark) {
@@ -844,7 +851,8 @@ static void gc_mark_ptr(uintptr_t addr)
         uintptr_t foff = addr - gc_flat_base;
         if (foff < gc_flat_span) {
             size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
-            if ((gc_mark_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+            uint64_t pbit = (uint64_t)1 << (pg & 63u);
+            if (gc_mark_fbits[pg >> 6] & pbit) {
                 gc_page *p = (gc_page *)(addr & ~(uintptr_t)(GC_PAGE_TOTAL - 1u));
                 size_t poff = (size_t)(addr & (GC_PAGE_TOTAL - 1u));
                 if (poff >= GC_PAGE_BASE_OFF && poff < p->h.end_off) {
@@ -852,6 +860,7 @@ static void gc_mark_ptr(uintptr_t addr)
                 }
                 return;
             }
+            if (gc_flat_bits[pg >> 6] & pbit) return;
         }
     } else if (gc_pdir) {
         uintptr_t key = (addr >> GC_PAGE_SHIFT) + 1u;
@@ -947,7 +956,8 @@ static void gc_scan_range(const void *base, size_t size)
             uintptr_t foff = w - fbase;
             if (foff < fspan) {
                 size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
-                if ((fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+                uint64_t pbit = (uint64_t)1 << (pg & 63u);
+                if (fbits[pg >> 6] & pbit) {
                     gc_page *gp = (gc_page *)(w & ~(uintptr_t)(GC_PAGE_TOTAL - 1u));
                     size_t poff = (size_t)(w & (GC_PAGE_TOTAL - 1u));
                     if (poff >= GC_PAGE_BASE_OFF && poff < gp->h.end_off) {
@@ -955,6 +965,7 @@ static void gc_scan_range(const void *base, size_t size)
                     }
                     continue;
                 }
+                if (lspan && (gc_flat_bits[pg >> 6] & pbit)) continue;
             }
             if (lspan && (w - lmin) < lspan) gc_mark_large(w);
         }
@@ -998,7 +1009,8 @@ static inline void gc_mark_word_ctx(const gc_scan_ctx *c, uintptr_t w)
         uintptr_t foff = w - c->fbase;
         if (foff < c->fspan) {
             size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
-            if ((c->fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+            uint64_t pbit = (uint64_t)1 << (pg & 63u);
+            if (c->fbits[pg >> 6] & pbit) {
                 gc_page *gp = (gc_page *)(w & ~(uintptr_t)(GC_PAGE_TOTAL - 1u));
                 size_t poff = (size_t)(w & (GC_PAGE_TOTAL - 1u));
                 if (poff >= GC_PAGE_BASE_OFF && poff < gp->h.end_off) {
@@ -1006,6 +1018,7 @@ static inline void gc_mark_word_ctx(const gc_scan_ctx *c, uintptr_t w)
                 }
                 return;
             }
+            if (c->lspan && (gc_flat_bits[pg >> 6] & pbit)) return;
         }
         if (c->lspan && (w - c->lmin) < c->lspan) gc_mark_large(w);
         return;
@@ -1549,27 +1562,45 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             }
         }
         uintptr_t lmin = UINTPTR_MAX, lmax = 0;
-        for (gc_large *l = gc_large_list; l; l = l->h.next) {
-            if (!l->h.mark) {
-                uintptr_t lb = (uintptr_t)(l + 1);
-                uintptr_t le = lb + l->h.size;
-                if (lb < lmin) lmin = lb;
-                if (le > lmax) lmax = le;
-                if (lb < mmin) mmin = lb;
-                if (le > mmax) mmax = le;
+        gc_young_large_len = 0;
+        for (size_t i = 0; i < gc_large_sorted_len; i++) {
+            gc_large *l = gc_large_sorted[i];
+            if (l->h.mark) continue;
+            if (gc_young_large_len == gc_young_large_cap) {
+                size_t nc = gc_young_large_cap ? gc_young_large_cap * 2 : 32;
+                gc_large **nr = realloc(gc_young_large, nc * sizeof *nr);
+                if (nr) { gc_young_large = nr; gc_young_large_cap = nc; }
             }
+            if (gc_young_large_len < gc_young_large_cap) {
+                gc_young_large[gc_young_large_len++] = l;
+            }
+            uintptr_t lb = (uintptr_t)(l + 1);
+            uintptr_t le = lb + l->h.size;
+            if (lb < lmin) lmin = lb;
+            if (le > lmax) lmax = le;
+            if (lb < mmin) mmin = lb;
+            if (le > mmax) mmax = le;
         }
         gc_mark_fbits = gc_minor_fbits;
         gc_mark_min = mmin;
         gc_mark_max = mmax;
         gc_mark_lmin = lmin;
         gc_mark_lmax = lmax;
+        if (gc_young_large_len == 0 || gc_young_large_len < gc_young_large_cap || gc_young_large_len == gc_large_sorted_len) {
+            gc_mark_large_arr = gc_young_large;
+            gc_mark_large_len = gc_young_large_len;
+        } else {
+            gc_mark_large_arr = gc_large_sorted;
+            gc_mark_large_len = gc_large_sorted_len;
+        }
     } else {
         gc_mark_fbits = gc_flat_bits;
         gc_mark_min = gc_min_addr;
         gc_mark_max = gc_max_addr;
         gc_mark_lmin = gc_large_min;
         gc_mark_lmax = gc_large_max;
+        gc_mark_large_arr = gc_large_sorted;
+        gc_mark_large_len = gc_large_sorted_len;
     }
     gc_prepare_pq();
     gc_mark_overflow = 0;
