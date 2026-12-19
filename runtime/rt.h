@@ -1076,6 +1076,8 @@ extern rt_class rt_nc__socket_socket;                                    /* _soc
 extern rt_class rt_native_module_class;
 rt_val rt_mod_new(rt_str name);
 rt_val rt_mod_register(rt_str name);
+void rt_mod_register_lazy(rt_str name, void (*init_fn)(void));
+bool rt_mod_run_lazy(rt_str name, rt_val *out);
 rt_val rt_native_module(const char *name);
 rt_val rt_native_attr(const char *module, const char *attr);
 rt_val rt_native_import_name(const char *module, const char *attr);    /* `from m import attr` of a native core: ImportError when m has no attr */

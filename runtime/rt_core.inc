@@ -72,6 +72,40 @@ rt_val rt_mod_register(rt_str name)
     return m;
 }
 
+typedef struct { rt_str name; void (*init_fn)(void); } lazy_mod_ent;
+static lazy_mod_ent *lazy_mods;
+static size_t lazy_mod_count;
+static size_t lazy_mod_cap;
+
+void rt_mod_register_lazy(rt_str name, void (*init_fn)(void))
+{
+    if (!init_fn) return;
+    if (lazy_mod_count >= lazy_mod_cap) {
+        size_t ncap = lazy_mod_cap ? lazy_mod_cap * 2 : 64;
+        lazy_mod_ent *nl = (lazy_mod_ent *)realloc(lazy_mods, ncap * sizeof *nl);
+        if (!nl) rt_fail("MemoryError", "");
+        lazy_mods = nl;
+        lazy_mod_cap = ncap;
+    }
+    lazy_mods[lazy_mod_count].name = name;
+    lazy_mods[lazy_mod_count].init_fn = init_fn;
+    lazy_mod_count++;
+}
+
+bool rt_mod_run_lazy(rt_str name, rt_val *out)
+{
+    for (size_t i = 0; i < lazy_mod_count; i++) {
+        if (lazy_mods[i].name.len == name.len &&
+            (name.len == 0 || memcmp(lazy_mods[i].name.p, name.p, (size_t)name.len) == 0)) {
+            lazy_mods[i].init_fn();
+            rt_dict *mods = rt_sys_modules();
+            if (rt_dict_lookup(mods, rt_val_str(name), out)) return true;
+            return false;
+        }
+    }
+    return false;
+}
+
 typedef struct { const char *name; void (*build)(rt_obj *m); rt_val mod; int built; } native_mod;
 #define RT_NATIVE_MOD_MAX 64
 static native_mod native_mods[RT_NATIVE_MOD_MAX];
@@ -188,6 +222,9 @@ static rt_val bi_import_fn(rt_val *a, int64_t n)
             mod = rt_native_module(cstr);
             found = true;
         }
+    }
+    if (!found && rt_mod_run_lazy(full, &mod)) {
+        found = true;
     }
     if (!found && rt_dyn_import_hook && rt_dyn_import_hook(full, &mod)) {
         found = true;

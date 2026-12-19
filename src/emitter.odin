@@ -164,13 +164,22 @@ emit_c :: proc() -> string {
 	if native_sys_used && len(ld_modules) > 1 {
 		em_ln("rt_mod_register(RT_STR(\"__main__\"));")
 		for mi in 1 ..< len(ld_modules) {
-			if ld_modules[mi].dyn {
+			mn := ld_modules[mi].shown_name if ld_modules[mi].shown_name != "" else ld_modules[mi].name_text
+			if mn == "" {
 				continue
 			}
-			mn := ld_modules[mi].shown_name if ld_modules[mi].shown_name != "" else ld_modules[mi].name_text
-			if mn != "" {
-				em_ln(fmt.tprintf("rt_mod_register(RT_STR(%s));", emf_c_lit(mn)))
+			if ld_modules[mi].dyn {
+				if ld_modules[mi].dyn_name != 0 {
+					for inst in ck_insts {
+						if inst.used && nodes[inst.node].a == ld_modules[mi].dyn_name && len(list_get(nodes[inst.node].b)) == 0 && types[types[nodes[inst.node].type].a].kind == .None {
+							em_ln(fmt.tprintf("rt_mod_register_lazy(RT_STR(%s), %s);", emf_c_lit(mn), inst.cname))
+							break
+						}
+					}
+				}
+				continue
 			}
+			em_ln(fmt.tprintf("rt_mod_register(RT_STR(%s));", emf_c_lit(mn)))
 		}
 	}
 	for name in gc_root_calls {

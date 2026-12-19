@@ -7973,6 +7973,7 @@ static rt_val ev_import_module(const char *name)
     if (rt_dict_lookup(mods, key, &m)) return m;
     if (strcmp(name, "math") == 0) return ev_build_math_module();
     if (rt_native_module_exists(name)) return rt_native_module(name);
+    if (rt_mod_run_lazy(make_str(name, strlen(name)), &m)) return m;
     if (ev_dyn_import(make_str(name, strlen(name)), &m)) return m;
     rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
 }
@@ -10792,6 +10793,31 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
                 rt_val item = rt_list_item(sp.v.l, i);
                 if (item.tag == RT_T_STR) rt_list_append(search_dirs, item);
             }
+        }
+        /* Fallback: derive stdlib/site-packages roots from loaded top-level modules' __file__ */
+        for (int64_t i = 0; i < mods->nent; i++) {
+            rt_val mk = mods->ent[i].key;
+            rt_val mv = mods->ent[i].value;
+            if (mk.tag != RT_T_STR || mv.tag != RT_T_OBJ) continue;
+            if (memchr(mk.v.s->p, '.', (size_t)mk.v.s->len) != NULL) continue;
+            rt_val dflt = { RT_T_DUMMY, { 0 } };
+            rt_val mf = rt_val_getattr_default(mv, rt_name_c("__file__"), dflt);
+            if (mf.tag != RT_T_STR || mf.v.s->len < 4) continue;
+            rt_str fs = *mf.v.s;
+            int64_t slash = -1;
+            for (int64_t j = fs.len - 1; j >= 0; j--) if (fs.p[j] == '/') { slash = j; break; }
+            if (slash <= 0) continue;
+            if (fs.len >= 12 && memcmp(fs.p + fs.len - 12, "/__init__.py", 12) == 0) {
+                int64_t pslash = -1;
+                for (int64_t j = slash - 1; j >= 0; j--) if (fs.p[j] == '/') { pslash = j; break; }
+                if (pslash > 0) slash = pslash;
+            }
+            rt_val cand = rt_val_str(make_str(fs.p, (size_t)slash));
+            bool seen = false;
+            for (int64_t k = 0; k < search_dirs->len; k++) {
+                if (rt_val_eq(rt_list_item(search_dirs, k), cand)) { seen = true; break; }
+            }
+            if (!seen) rt_list_append(search_dirs, cand);
         }
     }
 
