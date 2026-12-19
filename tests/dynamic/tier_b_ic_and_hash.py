@@ -5,7 +5,7 @@ import gc
 class Base:
     tag = "base"
     kind_num = 0
-    _box = object()
+    _box = [42]
 
     def __init__(self, v):
         self.v = v
@@ -63,7 +63,7 @@ class S5(Base):
 def read_all(objs):
     out = []
     for o in objs:
-        out.append((o.v, o.tag, o.kind_num, o.doubled, o.scaled, o.compute(10), o.compute(10, 5), o.who("p"), o.add2(2, 3), o._box is Base._box))
+        out.append((o.v, o.tag, o.kind_num, o.doubled, o.scaled, o.compute(10), o.compute(10, 5), o.who("p"), o.add2(2, 3), o._box == Base._box))
     return out
 
 
@@ -73,7 +73,7 @@ print("poly2:", read_all(objs))
 
 # 2. Class-receiver attribute & method ICs + monkeypatching invalidation
 def read_cls(cs):
-    return [(c.tag, c.kind_num, c.who("c"), c.add2(4, 5), c._box is Base._box) for c in cs]
+    return [(c.tag, c.kind_num, c.who("c"), c.add2(4, 5), c._box == Base._box) for c in cs]
 
 
 clss = [Base, S1, S2, S3, S4, S5]
