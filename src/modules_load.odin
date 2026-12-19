@@ -3474,6 +3474,19 @@ ld_resolve_site :: proc(ctx: Ld_Ctx, stmt: u32) {
 	}
 }
 
+ld_frozen_alias :: proc(ctx: Ld_Ctx, text: string) -> (string, bool) {
+	if ld_modules[ctx.mi].name_text == "importlib" && ctx.guarded {
+		return "", false
+	}
+	switch text {
+	case "_frozen_importlib":
+		return "importlib._bootstrap", true
+	case "_frozen_importlib_external":
+		return "importlib._bootstrap_external", true
+	}
+	return "", false
+}
+
 ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u32, alias: u32) {
 	text := intern_get(dotted)
 	if text == "annotationlib" && ld_modules[ctx.mi].name_text == "typing" {
@@ -3486,8 +3499,14 @@ ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u
 		append(&site.binds, Ld_Bind{kind = .Native, name = bound, native = dotted, alias = alias})
 		return
 	}
+	resolved_text := text
+	is_frozen_alias := false
+	if mapped, ok := ld_frozen_alias(ctx, text); ok {
+		resolved_text = mapped
+		is_frozen_alias = true
+	}
 	first_at := len(site.chain)
-	last := ld_resolve_path(ctx, stmt, site, text)
+	last := ld_resolve_path(ctx, stmt, site, resolved_text)
 	if last > 0 && text == "typing" {
 		ld_typing_loaded = true
 	}
@@ -3513,6 +3532,10 @@ ld_resolve_import_item :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site, dotted: u
 		append(&site.binds, Ld_Bind{kind = .Alias, name = alias, target = last})
 		return
 	}
+	if is_frozen_alias {
+		append(&site.binds, Ld_Bind{kind = .Alias, name = dotted, target = last})
+		return
+	}
 	first_text := text
 	if dot := strings.index_byte(text, '.'); dot >= 0 {
 		first_text = text[:dot]
@@ -3525,6 +3548,9 @@ ld_resolve_from :: proc(ctx: Ld_Ctx, stmt: u32, site: ^Ld_Site) {
 	text: string
 	if nd.b == 0 {
 		text = intern_get(nd.a)
+		if mapped, ok := ld_frozen_alias(ctx, text); ok {
+			text = mapped
+		}
 	} else {
 		base, err := ld_relative_base(ctx.mi, nd.b)
 		if err != "" {
