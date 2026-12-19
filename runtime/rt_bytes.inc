@@ -71,6 +71,7 @@ rt_bytes *by_alloc(int64_t len, int64_t cap)
     b->itemsize = 0;
     b->p = rt_alloc_atomic((size_t)cap + 1);
     b->p[len] = 0;
+    rt_gc_wb(b);
     return b;
 }
 

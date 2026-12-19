@@ -47,6 +47,7 @@ const rt_name *rt_name_intern(rt_str s)
     if (s.len) memcpy(p, s.p, (size_t)s.len);
     p[s.len] = 0;
     n->s = (rt_str){ p, s.len };
+    rt_gc_wb(n);
     n->id = name_len++;
     n->py_hash = str_py_hash(n->s);
     n->dict_hash = mix64((uint64_t)n->py_hash);
@@ -759,6 +760,7 @@ rt_val rt_closure_new(rt_val fnv, rt_val env, rt_val defaults, const char *qualn
         f->defaults = rt_alloc_kind((size_t)npd * sizeof(rt_val), RT_GCK_VALS);
         for (int64_t i = 0; i < npd; i++) f->defaults[i] = d->items[i];
     }
+    rt_gc_wb(f);
     return rt_val_func(f);
 }
 

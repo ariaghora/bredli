@@ -75,6 +75,7 @@ static rt_set *set_new(int frozen)
     s->fill = 0; s->used = 0; s->mask = SET_MINSIZE - 1;
     s->table = set_alloc_table(SET_MINSIZE);
     s->hash = -1; s->finger = 0; s->frozen = frozen;
+    rt_gc_wb(s);
     return s;
 }
 

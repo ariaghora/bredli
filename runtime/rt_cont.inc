@@ -11,6 +11,7 @@ rt_list *rt_list_new_cap(int64_t cap)
     if (l->cap > 0) {
         l->kind = RT_LIST_VAL;
         l->u.v = rt_alloc_kind((size_t)l->cap * sizeof(rt_val), RT_GCK_VALS);
+        rt_gc_wb(l);
     } else {
         l->kind = RT_LIST_EMPTY;
         l->u.v = NULL;
@@ -27,6 +28,7 @@ rt_list *rt_list_new_int_cap(int64_t cap)
     if (l->cap > 0) {
         l->kind = RT_LIST_INT;
         l->u.i = rt_alloc_atomic((size_t)l->cap * sizeof(rt_int));
+        rt_gc_wb(l);
     } else {
         l->kind = RT_LIST_EMPTY;
         l->u.v = NULL;
