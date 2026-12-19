@@ -235,7 +235,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             live_bytes += live * p->h.slot_size;
             if ((uintptr_t)p->h.base < new_min) new_min = (uintptr_t)p->h.base;
             if ((uintptr_t)p->h.end > new_max) new_max = (uintptr_t)p->h.end;
-            if (p->h.pool == 0 ? (live * 2u < (size_t)p->h.nslots) : (live < p->h.nslots)) {
+            if (p->h.pool == 0 ? (live * 4u < (size_t)p->h.nslots * 3u) : (live < p->h.nslots)) {
                 uint8_t a = p->h.pool, c = p->h.cls_idx;
                 if (live * 2u < p->h.nslots) {
                     p->h.next_avail = gc_avail[a][c];
