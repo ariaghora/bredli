@@ -35,4 +35,5 @@ void rt_cls_enable(void)
 {
     cls_live = 1;
     rt_cls_ops = &cls_ops_table;
+    rt_mro_cache_invalidate();
 }

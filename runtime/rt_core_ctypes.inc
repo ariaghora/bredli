@@ -865,6 +865,7 @@ static void ct_set_rw_prop(rt_class *cls, const char *name, rt_func *getter, rt_
     args[1] = setter ? rt_val_func(setter) : rt_val_none();
     rt_val prop = rt_val_call(rt_val_class(&rt_type_property), args, setter ? 2 : 1);
     ntab_put((ntab **)&cls->extra, rt_name_c(name), prop);
+    rt_mro_cache_invalidate();
 }
 
 /* ---------- Call type.__new__(mcls, name, bases, ns) ---------- */
@@ -1392,6 +1393,7 @@ static void ct_promote_anonymous(rt_class *cls, ct_stginfo *inner, int64_t base_
         fi.offset += base_offset;
         rt_val cfv = ct_make_cfield_obj(&fi, swapped_bits);
         ntab_put((ntab **)&cls->extra, fi.name, cfv);
+        rt_mro_cache_invalidate();
         if (fi.is_anonymous) {
             ct_stginfo *sub = ct_stg_of(fi.ctype);
             if (sub && (sub->kind == CT_KIND_STRUCT || sub->kind == CT_KIND_UNION)) {
@@ -1549,6 +1551,7 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
 
         rt_val cfv = ct_make_cfield_obj(&fi, swapped_bits);
         ntab_put((ntab **)&cls->extra, fi.name, cfv);
+        rt_mro_cache_invalidate();
 
         if (fi.is_anonymous) {
             if (fstg->kind != CT_KIND_STRUCT && fstg->kind != CT_KIND_UNION) {

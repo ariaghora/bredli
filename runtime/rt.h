@@ -344,6 +344,8 @@ struct rt_class {
 #define RT_CLS_HAS_DEL 2
 #define RT_CLS_BUILTIN 4
 #define RT_CLS_HAS_GETATTRIBUTE 8
+#define RT_CLS_HAS_FIELDS 16
+#define RT_CLS_PL_READY 32
 struct rt_obj { rt_class *cls; void *extra; };                         /* generated instance structs start with an rt_obj */
 /* A function value. fn is the thunk of the dynamic calling convention (args are boxed rt_val). name is the __qualname__ ("f",
  * "Dog.speak", "<lambda>"). nparams counts the receiver of a method; nparams < 0 means "any number of arguments, no check" (builtin
@@ -914,6 +916,12 @@ rt_val rt_val_isub(rt_val a, rt_val b);  rt_val rt_val_ixor(rt_val a, rt_val b);
 const rt_name *rt_name_intern(rt_str s);                                 /* the same bytes always give the same pointer */
 const rt_name *rt_name_c(const char *s);                                 /* interns a C string */
 const rt_name *rt_name_of_val(rt_val v);                                 /* a computed name: v must be a str, else TypeError: attribute name must be string, not 'int' */
+static inline const rt_name *rt_name_cached(const rt_name **slot, const char *s, int64_t len)
+{
+    const rt_name *n = *slot;
+    return n ? n : (*slot = rt_name_intern((rt_str){ s, len }));
+}
+void rt_mro_cache_invalidate(void);                                      /* bump global MRO lookup cache epoch after any class mutation */
 static inline rt_val rt_val_bound(rt_bound *m) { rt_val v; v.tag = RT_T_BOUND; v.v.m = m; return v; }
 
 /* ---------- classes and instances ---------- */

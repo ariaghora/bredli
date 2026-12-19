@@ -33,12 +33,15 @@ static int pl_kind(const rt_class *m)
 /* the kind of the payload of the instances of c: the first builtin type with a payload on its mro */
 static int pl_base_kind(rt_class *c)
 {
+    if (c->ready & RT_CLS_PL_READY) return (c->ready >> 8) & 0xFF;
     class_ready(c);
+    int res = PLK_NONE;
     for (int32_t k = 0; k < c->nmro; k++) {
         int pk = pl_kind(c->mro[k]);
-        if (pk) return pk;
+        if (pk) { res = pk; break; }
     }
-    return PLK_NONE;
+    c->ready = (c->ready & ~(0xFF << 8)) | RT_CLS_PL_READY | ((res & 0xFF) << 8);
+    return res;
 }
 
 static bool pl_immutable(int kind) { return kind == PLK_FROZENSET || kind == PLK_TUPLE || kind == PLK_STR || kind == PLK_INT || kind == PLK_FLOAT || kind == PLK_COMPLEX || kind == PLK_BYTES; }

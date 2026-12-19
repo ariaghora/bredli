@@ -231,6 +231,40 @@ int abc_live;                                                          /* rt_cor
 static bool descr_isabstract(rt_val d, rt_val *out);                          /* rt_descr.inc: property / classmethod / staticmethod `__isabstractmethod__` */
 rt_list *cls_created;                                                  /* rt_cls.inc: every class made at run time, in creation order */
 
+/* ---------- versioned MRO attribute lookup cache (plain ISO C11, GC-safe via sweep-hook clear) ---------- */
+#define MRO_CACHE_BITS 12u
+#define MRO_CACHE_SZ   (1u << MRO_CACHE_BITS)
+#define MRO_CACHE_MASK (MRO_CACHE_SZ - 1u)
+enum { MRO_MODE_OBJ = 0, MRO_MODE_CLASS = 1, MRO_MODE_METHOD = 2, MRO_MODE_HASH = 3 };
+enum { MRO_RES_MISS = 0, MRO_RES_DATA_DESCR = 1, MRO_RES_NONDATA = 2 };
+enum { MRO_HASH_IDENTITY = 0, MRO_HASH_UNHASHABLE = 1, MRO_HASH_CUSTOM = 2 };
+typedef struct {
+    uint64_t epoch;
+    const rt_class *cls;
+    const rt_name *name;
+    rt_val val;
+    uint8_t mode;
+    uint8_t res;
+} mro_cache_ent;
+static uint64_t mro_epoch = 1;
+static mro_cache_ent mro_cache[MRO_CACHE_SZ];
+
+void rt_mro_cache_invalidate(void) { mro_epoch++; }
+
+static void mro_cache_gc_clear(void)
+{
+    mro_epoch++;
+    memset(mro_cache, 0, sizeof mro_cache);
+}
+
+static inline uint32_t mro_cache_slot(const rt_class *c, const rt_name *n, uint8_t mode)
+{
+    uint64_t h = (((uint64_t)(uintptr_t)c >> 4) * 0x9E3779B97F4A7C15ULL)
+               ^ ((uint64_t)n->id * 0xBF58476D1CE4E5B9ULL)
+               ^ ((uint64_t)mode * 0x94D049BB133111EBULL);
+    return (uint32_t)((h ^ (h >> 32)) & MRO_CACHE_MASK);
+}
+
 /* The C3 linearisation of c (CPython's type.mro): c, then the merge of the bases' mros and the list of bases. */
 static void class_compute_mro(rt_class *c)
 {
@@ -284,6 +318,7 @@ static void class_compute_mro(rt_class *c)
     }
 }
 
+#undef class_ready
 void class_ready(rt_class *c)
 {
     if (c->ready & RT_CLS_READY) return;
@@ -297,6 +332,9 @@ void class_ready(rt_class *c)
     for (int32_t i = 0; i < c->nslots; i++) {
         c->slots[i].shadow = 0;
         for (int32_t k = 0; k < c->nfields; k++) if (c->fields[k].id == c->slots[i].id) c->slots[i].shadow = 1;
+    }
+    for (int32_t k = 0; k < c->nmro; k++) {
+        if (c->mro[k]->nfields > 0) { c->ready |= RT_CLS_HAS_FIELDS; break; }
     }
     if (!(c->ready & RT_CLS_HAS_DEL)) {
         const rt_name *dn = rt_wk(RT_WK_DEL);
@@ -323,6 +361,7 @@ void class_ready(rt_class *c)
         }
     }
 }
+#define class_ready(c) rt_class_ready_inline(c)
 
 rt_slot *rt_class_slot(rt_class *c, const rt_name *n)
 {
@@ -375,6 +414,7 @@ void rt_class_define(rt_class *c, const char *const *method_names, rt_val *funcs
             c->ready |= RT_CLS_HAS_GETATTRIBUTE;
         }
     }
+    rt_mro_cache_invalidate();
 }
 
 rt_bool rt_class_is_subclass(rt_class *c, rt_class *base)
@@ -390,15 +430,32 @@ rt_bool rt_val_isinstance_class(rt_val v, rt_class *c) { return v.tag == RT_T_OB
 bool mro_method(rt_class *c, const rt_name *n, rt_val *fn)
 {
     class_ready(c);
+    uint32_t slot = mro_cache_slot(c, n, MRO_MODE_METHOD);
+    mro_cache_ent *ce = &mro_cache[slot];
+    if (ce->epoch == mro_epoch && ce->cls == c && ce->name == n && ce->mode == MRO_MODE_METHOD) {
+        if (ce->res) { *fn = ce->val; return true; }
+        return false;
+    }
+    rt_val found_val = { RT_T_NONE, { 0 } };
+    uint8_t found = 0;
     for (int32_t k = 0; k < c->nmro; k++) {
         rt_class *m = c->mro[k];
-        for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].id == n && m->slots[i].set) { *fn = m->slots[i].fn; return true; }
+        for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].id == n && m->slots[i].set) { found_val = m->slots[i].fn; found = 1; goto done; }
         if (m->extra) {                                     /* a function put on the class at run time (a class made by type(), or C.f = g) */
             const ntab_ent *e = ntab_find((const ntab *)m->extra, n);
-            if (e && e->v.tag != RT_T_NONE) { *fn = e->v; return true; }
+            if (e && e->v.tag != RT_T_NONE) { found_val = e->v; found = 1; goto done; }
         }
-        if (rt_cls_ops && rt_cls_ops->pl_member(m, n, fn)) return true;   /* the special methods of a builtin type on the mro */
+        if (rt_cls_ops && rt_cls_ops->pl_member(m, n, &found_val)) { found = 1; goto done; }   /* the special methods of a builtin type on the mro */
     }
+done:
+    ce = &mro_cache[slot];
+    ce->epoch = mro_epoch;
+    ce->cls = c;
+    ce->name = n;
+    ce->val = found_val;
+    ce->mode = MRO_MODE_METHOD;
+    ce->res = found;
+    if (found) { *fn = found_val; return true; }
     return false;
 }
 
@@ -791,46 +848,99 @@ static ntab **func_attrs(const rt_func *f, bool create)
 /* ---------- attribute lookup by name ---------- */
 
 /* the raw attribute of an instance: *bind is set when the value came from the class (a function there binds to the receiver) */
+static void obj_mro_lookup(rt_class *c, const rt_name *n, uint8_t *out_res, rt_val *out_val)
+{
+    uint32_t slot = mro_cache_slot(c, n, MRO_MODE_OBJ);
+    mro_cache_ent *ce = &mro_cache[slot];
+    if (ce->epoch == mro_epoch && ce->cls == c && ce->name == n && ce->mode == MRO_MODE_OBJ) {
+        *out_res = ce->res;
+        *out_val = ce->val;
+        return;
+    }
+    rt_val v = { RT_T_NONE, { 0 } };
+    uint8_t res = MRO_RES_MISS;
+    for (int32_t k = 0; k < c->nmro; k++) {
+        rt_class *m = c->mro[k];
+        for (int32_t i = 0; i < m->nslots; i++) {
+            if (m->slots[i].id == n && m->slots[i].set) { v = m->slots[i].fn; res = MRO_RES_NONDATA; goto classify; }
+        }
+        for (int32_t i = 0; i < m->ncattrs; i++) {
+            if (m->cattrs[i].id == n && m->cattrs[i].present) { v = m->cattrs[i].value; res = MRO_RES_NONDATA; goto classify; }
+        }
+        const ntab_ent *e = ntab_find((const ntab *)m->extra, n);
+        if (e) {
+            if (rt_cls_ops && rt_cls_ops->is_desc(e->v)) {
+                /* __dict__, __weakref__ and slot member descriptors on a class are skipped on instances unless a user made them data descriptors */
+                if (cls_live && e->v.tag == RT_T_OBJ) {
+                    rt_val dummy;
+                    if ((descr_live && descr_kind(e->v) == 1) ||
+                        mro_method(e->v.v.o->cls, rt_wk(RT_WK_SET), &dummy) ||
+                        mro_method(e->v.v.o->cls, rt_wk(RT_WK_DELETE), &dummy)) {
+                        v = e->v;
+                        res = MRO_RES_DATA_DESCR;
+                        goto store;
+                    }
+                }
+                continue;
+            }
+            v = e->v;
+            res = MRO_RES_NONDATA;
+            goto classify;
+        }
+        if (rt_cls_ops && rt_cls_ops->pl_member(m, n, &v)) { res = MRO_RES_NONDATA; goto store; }
+    }
+    goto store;
+classify:
+    if (cls_live && v.tag == RT_T_OBJ) {
+        rt_val dummy;
+        if ((descr_live && descr_kind(v) == 1) ||
+            mro_method(v.v.o->cls, rt_wk(RT_WK_SET), &dummy) ||
+            mro_method(v.v.o->cls, rt_wk(RT_WK_DELETE), &dummy)) {
+            res = MRO_RES_DATA_DESCR;
+        }
+    }
+store:
+    ce = &mro_cache[slot];
+    ce->epoch = mro_epoch;
+    ce->cls = c;
+    ce->name = n;
+    ce->val = v;
+    ce->mode = MRO_MODE_OBJ;
+    ce->res = res;
+    *out_res = res;
+    *out_val = v;
+}
+
 bool obj_find(rt_val recv, const rt_name *n, rt_val *out, bool *bind)
 {
     rt_obj *o = recv.v.o;
     rt_class *c = o->cls;
     class_ready(c);
     *bind = false;
-    if (cls_live && n->wk != RT_WK_CLASS && n->wk != RT_WK_DICT) {
-        rt_val cv;
-        if (class_find(c, n, &cv) && cv.tag == RT_T_OBJ) {
-            rt_val dummy;
-            if ((descr_live && descr_kind(cv) == 1) ||
-                mro_method(cv.v.o->cls, rt_wk(RT_WK_SET), &dummy) ||
-                mro_method(cv.v.o->cls, rt_wk(RT_WK_DELETE), &dummy)) {
-                *out = cv;
-                *bind = true;
-                return true;
-            }
-        }
+    uint8_t mres;
+    rt_val mval;
+    obj_mro_lookup(c, n, &mres, &mval);
+    if (mres == MRO_RES_DATA_DESCR && n->wk != RT_WK_CLASS && n->wk != RT_WK_DICT) {
+        *out = mval;
+        *bind = true;
+        return true;
     }
     const ntab_ent *e = ntab_find((const ntab *)o->extra, n);
     if (e) { *out = e->v; return true; }
-    for (int32_t k = 0; k < c->nmro; k++) {
-        rt_class *m = c->mro[k];
-        for (int32_t i = 0; i < m->nfields; i++) {
-            if (m->fields[i].id != n) continue;
-            if (field_present(o, &m->fields[i])) { *out = *field_ref(o, &m->fields[i]); return true; }
-            break;                                          /* absent field: the class attribute shows through, as in CPython */
+    if (c->ready & RT_CLS_HAS_FIELDS) {
+        for (int32_t k = 0; k < c->nmro; k++) {
+            rt_class *m = c->mro[k];
+            for (int32_t i = 0; i < m->nfields; i++) {
+                if (m->fields[i].id != n) continue;
+                if (field_present(o, &m->fields[i])) { *out = *field_ref(o, &m->fields[i]); return true; }
+                break;                                          /* absent field: the class attribute shows through, as in CPython */
+            }
         }
     }
-    for (int32_t k = 0; k < c->nmro; k++) {
-        rt_class *m = c->mro[k];
-        for (int32_t i = 0; i < m->nslots; i++) {
-            if (m->slots[i].id == n && m->slots[i].set) { *out = m->slots[i].fn; *bind = true; return true; }
-        }
-        for (int32_t i = 0; i < m->ncattrs; i++) {
-            if (m->cattrs[i].id == n && m->cattrs[i].present) { *out = m->cattrs[i].value; *bind = true; return true; }
-        }
-        e = ntab_find((const ntab *)m->extra, n);
-        if (e && !(rt_cls_ops && rt_cls_ops->is_desc(e->v))) { *out = e->v; *bind = true; return true; }   /* the __dict__, __weakref__ and slot descriptors of a class are not attributes of its instances */
-        if (rt_cls_ops && rt_cls_ops->pl_member(m, n, out)) { *bind = true; return true; }   /* a method or special method of a builtin type on the mro */
+    if (mres != MRO_RES_MISS) {
+        *out = mval;
+        *bind = true;
+        return true;
     }
     if (n->wk == RT_WK_CLASS) { *out = rt_val_class(c); return true; }
     return false;
@@ -879,16 +989,28 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
         *out = e ? e->v : rt_val_dict(rt_dict_new());
         return true;
     }
+    bool cacheable = (n->flags & RT_NMF_CLS_TAIL) == 0;
+    uint32_t slot = 0;
+    if (cacheable) {
+        slot = mro_cache_slot(c, n, MRO_MODE_CLASS);
+        mro_cache_ent *ce = &mro_cache[slot];
+        if (ce->epoch == mro_epoch && ce->cls == c && ce->name == n && ce->mode == MRO_MODE_CLASS) {
+            if (ce->res) { *out = ce->val; return true; }
+            return false;
+        }
+    }
+    rt_val v = { RT_T_NONE, { 0 } };
+    uint8_t found = 0;
     for (int32_t k = 0; k < c->nmro; k++) {
         rt_class *m = c->mro[k];
-        for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].id == n && m->slots[i].set) { *out = m->slots[i].fn; return true; }
-        for (int32_t i = 0; i < m->ncattrs; i++) if (m->cattrs[i].id == n && m->cattrs[i].present) { *out = m->cattrs[i].value; return true; }
+        for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].id == n && m->slots[i].set) { v = m->slots[i].fn; found = 1; goto done; }
+        for (int32_t i = 0; i < m->ncattrs; i++) if (m->cattrs[i].id == n && m->cattrs[i].present) { v = m->cattrs[i].value; found = 1; goto done; }
         const ntab_ent *e = ntab_find((const ntab *)m->extra, n);
-        if (e) { *out = e->v; return true; }
-        if ((n->flags & RT_NMF_BUILTIN_CLS_ATTR) && rt_builtin_class_attr(m, n, out)) return true;   /* int.from_bytes, bytes.fromhex: class methods, which take no instance first */
-        if (m == &rt_type_dict && n->wk == RT_WK_FROMKEYS) { *out = rt_bound_new(rt_val_class(c), rt_val_func(&dict_fn_fromkeys)); return true; }
-        if (m == &rt_type_str && n->wk == RT_WK_MAKETRANS) { *out = rt_val_func(&str_fn_maketrans); return true; }
-        if (rt_cls_ops && rt_cls_ops->pl_member(m, n, out)) return true;
+        if (e) { v = e->v; found = 1; goto done; }
+        if ((n->flags & RT_NMF_BUILTIN_CLS_ATTR) && rt_builtin_class_attr(m, n, &v)) { found = 1; goto done; }   /* int.from_bytes, bytes.fromhex: class methods, which take no instance first */
+        if (m == &rt_type_dict && n->wk == RT_WK_FROMKEYS) { v = rt_bound_new(rt_val_class(c), rt_val_func(&dict_fn_fromkeys)); found = 1; goto done; }
+        if (m == &rt_type_str && n->wk == RT_WK_MAKETRANS) { v = rt_val_func(&str_fn_maketrans); found = 1; goto done; }
+        if (rt_cls_ops && rt_cls_ops->pl_member(m, n, &v)) { found = 1; goto done; }
         if (!rt_cls_ops) {
             int bt = -1, bf = 0;
             if (m == &rt_type_list) bt = RT_T_LIST;
@@ -903,11 +1025,11 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
             else if (m == &rt_type_int) bt = RT_T_INT;
             else if (m == &rt_type_float) bt = RT_T_FLOAT;
             else if (m == &rt_type_complex) bt = RT_T_COMPLEX;
-            if (bt >= 0 && builtin_type_method_by_tag(bt, bf, n->s.p, out)) return true;
+            if (bt >= 0 && builtin_type_method_by_tag(bt, bf, n->s.p, &v)) { found = 1; goto done; }
         }
     }
-    if ((n->flags & RT_NMF_BUILTIN_CLS_ATTR) && rt_builtin_class_attr(c, n, out)) return true;
-    if (rt_cls_ops && (n->flags & RT_NMF_CLS_BUILTIN) && rt_cls_ops->builtin_attr(c, n, out)) return true;
+    if ((n->flags & RT_NMF_BUILTIN_CLS_ATTR) && rt_builtin_class_attr(c, n, &v)) { found = 1; goto done; }
+    if (rt_cls_ops && (n->flags & RT_NMF_CLS_BUILTIN) && rt_cls_ops->builtin_attr(c, n, &v)) { found = 1; goto done; }
     if (n->flags & RT_NMF_CLS_TAIL) {
         switch (n->wk) {
         case RT_WK_NAME: *out = cstr_val(c->name); return true;
@@ -937,6 +1059,17 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
         default: break;
         }
     }
+done:
+    if (cacheable) {
+        mro_cache_ent *ce = &mro_cache[slot];
+        ce->epoch = mro_epoch;
+        ce->cls = c;
+        ce->name = n;
+        ce->val = v;
+        ce->mode = MRO_MODE_CLASS;
+        ce->res = found;
+    }
+    if (found) { *out = v; return true; }
     return false;
 }
 
@@ -2253,29 +2386,49 @@ int64_t rt_obj_hash(rt_val o, const char **bad)
     class_ready(c);
     const rt_name *hash_name = rt_wk(RT_WK_HASH), *eq_name = rt_wk(RT_WK_EQ);
     if (rt_cls_ops && rt_cls_ops->pl_base_kind(c)) return rt_cls_ops->pl_obj_hash(o, bad);     /* an instance of a class that derives from a builtin type: the __hash__ of a class of the program, else the builtin's */
-    for (int32_t k = 0; k < c->nmro; k++) {
-        rt_class *m = c->mro[k];
-        if (m == &rt_type_object) break;
-        bool has_hash = false, has_eq = false;
-        rt_val hfn = rt_val_none();
-        for (int32_t i = 0; i < m->nslots; i++) {
-            if (!m->slots[i].set) continue;
-            if (m->slots[i].id == hash_name) { hfn = m->slots[i].fn; has_hash = true; }
-            else if (m->slots[i].id == eq_name) has_eq = true;
+    uint32_t slot = mro_cache_slot(c, hash_name, MRO_MODE_HASH);
+    mro_cache_ent *ce = &mro_cache[slot];
+    uint8_t hres;
+    rt_val hfn = rt_val_none();
+    if (ce->epoch == mro_epoch && ce->cls == c && ce->name == hash_name && ce->mode == MRO_MODE_HASH) {
+        hres = ce->res;
+        hfn = ce->val;
+    } else {
+        hres = MRO_HASH_IDENTITY;
+        for (int32_t k = 0; k < c->nmro; k++) {
+            rt_class *m = c->mro[k];
+            if (m == &rt_type_object) break;
+            bool has_hash = false, has_eq = false;
+            for (int32_t i = 0; i < m->nslots; i++) {
+                if (!m->slots[i].set) continue;
+                if (m->slots[i].id == hash_name) { hfn = m->slots[i].fn; has_hash = true; }
+                else if (m->slots[i].id == eq_name) has_eq = true;
+            }
+            if (m->extra) {
+                const ntab_ent *he = ntab_find((const ntab *)m->extra, hash_name);
+                if (he) { hfn = he->v; has_hash = true; }
+                if (!has_hash && ntab_find((const ntab *)m->extra, eq_name)) has_eq = true;
+            }
+            if (has_hash) {
+                hres = (hfn.tag == RT_T_NONE) ? MRO_HASH_UNHASHABLE : MRO_HASH_CUSTOM;
+                break;
+            }
+            if (has_eq) { hres = MRO_HASH_UNHASHABLE; break; }
         }
-        if (m->extra) {
-            const ntab_ent *he = ntab_find((const ntab *)m->extra, hash_name);
-            if (he) { hfn = he->v; has_hash = true; }
-            if (!has_hash && ntab_find((const ntab *)m->extra, eq_name)) has_eq = true;
-        }
-        if (has_hash) {
-            if (hfn.tag == RT_T_NONE) { *bad = c->name; return 0; }
-            rt_val r = call_special(o, c, hfn, NULL, 0);
-            if (r.tag == RT_T_BIG) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
-            if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail("TypeError", "__hash__ method should return an integer");
-            return r.v.i == -1 ? -2 : r.v.i;
-        }
-        if (has_eq) { *bad = c->name; return 0; }
+        ce = &mro_cache[slot];
+        ce->epoch = mro_epoch;
+        ce->cls = c;
+        ce->name = hash_name;
+        ce->val = hfn;
+        ce->mode = MRO_MODE_HASH;
+        ce->res = hres;
+    }
+    if (hres == MRO_HASH_UNHASHABLE) { *bad = c->name; return 0; }
+    if (hres == MRO_HASH_CUSTOM) {
+        rt_val r = call_special(o, c, hfn, NULL, 0);
+        if (r.tag == RT_T_BIG) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
+        if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail("TypeError", "__hash__ method should return an integer");
+        return r.v.i == -1 ? -2 : r.v.i;
     }
     int64_t h = mix64((uint64_t)(uintptr_t)o.v.o);
     return h == -1 ? -2 : h;
@@ -2483,23 +2636,25 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         rt_slot *s = rt_class_slot(c, name);
         if (s) {
             s->fn = v; s->set = 1;
+            rt_mro_cache_invalidate();
             if (name->wk == RT_WK_DEL) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
             if (name->wk == RT_WK_GETATTRIBUTE) c->ready |= RT_CLS_HAS_GETATTRIBUTE;
             return;
         }
         rt_cattr *a = rt_class_cattr(c, name);
-        if (a) { a->value = v; a->present = 1; return; }
+        if (a) { a->value = v; a->present = 1; rt_mro_cache_invalidate(); return; }
         if ((name->wk == RT_WK_NAME || name->wk == RT_WK_QUALNAME) && v.tag != RT_T_STR) {
             const char *vt = tag_name(v);            /* a local, not a nested call in the variadic call: TinyCC 0.9.27 (AArch64) crashes on that shape */
             rt_fail_fmt("TypeError", "can only assign string to %s.%s, not '%s'", c->name, name->s.p, vt);
         }
-        if (name->wk == RT_WK_NAME) { c->name = rt_name_intern(*v.v.s)->s.p; return; }
-        if (name->wk == RT_WK_QUALNAME) { c->qual = rt_name_intern(*v.v.s)->s.p; return; }
+        if (name->wk == RT_WK_NAME) { c->name = rt_name_intern(*v.v.s)->s.p; rt_mro_cache_invalidate(); return; }
+        if (name->wk == RT_WK_QUALNAME) { c->qual = rt_name_intern(*v.v.s)->s.p; rt_mro_cache_invalidate(); return; }
         if (name->wk == RT_WK_DICT) rt_fail("AttributeError", "attribute '__dict__' of 'type' objects is not writable");
         if (name->wk == RT_WK_CLASS) {
             if (v.tag != RT_T_CLASS) rt_fail_fmt("TypeError", "__class__ must be set to a class, not '%s' object", tag_name(v));
             if (!cls_is_meta(v.v.c)) rt_fail("TypeError", "__class__ assignment only supported for mutable types or ModuleType subclasses");
             c->meta = v.v.c == &rt_type_type ? NULL : v.v.c;
+            rt_mro_cache_invalidate();
             return;
         }
         if (name->wk == RT_WK_BASES) {
@@ -2517,11 +2672,13 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             c->nbases = out_nb;
             c->mro = NULL;
             c->nmro = 0;
-            c->ready &= ~RT_CLS_READY;
+            c->ready &= ~(RT_CLS_READY | RT_CLS_HAS_FIELDS | RT_CLS_PL_READY | (0xFF << 8));
             class_ready(c);
+            rt_mro_cache_invalidate();
             return;
         }
         ntab_put((ntab **)&c->extra, name, v);
+        rt_mro_cache_invalidate();
         if (name->wk == RT_WK_DEL) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
         if (name->wk == RT_WK_GETATTRIBUTE) c->ready |= RT_CLS_HAS_GETATTRIBUTE;
         return;
@@ -2600,10 +2757,10 @@ void rt_raw_delattr(rt_val o, const rt_name *name)
     case RT_T_CLASS: {
         rt_class *c = o.v.c;
         rt_slot *s = rt_class_slot(c, name);
-        if (s && s->set) { s->set = 0; s->fn = rt_val_none(); return; }
+        if (s && s->set) { s->set = 0; s->fn = rt_val_none(); rt_mro_cache_invalidate(); return; }
         rt_cattr *a = rt_class_cattr(c, name);
-        if (a && a->present) { a->present = 0; return; }
-        if (c->extra && ntab_del((ntab *)c->extra, name)) return;
+        if (a && a->present) { a->present = 0; rt_mro_cache_invalidate(); return; }
+        if (c->extra && ntab_del((ntab *)c->extra, name)) { rt_mro_cache_invalidate(); return; }
         rt_attr_fail_class(c, name->s.p);
     }
     case RT_T_FUNC: {
@@ -2737,6 +2894,7 @@ static void obj_roots_init(void)
     rt_gc_add_root(&fattrs, sizeof fattrs);
     rt_gc_add_root(&g_tab, sizeof g_tab);
     rt_gc_add_root(&g_extra, sizeof g_extra);
+    rt_gc_add_sweep_hook(mro_cache_gc_clear);
     rt_attr_err_suffix_hook = sg_fallback_suffix;
     rt_wk_init();
 }

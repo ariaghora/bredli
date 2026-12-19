@@ -17,6 +17,7 @@ void io_set_prop(rt_class *cls, const char *name, rt_func *getter)
 {
     rt_val p = rt_property_new(sys_func_val(getter), rt_val_none(), rt_val_none(), rt_val_none());
     ntab_put((ntab **)&cls->extra, rt_name_c(name), p);
+    rt_mro_cache_invalidate();
 }
 
 int64_t tm_int_arg(rt_val v)

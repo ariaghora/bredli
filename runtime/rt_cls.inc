@@ -82,7 +82,7 @@ static rt_val cls_type_get_annotations(rt_val *a, int64_t n)
         rt_fail("TypeError", "descriptor '__annotations__' for 'type' objects doesn't apply to this object");
     }
     rt_class *c = a[0].v.c;
-    const rt_name *an = cls_nm("__annotations__");
+    const rt_name *an = rt_wk(RT_WK_ANNOTATIONS);
     const ntab_ent *e = ntab_find((const ntab *)c->extra, an);
     if (e) return e->v;
     if (rt_class_is_builtin(c)) {
@@ -90,6 +90,7 @@ static rt_val cls_type_get_annotations(rt_val *a, int64_t n)
     }
     rt_val d = rt_val_dict(rt_dict_new());
     ntab_put((ntab **)&c->extra, an, d);
+    rt_mro_cache_invalidate();
     return d;
 }
 

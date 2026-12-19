@@ -320,6 +320,7 @@ static rt_slot tstr_iter_slots[] = {
 static void tstr_set_ro_prop(rt_class *c, const char *name, rt_func *getter)
 {
     ntab_put((ntab **)&c->extra, rt_name_c(name), rt_property_new(rt_val_func(getter), rt_val_none(), rt_val_none(), rt_val_none()));
+    rt_mro_cache_invalidate();
 }
 
 static void tstr_init(void)
