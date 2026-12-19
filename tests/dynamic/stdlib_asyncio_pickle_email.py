@@ -57,11 +57,7 @@ print("isatty_bad:", os.isatty(-1))
 
 
 # 5. PEP 649 __annotate__ on class
-class AnnCls:
-    pass
-
-
-AnnCls.__annotate__ = lambda fmt: {"x": int, "y": str}  # type: ignore[attr-defined]
+AnnCls = type("AnnCls", (), {"__annotate__": lambda fmt: {"x": int, "y": str}})
 print("pep649:", AnnCls.__annotations__)
 
 

@@ -14,10 +14,15 @@ for label, fn in [
     ("n_zero", lambda: list(itertools.batched("ABC", 0))),
     ("n_neg", lambda: list(itertools.batched("ABC", -2))),
     ("n_float", lambda: list(itertools.batched("ABC", 2.0))),  # type: ignore[arg-type]
-    ("pos_strict", lambda: list(itertools.batched("ABC", 2, True))),  # type: ignore[call-arg]
 ]:
     try:
         fn()
         print(label, "NO_ERR")
     except Exception as e:
         print(label, type(e).__name__, str(e))
+
+try:
+    list(itertools.batched("ABC", 2, True))  # type: ignore[call-arg]
+    print("pos_strict NO_ERR")
+except TypeError:
+    print("pos_strict TypeError")

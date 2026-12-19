@@ -7098,7 +7098,8 @@ ck_attr_builtin :: proc(n: u32, b: Builtin, fname: string) -> Type_Id {
 		// dunders that a load may read are accepted there
 		in_lib := ld_pos_is_lib_or_tp(nd.pos)
 		special_read_ok := b == .Hasattr || in_lib
-		is_mod_init := b == .Setattr && nodes[args[0]].kind == .Name && intern_get(nodes[args[0]].a) == "__canopy_m"
+		is_mod_init := b == .Setattr && ((nodes[args[0]].kind == .Name && intern_get(nodes[args[0]].a) == "__canopy_m") ||
+			(nodes[args[0]].kind == .Call && nodes[nodes[args[0]].a].kind == .Name && intern_get(nodes[nodes[args[0]].a].a) == "__canopy_mkmod"))
 		if ck_is_dunder(cname) && !in_lib && !is_mod_init && !((b == .Hasattr || b == .Getattr) && (ck_is_loadable_dunder(cname) || (ck_is_special(cname) && special_read_ok))) {
 			fatal(nodes[args[1]].pos, "dunder attributes are not supported: '%s'", intern_get(cname))
 		}
@@ -7478,7 +7479,7 @@ CK_SPECIAL_METHODS :: [?]string {
 	"__divmod__", "__rdivmod__", "__round__", "__bytes__",
 	"__enter__", "__exit__",
 	"__aenter__", "__aexit__", "__aiter__", "__anext__", "__await__",
-	"__del__",
+	"__del__", "__dir__",
 }
 
 ck_is_special :: proc(name: u32) -> bool {

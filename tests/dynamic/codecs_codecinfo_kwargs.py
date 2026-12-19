@@ -30,4 +30,5 @@ class NoDoc:
     pass
 
 
-print("nodoc:", NoDoc().__doc__, isinstance("x".__doc__, (str, type(None))))
+dyn_s: object = "x"
+print("nodoc:", NoDoc().__doc__, isinstance(getattr(dyn_s, "__doc__"), (str, type(None))))
