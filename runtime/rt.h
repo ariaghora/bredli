@@ -345,7 +345,7 @@ struct rt_class {
 #define RT_CLS_BUILTIN 4
 #define RT_CLS_HAS_GETATTRIBUTE 8
 #define RT_CLS_HAS_FIELDS 16
-#define RT_CLS_MODULE 32
+#define RT_CLS_MODULE 64
 #define RT_CLS_PL_READY 32
 struct rt_obj { rt_class *cls; void *extra; };                         /* generated instance structs start with an rt_obj */
 /* A function value. fn is the thunk of the dynamic calling convention (args are boxed rt_val). name is the __qualname__ ("f",
