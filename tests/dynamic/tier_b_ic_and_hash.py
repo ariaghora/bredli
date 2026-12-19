@@ -148,7 +148,7 @@ dunder_g = "__" + "getattr__"
 sa_log = []
 def custom_sa(self, name, val):
     sa_log.append((name, val))
-    object.__setattr__(self, name, val + 1)
+    getattr(object, dunder_sa)(self, name, val + 1)
 setattr(DynBase, dunder_sa, custom_sa)
 set_x(d, 50)
 print("dyn5:", get_x(d), sa_log)
@@ -157,8 +157,8 @@ delattr(DynBase, dunder_sa)
 # Monkeypatch __getattribute__ onto base after IC warm-up
 def custom_ga(self, name):
     if name == "x":
-        return object.__getattribute__(self, name) + 500
-    return object.__getattribute__(self, name)
+        return getattr(object, dunder_ga)(self, name) + 500
+    return getattr(object, dunder_ga)(self, name)
 setattr(DynBase, dunder_ga, custom_ga)
 print("dyn6:", get_x(d))
 delattr(DynBase, dunder_ga)
