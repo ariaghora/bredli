@@ -1073,6 +1073,76 @@ ITL_FUNC(itf_gb_next, gb_next, "groupby.__next__");
 static rt_slot itl_gb_slots[] = { ITL_SLOT("__init__", itf_gb_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_gb_next) };
 static rt_class itc_groupby = { .name = "groupby", .slots = itl_gb_slots, .nslots = 3, .size = sizeof(rt_groupby_obj) };
 
+/* ---------- batched(iterable, n, *, strict=False) ---------- */
+
+typedef struct rt_batched_obj {
+    rt_obj base;
+    rt_iter it;
+    int64_t batch_size;
+    int strict;
+    int done;
+} rt_batched_obj;
+
+static rt_class itc_batched;
+
+static rt_batched_obj *batched_self(rt_val *a, int64_t n, const char *meth)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_batched)) {
+        rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.batched' object", meth);
+    }
+    return (rt_batched_obj *)a[0].v.o;
+}
+
+static rt_val batched_init(rt_val *a, int64_t n)
+{
+    /* rt_sig: nparams=3 (self, iterable, n), nkwonly=1 (strict) */
+    (void)n;
+    rt_batched_obj *s = batched_self(a, 1, "__init__");
+    int64_t bsz = tm_int_arg(a[2]);
+    if (bsz < 1) rt_fail("ValueError", "n must be at least one");
+    s->it = rt_val_iter(a[1]);
+    s->batch_size = bsz;
+    s->strict = (a[3].tag != RT_T_DUMMY) ? (rt_val_truthy(a[3]) ? 1 : 0) : 0;
+    s->done = 0;
+    return rt_val_none();
+}
+
+static rt_val batched_next(rt_val *a, int64_t n)
+{
+    rt_batched_obj *s = batched_self(a, n, "__next__");
+    if (s->done) itl_stop();
+    rt_list *buf = rt_list_new();
+    for (int64_t i = 0; i < s->batch_size; i++) {
+        rt_val v;
+        if (!rt_iter_next(&s->it, &v)) {
+            s->done = 1;
+            break;
+        }
+        rt_list_append(buf, v);
+    }
+    if (buf->len == 0) {
+        s->done = 1;
+        itl_stop();
+    }
+    if (s->strict && buf->len < s->batch_size) {
+        s->done = 1;
+        rt_fail("ValueError", "batched(): incomplete batch");
+    }
+    rt_tuple *t = rt_tuple_new(buf->len);
+    for (int64_t i = 0; i < buf->len; i++) t->items[i] = rt_list_item(buf, i);
+    return rt_val_tuple(t);
+}
+
+static const char *const itl_batched_names[4] = { "self", "iterable", "n", "strict" };
+static const uint8_t itl_batched_kwdef[1] = { 1 };
+static const rt_sig itl_batched_sig = { .nposonly = 1, .nkwonly = 1, .varargs = 0, .varkw = 0, .kwhasdef = itl_batched_kwdef };
+static rt_func itf_batched_init = {
+    .fn = batched_init, .name = "batched.__init__", .nparams = 3, .pnames = itl_batched_names, .sig = &itl_batched_sig
+};
+ITL_FUNC(itf_batched_next, batched_next, "batched.__next__");
+static rt_slot itl_batched_slots[] = { ITL_SLOT("__init__", itf_batched_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_batched_next) };
+static rt_class itc_batched = { .name = "batched", .slots = itl_batched_slots, .nslots = 3, .size = sizeof(rt_batched_obj) };
+
 static void nm_build_itertools(rt_obj *m)
 {
     nm_set(m, "count", rt_val_class(&itc_count));
@@ -1092,6 +1162,7 @@ static void nm_build_itertools(rt_obj *m)
     nm_set(m, "combinations_with_replacement", rt_val_class(&itc_cwr));
     nm_set(m, "zip_longest", rt_val_class(&itc_zip_longest));
     nm_set(m, "groupby", rt_val_class(&itc_groupby));
+    nm_set(m, "batched", rt_val_class(&itc_batched));
 }
 
 void rt_reg_mod_itertools(void) { rt_native_register("itertools", nm_build_itertools); }
