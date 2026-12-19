@@ -59,6 +59,9 @@ rt_val rt_mod_new(rt_str name)
     rt_obj *m = rt_obj_new(&rt_native_module_class, sizeof(rt_obj));
     nm_set(m, "__name__", rt_val_str(name));
     nm_set(m, "__doc__", rt_val_none());
+    nm_set(m, "__package__", rt_val_none());
+    nm_set(m, "__loader__", rt_val_none());
+    nm_set(m, "__spec__", rt_val_none());
     return rt_val_obj(m);
 }
 
