@@ -977,6 +977,7 @@ bool object_attr(rt_val recv, const rt_name *n, bool probe, rt_val *out)
 {
     if (is_name(n, "__module__")) { if (!probe) *out = cstr_val("__main__"); return true; }
     if (is_name(n, "__weakref__")) { if (!probe) *out = rt_val_none(); return true; }
+    if (is_name(n, "__doc__")) { if (!probe) *out = rt_val_none(); return true; }
     if (!name_in(n->s.p, object_attrs)) return false;
     if (!probe && obj_native_attr(recv, n, out)) return true;
     if (!probe) rt_fail_fmt("NotImplementedError", "the value of the attribute '%s' of an instance is not supported", n->s.p);
@@ -1982,11 +1983,11 @@ static rt_val code_replace(rt_val *a, int64_t n)
 
 static const char *const code_replace_pnames[] = { "self" };
 static const rt_sig code_replace_sig = { .nposonly = 1, .nkwonly = 0, .varargs = 0, .varkw = 1 };
-static rt_func code_fn_replace = {
+rt_func rt_code_fn_replace = {
     .fn = code_replace, .name = "code.replace", .nparams = 1, .pnames = code_replace_pnames, .sig = &code_replace_sig
 };
 static rt_slot code_slots[] = {
-    { "replace", { RT_T_FUNC, { .fn = &code_fn_replace } }, 1, 0, NULL },
+    { "replace", { RT_T_FUNC, { .fn = &rt_code_fn_replace } }, 1, 0, NULL },
 };
 rt_class rt_type_code = { .name = "code", .slots = code_slots, .nslots = 1, .ready = RT_CLS_BUILTIN };
 

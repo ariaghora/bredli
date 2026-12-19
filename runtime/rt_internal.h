@@ -342,6 +342,7 @@ extern rt_list *cls_created;
 extern int descr_live;
 extern rt_class notimpl_cls;
 extern rt_class ellipsis_cls;
+extern rt_func rt_code_fn_replace;
 ntab_ent *ntab_find(const ntab *t, const rt_name *n);
 void ntab_put(ntab **tp, const rt_name *n, rt_val v);
 void class_ready(rt_class *c);
