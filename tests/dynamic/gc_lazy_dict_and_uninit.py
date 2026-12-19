@@ -9,11 +9,16 @@ d0: dict = {}
 print("1_empty:", len(d0), list(d0), list(d0.keys()), list(d0.values()), list(d0.items()), d0 == {}, d0 != {1: 2})
 print("1_get_pop:", d0.get("k"), d0.get("k", 7), d0.pop("k", 9))
 
+def _unhash(flag: bool):
+    return [] if flag else 0
+
+bad_key = _unhash(True)
+
 for label, fn in [
-    ("in_list", lambda: [] in d0),
-    ("get_list", lambda: d0.get([])),
-    ("getitem_list", lambda: d0[[]]),
-    ("pop_list", lambda: d0.pop([], 0)),
+    ("in_list", lambda: bad_key in d0),
+    ("get_list", lambda: d0.get(bad_key)),
+    ("getitem_list", lambda: d0[bad_key]),
+    ("pop_list", lambda: d0.pop(bad_key, 0)),
 ]:
     try:
         fn()
@@ -34,7 +39,7 @@ print("1_filled:", list(d0.items()), d0.copy())
 d0.clear()
 print("1_cleared:", len(d0), list(d0), "a" in d0)
 try:
-    _ = [] in d0
+    _ = bad_key in d0
     print("1_cleared_unhashable: FAIL")
 except TypeError:
     print("1_cleared_unhashable: TypeError")
