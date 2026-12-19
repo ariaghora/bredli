@@ -39,7 +39,7 @@ struct rt_shape {
     uint32_t nslots;
     int32_t slot_idx;
     uint8_t is_dict_mode;
-    uint8_t has_idx;
+    uint8_t idx_state;         /* 0..3: lookup counter before building idx; 0xFF: idx built */
     uint16_t edge_len;
     uint16_t edge_cap;
     uint16_t idx_cap;
@@ -105,13 +105,13 @@ static void shape_build_idx(rt_shape *sh)
     }
     sh->idx = tab;
     sh->idx_cap = cap;
-    sh->has_idx = 1u;
+    sh->idx_state = 0xFFu;
 }
 
 static inline int32_t rt_shape_find(rt_shape *sh, const rt_name *name)
 {
     if (!sh || sh->nslots == 0u) return -1;
-    if (sh->has_idx) {
+    if (sh->idx_state == 0xFFu) {
         uint64_t mask = (uint64_t)sh->idx_cap - 1u;
         uint64_t i = ntab_hash(name) & mask;
         for (;;) {
@@ -122,15 +122,17 @@ static inline int32_t rt_shape_find(rt_shape *sh, const rt_name *name)
         }
     }
     if (sh->nslots > 8u) {
-        shape_build_idx(sh);
-        if (sh->has_idx) {
-            uint64_t mask = (uint64_t)sh->idx_cap - 1u;
-            uint64_t i = ntab_hash(name) & mask;
-            for (;;) {
-                const rt_shape_idx_ent *e = &sh->idx[i];
-                if (!e->name) return -1;
-                if (e->name == name) return e->slot_idx;
-                i = (i + 1u) & mask;
+        if (++sh->idx_state >= 4u) {
+            shape_build_idx(sh);
+            if (sh->idx_state == 0xFFu) {
+                uint64_t mask = (uint64_t)sh->idx_cap - 1u;
+                uint64_t i = ntab_hash(name) & mask;
+                for (;;) {
+                    const rt_shape_idx_ent *e = &sh->idx[i];
+                    if (!e->name) return -1;
+                    if (e->name == name) return e->slot_idx;
+                    i = (i + 1u) & mask;
+                }
             }
         }
     }
@@ -289,10 +291,12 @@ void rt_obj_extra_put(rt_obj *o, const rt_name *name, rt_val v)
 {
     rt_shape_bag *bag = (rt_shape_bag *)o->extra;
     if (!bag) {
-        rt_shape *next = rt_shape_transition(&rt_shape_root, name);
-        if (next) {
-            rt_shape_bag_grow_put(o, NULL, next, next->slot_idx, v);
-            return;
+        if (!(o->cls->ready & RT_CLS_MODULE)) {
+            rt_shape *next = rt_shape_transition(&rt_shape_root, name);
+            if (next) {
+                rt_shape_bag_grow_put(o, NULL, next, next->slot_idx, v);
+                return;
+            }
         }
         rt_dict *d = rt_dict_new();
         dict_set_name(d, name, v);

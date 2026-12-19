@@ -326,7 +326,7 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
                     rt_gc_wb_val(fp, v);
                     return;
                 } else if (!(rt_cls_ops && rt_cls_ops->slots_deny(c, name))) {
-                    if (sh_id != RT_SHAPE_ID_DICT) {
+                    if (sh_id != RT_SHAPE_ID_DICT && !(c->ready & RT_CLS_MODULE)) {
                         int32_t sidx = sh ? rt_shape_find(sh, name) : -1;
                         if (sidx >= 0) {
                             ic->e[slot].cls = c;
