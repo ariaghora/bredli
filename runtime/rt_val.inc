@@ -148,11 +148,12 @@ rt_bool rt_val_isinstance_kind(rt_val v, int kind)
 
 rt_val rt_val_str(rt_str s)
 {
-    rt_str *p = rt_alloc(sizeof *p);
-    *p = s;
+    rt_str_box *p = rt_alloc(sizeof *p);
+    p->s = s;
+    p->py_hash = -1;
     rt_val v;
     v.tag = RT_T_STR;
-    v.v.s = p;
+    v.v.s = &p->s;
     return v;
 }
 
@@ -307,7 +308,14 @@ rt_bool rt_val_eq(rt_val a, rt_val b)
     }
     switch (a.tag) {
     case RT_T_NONE: return true;
-    case RT_T_STR: return rt_str_eq(*a.v.s, *b.v.s);
+    case RT_T_STR: {
+        const rt_str *sa = a.v.s, *sb = b.v.s;
+        if (sa == sb) return true;
+        if (sa->len != sb->len) return false;
+        int64_t ha = ((const rt_str_box *)sa)->py_hash, hb = ((const rt_str_box *)sb)->py_hash;
+        if (ha != -1 && hb != -1 && ha != hb) return false;
+        return sa->len == 0 || memcmp(sa->p, sb->p, (size_t)sa->len) == 0;
+    }
     case RT_T_LIST: {
         if (a.v.l == b.v.l) return true;
         if (a.v.l->len != b.v.l->len) return false;
@@ -315,16 +323,18 @@ rt_bool rt_val_eq(rt_val a, rt_val b)
             return a.v.l->len == 0 || memcmp(a.v.l->u.i, b.v.l->u.i, (size_t)a.v.l->len * sizeof(rt_int)) == 0;
         rt_enter();
         for (int64_t i = 0; i < a.v.l->len && i < b.v.l->len; i++) {
-            if (!rt_val_eq(rt_list_item(a.v.l, i), rt_list_item(b.v.l, i))) { rt_leave(); return false; }
+            if (!rt_key_eq(rt_list_item(a.v.l, i), rt_list_item(b.v.l, i))) { rt_leave(); return false; }
         }
         rt_leave();
         return a.v.l->len == b.v.l->len;
     }
     case RT_T_TUPLE: {
-        if (a.v.t == b.v.t) return true;
-        if (a.v.t->len != b.v.t->len) return false;
+        const rt_tuple *ta = a.v.t, *tb = b.v.t;
+        if (ta == tb) return true;
+        if (ta->len != tb->len) return false;
+        if (ta->py_hash != -1 && tb->py_hash != -1 && ta->py_hash != tb->py_hash) return false;
         rt_enter();
-        for (int64_t i = 0; i < a.v.t->len; i++) if (!rt_val_eq(a.v.t->items[i], b.v.t->items[i])) { rt_leave(); return false; }
+        for (int64_t i = 0; i < ta->len; i++) if (!rt_key_eq(ta->items[i], tb->items[i])) { rt_leave(); return false; }
         rt_leave();
         return true;
     }

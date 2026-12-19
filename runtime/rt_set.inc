@@ -151,7 +151,7 @@ static void set_add_entry(rt_set *so, rt_val key, int64_t hash)
         do {
             if (entry->key.tag == RT_SET_NULL) goto found_unused_or_dummy;
             if (entry->hash == hash) {
-                if (rt_val_eq(entry->key, key)) return;    /* already there */
+                if (rt_key_eq(entry->key, key)) return;    /* already there */
             } else if (entry->key.tag == RT_T_DUMMY) {
                 freeslot = entry;      /* python3 3.15 reuses the LAST dummy it passed (a simulation of both rules, 3000 random sequences: only this one agrees) */
             }
@@ -183,7 +183,7 @@ static rt_set_entry *set_lookkey(const rt_set *so, rt_val key, int64_t hash)   /
         int probes = (i + SET_LINEAR_PROBES <= mask) ? SET_LINEAR_PROBES : 0;
         do {
             if (entry->key.tag == RT_SET_NULL) return entry;
-            if (entry->hash == hash && rt_val_eq(entry->key, key)) return entry;
+            if (entry->hash == hash && rt_key_eq(entry->key, key)) return entry;
             entry++;
         } while (probes--);
         perturb >>= SET_PERTURB_SHIFT;
@@ -377,7 +377,7 @@ static rt_set *set_difference(rt_set *so, rt_val other)
     int64_t pos = 0;
     const rt_set_entry *e;
     while (set_next(so, &pos, &e)) {
-        bool in_other = other.tag == RT_T_DICT ? rt_dict_has(other.v.d, e->key) : set_contains_entry(other.v.st, e->key, e->hash);
+        bool in_other = other.tag == RT_T_DICT ? (dict_find(other.v.d, e->key, mix64((uint64_t)e->hash), NULL) >= 0) : set_contains_entry(other.v.st, e->key, e->hash);
         if (!in_other) set_add_entry(result, e->key, e->hash);
     }
     return result;

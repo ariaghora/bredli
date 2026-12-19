@@ -343,6 +343,7 @@ rt_tuple *rt_tuple_new(int64_t n)
     if (n == 0) return rt_tuple_empty();
     rt_tuple *t = rt_alloc(sizeof(rt_tuple) + (size_t)n * sizeof(rt_val));
     t->len = n;
+    t->py_hash = -1;
     for (int64_t i = 0; i < n; i++) t->items[i] = rt_val_none();
     return t;
 }
@@ -373,6 +374,7 @@ rt_tuple *rt_tuple_empty(void)
     if (!rt_empty_tuple) {
         rt_empty_tuple = rt_alloc(sizeof(rt_tuple));
         rt_empty_tuple->len = 0;
+        rt_empty_tuple->py_hash = -1;
         rt_gc_add_root(&rt_empty_tuple, sizeof rt_empty_tuple);
     }
     return rt_empty_tuple;
@@ -452,21 +454,11 @@ int64_t val_hash(rt_val v, const char **bad)          /* *bad = type name of an 
         if (v.v.cx->im == 0.0) return val_hash(rt_val_float(v.v.cx->re), bad);
         return mix64((uint64_t)rt_complex_ops->py_hash(v.v.cx));
     case RT_T_NONE: return 0x3243F6A8885A308DLL;
-    case RT_T_STR: {
-        uint64_t h = 1469598103934665603ULL;
-        for (int64_t i = 0; i < v.v.s->len; i++) h = (h ^ (unsigned char)v.v.s->p[i]) * 1099511628211ULL;
-        return mix64(h);
-    }
+    case RT_T_STR: return mix64((uint64_t)py_hash(v, bad));
     case RT_T_TUPLE: {
-        uint64_t h = 0x345678;
-        rt_enter();
-        for (int64_t i = 0; i < v.v.t->len; i++) {
-            int64_t x = val_hash(v.v.t->items[i], bad);
-            if (*bad) { rt_leave(); return 0; }
-            h = (uint64_t)mix64(h ^ (uint64_t)x) + 0x9E3779B97F4A7C15ULL;
-        }
-        rt_leave();
-        return mix64(h ^ (uint64_t)v.v.t->len);
+        int64_t ph = py_hash(v, bad);
+        if (*bad) return 0;
+        return mix64((uint64_t)ph);
     }
     case RT_T_OBJ: return rt_obj_hash(v, bad);
     case RT_T_BYTES: return mix64((uint64_t)rt_bytes_ops->hash(v));
@@ -562,17 +554,9 @@ int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot)   /* entry 
         if (ix == -1) return -1;
         if (ix >= 0) {
             rt_dict_entry *e = &d->ent[ix];
-            if (e->hash == h) {
-                if (e->key.tag == RT_T_STR && key.tag == RT_T_STR) {
-                    const rt_str *a = e->key.v.s, *b = key.v.s;
-                    if (a == b || (a->len == b->len && (a->len == 0 || memcmp(a->p, b->p, (size_t)a->len) == 0))) {
-                        if (pslot) *pslot = (int64_t)i;
-                        return ix;
-                    }
-                } else if (rt_val_eq(e->key, key)) {
-                    if (pslot) *pslot = (int64_t)i;
-                    return ix;
-                }
+            if (e->hash == h && rt_key_eq(e->key, key)) {
+                if (pslot) *pslot = (int64_t)i;
+                return ix;
             }
         }
         perturb >>= 5;

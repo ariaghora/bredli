@@ -17,6 +17,7 @@ typedef bool rt_bool;
 typedef int8_t rt_none;
 #define RT_NONE ((rt_none)0)
 typedef struct { const char *p; int64_t len; } rt_str;                    /* len in bytes */
+typedef struct rt_str_box { rt_str s; int64_t py_hash; } rt_str_box;      /* boxed str with lazy cached CPython SipHash-1-3 (-1 = uncomputed) */
 #define RT_STR(lit) ((rt_str){ "" lit, (int64_t)(sizeof("" lit) - 1) })   /* literal with escapes, embedded NULs ok */
 
 void rt_init(void);                    /* stdout buffer, string arena */
@@ -181,7 +182,7 @@ struct rt_bytes { int64_t len, cap; unsigned char *p; int ro; int64_t stride; in
 #define RT_LIST_INT   1   /* unboxed int64_t array in u.i: every element is a plain RT_T_INT (never bool, never big int) */
 #define RT_LIST_VAL   2   /* boxed rt_val array in u.v */
 struct rt_list { int64_t len, cap; uint8_t kind; union { rt_val *v; rt_int *i; } u; };
-struct rt_tuple { int64_t len; rt_val items[]; };
+struct rt_tuple { int64_t len; int64_t py_hash; rt_val items[]; };
 typedef struct { rt_val key, value; int64_t hash; } rt_dict_entry;     /* key.tag == RT_T_DUMMY: deleted */
 struct rt_dict { int64_t len, nent, cap, mask; rt_dict_entry *ent; int32_t *idx; int keykind; int proxy; };   /* insertion ordered compact table; keykind: 0 no key yet, 1 all str keys, 2 general (mirrors CPython's resize on the switch); proxy: the read-only view of a class namespace (a mappingproxy): rt_dict_set and rt_dict_delete refuse, the runtime itself changes it through dict_set_raw */
 #define RT_VIEW_KEYS 0
@@ -357,9 +358,14 @@ enum {
 #define RT_NMF_CLS_BUILTIN      4u   /* cls_builtin_attr candidate */
 #define RT_NMF_BUILTIN_CLS_ATTR 8u   /* rt_builtin_class_attr candidate (from_bytes, fromhex, maketrans) */
 typedef struct rt_name {
-    rt_str s;
+    union {
+        rt_str_box box;
+        struct {
+            rt_str s;
+            int64_t py_hash;                                            /* cached str_py_hash(s) (CPython SipHash-1-3) */
+        };
+    };
     int64_t id;
-    int64_t py_hash;                                                    /* cached str_py_hash(s) (CPython SipHash-1-3) */
     int64_t dict_hash;                                                  /* cached mix64((uint64_t)py_hash), matches dict_key_hash */
     uint32_t flags;                                                     /* RT_NMF_* classification bits */
     uint16_t wk;                                                        /* RT_WK_* enum id (0 = ordinary name) */

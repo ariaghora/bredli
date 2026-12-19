@@ -299,6 +299,36 @@ int64_t float_py_hash(double v);
 int64_t str_py_hash(rt_str s);
 int64_t py_hash(rt_val v, const char **bad);
 
+static inline rt_bool rt_key_eq(rt_val a, rt_val b)
+{
+    if (a.tag == b.tag) {
+        switch (a.tag) {
+        case RT_T_INT: case RT_T_BOOL: return a.v.i == b.v.i;
+        case RT_T_STR: {
+            const rt_str *sa = a.v.s, *sb = b.v.s;
+            if (sa == sb) return true;
+            if (sa->len != sb->len) return false;
+            int64_t ha = ((const rt_str_box *)sa)->py_hash, hb = ((const rt_str_box *)sb)->py_hash;
+            if (ha != -1 && hb != -1 && ha != hb) return false;
+            return sa->len == 0 || memcmp(sa->p, sb->p, (size_t)sa->len) == 0;
+        }
+        case RT_T_OBJ:
+            if (a.v.o == b.v.o) return true;
+            break;
+        case RT_T_TUPLE:
+            if (a.v.t == b.v.t) return true;
+            if (a.v.t->len != b.v.t->len) return false;
+            if (a.v.t->py_hash != -1 && b.v.t->py_hash != -1 && a.v.t->py_hash != b.v.t->py_hash) return false;
+            break;
+        case RT_T_CLASS: return a.v.c == b.v.c;
+        case RT_T_FUNC: return a.v.fn == b.v.fn;
+        case RT_T_NONE: return true;
+        default: break;
+        }
+    }
+    return rt_val_eq(a, b);
+}
+
 /* ---------- rt_val.c ---------- */
 extern bool rt_aug_on;
 extern rt_val rt_aug_a, rt_aug_b;

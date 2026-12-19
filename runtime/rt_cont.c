@@ -131,22 +131,31 @@ int64_t py_hash(rt_val v, const char **bad)
     case RT_T_COMPLEX: return rt_complex_ops->py_hash(v.v.cx);
     case RT_T_NONE: return 4238894112LL;
     case RT_T_BIG: return rt_big_hash(v);
-    case RT_T_STR: return str_py_hash(*v.v.s);
+    case RT_T_STR: {
+        const rt_str_box *sb = (const rt_str_box *)v.v.s;
+        if (sb->py_hash != -1) return sb->py_hash;
+        int64_t h = str_py_hash(sb->s);
+        ((rt_str_box *)(uintptr_t)sb)->py_hash = h;
+        return h;
+    }
     case RT_T_TUPLE: {
+        rt_tuple *t = v.v.t;
+        if (t->py_hash != -1) return t->py_hash;
         const uint64_t P1 = 11400714785074694791ULL, P2 = 14029467366897019727ULL, P5 = 2870177450012600261ULL;
         uint64_t acc = P5;
         rt_nest_enter();
-        for (int64_t i = 0; i < v.v.t->len; i++) {
-            uint64_t lane = (uint64_t)py_hash(v.v.t->items[i], bad);
+        for (int64_t i = 0; i < t->len; i++) {
+            uint64_t lane = (uint64_t)py_hash(t->items[i], bad);
             if (*bad) { rt_nest_leave(); return 0; }
             acc += lane * P2;
             acc = (acc << 31) | (acc >> 33);
             acc *= P1;
         }
         rt_nest_leave();
-        acc += (uint64_t)v.v.t->len ^ (P5 ^ 3527539ULL);
-        if (acc == (uint64_t)-1) return 1546275796;
-        return (int64_t)acc;
+        acc += (uint64_t)t->len ^ (P5 ^ 3527539ULL);
+        int64_t r = (acc == (uint64_t)-1) ? 1546275796 : (int64_t)acc;
+        t->py_hash = r;
+        return r;
     }
     case RT_T_BYTES: return rt_bytes_ops->hash(v);
     case RT_T_MEMVIEW:
