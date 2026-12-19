@@ -527,5 +527,6 @@ main :: proc() {
 	} else if opts.emit_c != "" {
 		progress_done(fmt.tprintf("wrote %s", opts.emit_c))
 	}
+	par_pool_shutdown()
 	vmem.arena_destroy(&c_arena)
 }

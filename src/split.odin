@@ -78,9 +78,9 @@ split_ident_byte :: proc(c: u8) -> bool {
 }
 
 // The distinct identifiers of `text` (a word may sit inside a string or a comment: that only adds a declaration).
-split_idents :: proc(text: string) -> []string {
-	seen := make(map[string]struct{})
-	out := make([dynamic]string)
+split_idents :: proc(text: string, allocator := context.allocator) -> []string {
+	seen := make(map[string]struct{}, 16, context.temp_allocator)
+	out := make([dynamic]string, 0, 16, allocator)
 	i := 0
 	for i < len(text) {
 		c := text[i]
@@ -142,12 +142,122 @@ split_add_decl :: proc(pool: ^[dynamic]Split_Decl, by_name: ^map[string][dynamic
 		return
 	}
 	seen[text] = {}
-	append(pool, Split_Decl{name = name, text = text, mentions = split_idents(text), droppable = droppable})
+	append(pool, Split_Decl{name = name, text = text, droppable = droppable})
 	if name not_in by_name^ {
 		by_name[name] = make([dynamic]int)
 	}
 	list := &by_name[name]
 	append(list, len(pool) - 1)
+}
+
+Split_Mentions_Ctx :: struct {
+	pool: []Split_Decl,
+}
+
+split_mentions_worker :: proc(worker_id: int, start: int, end: int, user_data: rawptr) {
+	_ = worker_id
+	ctx := (^Split_Mentions_Ctx)(user_data)
+	for i in start ..< end {
+		ctx.pool[i].mentions = split_idents(ctx.pool[i].text, context.allocator)
+	}
+}
+
+Split_Units_Ctx :: struct {
+	preamble:      []string,
+	items:         []Split_Item,
+	pool:          []Split_Decl,
+	by_name:       ^map[string][dynamic]int,
+	owners:        []int,
+	owner_buckets: [][]int,
+	out:           []Split_Unit,
+}
+
+split_build_unit_text :: proc(
+	preamble: []string,
+	pool: []Split_Decl,
+	by_name: ^map[string][dynamic]int,
+	body_idents: []string,
+	body_text: string,
+	o: int,
+	drop_main: bool,
+) -> (text: string, saw_droppable: bool) {
+	need := make([]bool, len(pool), context.temp_allocator)
+	visited := make(map[string]struct{}, len(body_idents) * 2 + 16, context.temp_allocator)
+	work := make([dynamic]string, 0, len(body_idents) + 32, context.temp_allocator)
+	append(&work, ..body_idents)
+	for len(work) > 0 {
+		tok := pop(&work)
+		if tok in visited {
+			continue
+		}
+		visited[tok] = {}
+		if list, found := by_name[tok]; found {
+			for idx in list {
+				if !need[idx] {
+					if drop_main && o != 0 && pool[idx].droppable {
+						continue
+					}
+					need[idx] = true
+					if pool[idx].droppable {
+						saw_droppable = true
+					}
+					append(&work, ..pool[idx].mentions)
+				}
+			}
+		}
+	}
+	cap_hint := len(body_text) + 256
+	for d, idx in pool {
+		if need[idx] {
+			cap_hint += len(d.text) + 1
+		}
+	}
+	file := strings.builder_make_len_cap(0, cap_hint, context.allocator)
+	for l in preamble {
+		strings.write_string(&file, l)
+		strings.write_string(&file, "\n")
+	}
+	strings.write_string(&file, "\n")
+	for d, idx in pool {
+		if need[idx] {
+			strings.write_string(&file, d.text)
+			strings.write_string(&file, "\n")
+		}
+	}
+	strings.write_string(&file, "\n")
+	strings.write_string(&file, body_text)
+	return strings.to_string(file), saw_droppable
+}
+
+split_units_worker :: proc(worker_id: int, start: int, end: int, user_data: rawptr) {
+	_ = worker_id
+	ctx := (^Split_Units_Ctx)(user_data)
+	for oi in start ..< end {
+		o := ctx.owners[oi]
+		bucket := ctx.owner_buckets[oi]
+		body_cap := 0
+		for item_idx in bucket {
+			body_cap += len(ctx.items[item_idx].body)
+		}
+		body := strings.builder_make_len_cap(0, body_cap, context.temp_allocator)
+		for item_idx in bucket {
+			strings.write_string(&body, ctx.items[item_idx].body)
+		}
+		body_text := strings.to_string(body)
+		body_idents := split_idents(body_text, context.temp_allocator)
+
+		text0, saw_droppable := split_build_unit_text(ctx.preamble, ctx.pool, ctx.by_name, body_idents, body_text, o, false)
+		if o == 0 || !saw_droppable {
+			ctx.out[oi] = Split_Unit{owner = o, text = text0}
+		} else {
+			text1, _ := split_build_unit_text(ctx.preamble, ctx.pool, ctx.by_name, body_idents, body_text, o, true)
+			if text0 == text1 {
+				ctx.out[oi] = Split_Unit{owner = o, text = text0}
+			} else {
+				ctx.out[oi] = Split_Unit{owner = o, text = text1, full_text = text0}
+			}
+		}
+	}
 }
 
 // Cut `c_text` into one file per module. ok = false: the text has a shape that is not handled, compile it as one file.
@@ -325,86 +435,53 @@ split_program :: proc(c_text: string) -> (units: []Split_Unit, ok: bool) {
 		return nil, false
 	}
 
-	pool := make([dynamic]Split_Decl)
-	by_name := make(map[string][dynamic]int)
-	seen_decl := make(map[string]struct{})
-	owners := make([dynamic]int)
-	append(&owners, 0)
-	for it in items {
+	pool := make([dynamic]Split_Decl, 0, len(items))
+	by_name := make(map[string][dynamic]int, len(items))
+	seen_decl := make(map[string]struct{}, len(items))
+	owner_map := make(map[int][dynamic]int)
+	owner_map[0] = make([dynamic]int)
+	for it, idx in items {
 		split_add_decl(&pool, &by_name, &seen_decl, it.name, it.decl, it.owner == 0 && it.kind != .Type && strings.has_prefix(it.name, "py_"))
 		if it.kind == .Func || it.kind == .Var {
-			found := false
-			for o in owners {
-				if o == it.owner {
-					found = true
-				}
+			if it.owner not_in owner_map {
+				owner_map[it.owner] = make([dynamic]int)
 			}
-			if !found {
-				append(&owners, it.owner)
-			}
+			b := &owner_map[it.owner]
+			append(b, idx)
 		}
 	}
-	slice_sort_ints(owners[:])
+	owners := make([]int, len(owner_map))
+	oi_k := 0
+	for o in owner_map {
+		owners[oi_k] = o
+		oi_k += 1
+	}
+	slice_sort_ints(owners)
 
-	out := make([dynamic]Split_Unit)
+	owner_buckets := make([][]int, len(owners))
+	for o, oi in owners {
+		owner_buckets[oi] = owner_map[o][:]
+	}
+
+	mentions_ctx := Split_Mentions_Ctx{pool = pool[:]}
+	par_for(len(pool), 256, 64, .Stage, &mentions_ctx, split_mentions_worker)
+
+	out := make([]Split_Unit, len(owners))
 	if progress_mode != .Off && len(owners) > 1 {
 		progress_stage_update("splitting %d modules", len(owners))
 	}
-	for o, oi in owners {
-		if progress_stage_due() {
-			progress_stage_update("%d/%d modules", oi + 1, len(owners))
-		}
-		body := strings.builder_make()
-		for it in items {
-			if (it.kind == .Func || it.kind == .Var) && it.owner == o {
-				strings.write_string(&body, it.body)
-			}
-		}
-		body_text := strings.to_string(body)
-		texts: [2]string // 0: every declaration the file mentions; 1: without those of the main file (not for the main file itself)
-		for pass in 0 ..< 2 {
-		need := make([]bool, len(pool))
-		visited := make(map[string]struct{})
-		work := make([dynamic]string)
-		append(&work, ..split_idents(body_text))
-		for len(work) > 0 {
-			tok := pop(&work)
-			if tok in visited {
-				continue
-			}
-			visited[tok] = {}
-			if list, found := by_name[tok]; found {
-				for idx in list {
-					if !need[idx] && !(pass == 1 && o != 0 && pool[idx].droppable) {
-						need[idx] = true
-						append(&work, ..pool[idx].mentions)
-					}
-				}
-			}
-		}
-		file := strings.builder_make()
-		for l in preamble {
-			strings.write_string(&file, l)
-			strings.write_string(&file, "\n")
-		}
-		strings.write_string(&file, "\n")
-		for d, idx in pool {
-			if need[idx] {
-				strings.write_string(&file, d.text)
-				strings.write_string(&file, "\n")
-			}
-		}
-		strings.write_string(&file, "\n")
-		strings.write_string(&file, body_text)
-		texts[pass] = strings.to_string(file)
-		}
-		if texts[0] == texts[1] {
-			append(&out, Split_Unit{owner = o, text = texts[0]})
-		} else {
-			append(&out, Split_Unit{owner = o, text = texts[1], full_text = texts[0]})
-		}
+	units_ctx := Split_Units_Ctx {
+		preamble      = preamble[:],
+		items         = items[:],
+		pool          = pool[:],
+		by_name       = &by_name,
+		owners        = owners,
+		owner_buckets = owner_buckets,
+		out           = out,
 	}
-	return out[:], true
+	par_for(len(owners), 4, 1, .Persist, &units_ctx, split_units_worker)
+	par_reset_stage()
+	return out, true
 }
 
 slice_sort_ints :: proc(a: []int) {
