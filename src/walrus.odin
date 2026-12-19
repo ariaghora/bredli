@@ -185,7 +185,14 @@ ck_walrus :: proc(n: u32) -> Type_Id {
 	nd := nodes[n]
 	target := nodes[nd.a]
 	if len(ck_comp_vars) != 0 {
-		fatal(nd.pos, "an assignment expression inside a comprehension is not supported (CPython binds '%s' in the enclosing scope)", intern_get(target.a))
+		if ck_cbody_ns_sym != 0 {
+			fatal(nd.pos, "assignment expression within a comprehension cannot be used in a class body")
+		}
+		for cv in ck_comp_vars {
+			if cv[0] == target.a {
+				fatal(nd.pos, "assignment expression cannot rebind comprehension iteration variable '%s'", intern_get(target.a))
+			}
+		}
 	}
 	if ck_is_dunder(target.a) {
 		fatal(target.pos, "assignment expressions to the dunder name '%s' are not supported", intern_get(target.a))

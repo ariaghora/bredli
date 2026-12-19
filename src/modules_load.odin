@@ -4324,6 +4324,15 @@ rw_collect_walrus :: proc(e: u32, names: ^[dynamic]u32) {
 			rw_collect_walrus(pairs[i], names)
 			rw_collect_walrus(pairs[i + 1], names)
 		}
+	case .List_Comp, .Gen_Exp:
+		for clause in list_get(nd.b) {
+			cf := nodes[clause]
+			rw_collect_walrus(cf.b, names)
+			for cond in list_get(cf.c) {
+				rw_collect_walrus(cond, names)
+			}
+		}
+		rw_collect_walrus(nd.a, names)
 	}
 }
 

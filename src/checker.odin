@@ -4842,15 +4842,35 @@ ck_iterable :: proc(it: u32, gen_ok: bool, what: string) -> Type_Id {
 ck_comp :: proc(n: u32) -> Type_Id {
 	nd := nodes[n]
 	mark := len(ck_comp_vars)
-	for clause in list_get(nd.b) {
+	entry: Ck_Flow
+	has_entry := false
+	prior_walrus: map[u32]bool
+	if have_walrus {
+		prior_walrus = make(map[u32]bool, 4, context.temp_allocator)
+	}
+	for clause, ci in list_get(nd.b) {
 		cf := nodes[clause]
 		elem := ck_iterable(cf.b, false, "a comprehension")
+		if ci == 0 && have_walrus {
+			entry = ck_flow_clone(ck_flow)
+			has_entry = true
+		}
+		if ci > 0 && have_walrus {
+			wt := make([dynamic]u32, 0, 2, context.temp_allocator)
+			walrus_expr(cf.b, &wt)
+			for w in wt {
+				prior_walrus[nodes[w].a] = true
+			}
+		}
 		ck_attach_pending(n)
 		target := nodes[cf.a]
 		if target.kind != .Name {
 			fatal(target.pos, "comprehension targets must be plain names")
 		}
 		ck_check_reserved(target.a, target.pos, "use as a comprehension variable")
+		if have_walrus && prior_walrus[target.a] {
+			fatal(target.pos, "comprehension inner loop cannot rebind assignment expression target '%s'", intern_get(target.a))
+		}
 		csym := sym_add(Symbol{name = target.a, kind = .Comp_Var, type = elem, func = ck_cur_func, node = clause})
 		nodes[clause].d = csym
 		nodes[clause].type = TY_INVALID
@@ -4859,10 +4879,20 @@ ck_comp :: proc(n: u32) -> Type_Id {
 		append(&ck_comp_vars, [2]u32{target.a, csym})
 		for condition in list_get(cf.c) {
 			ck_cond(condition)
+			if have_walrus {
+				wt := make([dynamic]u32, 0, 2, context.temp_allocator)
+				walrus_expr(condition, &wt)
+				for w in wt {
+					prior_walrus[nodes[w].a] = true
+				}
+			}
 		}
 	}
 	ck_expr(nd.a, false)
 	resize(&ck_comp_vars, mark)
+	if has_entry {
+		ck_flow = ck_flow_merge(entry, ck_flow)
+	}
 	return TY_LIST
 }
 
