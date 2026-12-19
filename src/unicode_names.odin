@@ -1,7 +1,9 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:unicode/utf8"
 
 // Compile-time Unicode character name lookup for `\N{...}` string escapes (Unicode 17.0.0, matching CPython 3.15.3).
@@ -44,6 +46,8 @@ UN_HANGUL_T := [28]string {
 @(private = "file")
 un_inited: bool
 @(private = "file")
+un_init_mu: sync.Mutex
+@(private = "file")
 un_cp_map: map[string]rune
 @(private = "file")
 un_seq_map: map[string]string
@@ -73,10 +77,20 @@ un_parse_hex :: proc(s: string) -> (u32, bool) {
 
 @(private = "file")
 un_init :: proc() {
+	if sync.atomic_load(&un_inited) {
+		return
+	}
+	sync.mutex_lock(&un_init_mu)
+	defer sync.mutex_unlock(&un_init_mu)
 	if un_inited {
 		return
 	}
-	un_inited = true
+	saved_alloc := context.allocator
+	context.allocator = runtime.heap_allocator()
+	defer {
+		context.allocator = saved_alloc
+		sync.atomic_store(&un_inited, true)
+	}
 
 	dec: [128]int
 	for i := 0; i < 128; i += 1 {

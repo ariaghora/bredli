@@ -50,6 +50,8 @@ Par_Pool :: struct {
 	job_count:      int,
 	job_chunk:      int,
 	job_alloc_mode: Par_Alloc_Mode,
+	job_sync_ro:    bool,
+	ro_snap:        Par_Ro_Snapshot,
 	job_next:       int,
 }
 
@@ -80,6 +82,13 @@ par_init_worker_arenas :: proc(w: int) {
 	par_pool.scratch_arenas[w].flags += {.Single_Thread}
 }
 
+par_persist_allocator :: proc(worker_id: int) -> mem.Allocator {
+	if par_pool.initialized {
+		return vmem.arena_allocator(&par_pool.persist_arenas[worker_id])
+	}
+	return vmem.arena_allocator(&whole_arena)
+}
+
 par_worker_run_chunks :: proc(w: int) {
 	fn := par_pool.job_fn
 	data := par_pool.job_data
@@ -100,6 +109,9 @@ par_worker_run_chunks :: proc(w: int) {
 		context.allocator = vmem.arena_allocator(&par_pool.stage_arenas[w])
 	}
 	context.temp_allocator = vmem.arena_allocator(&par_pool.scratch_arenas[w])
+	if w > 0 && par_pool.job_sync_ro {
+		par_apply_ro_snap(&par_pool.ro_snap)
+	}
 
 	for {
 		start := sync.atomic_add(&par_pool.job_next, chunk)
@@ -173,6 +185,7 @@ par_for :: proc(
 	alloc_mode: Par_Alloc_Mode,
 	user_data: rawptr,
 	fn: Par_Task_Proc,
+	sync_ro := true,
 ) {
 	if count <= 0 {
 		return
@@ -190,6 +203,10 @@ par_for :: proc(
 	par_pool.job_count = count
 	par_pool.job_chunk = eff_chunk
 	par_pool.job_alloc_mode = alloc_mode
+	par_pool.job_sync_ro = sync_ro
+	if sync_ro {
+		par_pool.ro_snap = par_capture_ro_snap()
+	}
 	sync.atomic_store(&par_pool.job_next, 0)
 	par_pool.active_workers = par_pool.n_workers - 1
 	par_pool.gen += 1

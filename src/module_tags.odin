@@ -45,7 +45,7 @@ ld_tag :: proc(mi: int) -> int {
 }
 
 // A class of the runtime kind was made by p_rt_class in some file (the counter of it restarts for every file).
-p_rtc_made: bool
+@(thread_local) p_rtc_made: bool
 
 parse_counters_reset :: proc() {
 	p_hoist_count = 0
@@ -56,6 +56,7 @@ parse_counters_reset :: proc() {
 	p_rtc_counter = 0
 	cv_lc_counter = 0
 	cv_counter = 0
+	p_fused_at = -1
 }
 
 // For the tests of this file's idea: the C name prefix of a module.

@@ -698,7 +698,8 @@ lex :: proc(src: []byte, begin := 0, in_field := false) -> #soa[dynamic]Token {
 	if uint(capacity) * size_of(Token) > ARRAY_RESERVE / 2 {
 		fatal(0, "source file is too large")
 	}
-	toks, alloc_err := make(#soa[dynamic]Token, 0, capacity, vmem.arena_allocator(&token_arena))
+	tok_alloc := context.allocator if (fe_err_catch != nil && fe_err_catch.active) else vmem.arena_allocator(&token_arena)
+	toks, alloc_err := make(#soa[dynamic]Token, 0, capacity, tok_alloc)
 	arena_check(alloc_err)
 	l.toks = toks
 	l.capacity = capacity

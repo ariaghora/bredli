@@ -30,7 +30,7 @@ P_With_Item :: struct {
 }
 
 // The statements of item k and, inside its try body, those of the items after it.
-p_with_async: bool // the with statement being parsed is an `async with` (set by p_parse_async)
+@(thread_local) p_with_async: bool // the with statement being parsed is an `async with` (set by p_parse_async)
 
 // The hidden call of the with machinery; an `async with` awaits the result of the a-variant.
 p_with_call :: proc(pos: u32, is_async: bool, what: string, args: ..u32) -> u32 {

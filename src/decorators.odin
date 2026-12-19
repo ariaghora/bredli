@@ -31,10 +31,10 @@ import "core:fmt"
 // __name__ / __qualname__ and the error messages say `f` / `C.m` as in CPython.
 // ===========================================================================================================
 
-deco_base:      map[u32]string // hidden def name -> the name in the source
-deco_owner:     map[u32]string // hidden def name of a function hoisted out of a class body -> the class name
-deco_counter:   int
-p_class_decorated: bool // the class body being parsed had a decorated member
+@(thread_local) deco_base:      map[u32]string // hidden def name -> the name in the source
+@(thread_local) deco_owner:     map[u32]string // hidden def name of a function hoisted out of a class body -> the class name
+@(thread_local) deco_counter:   int
+@(thread_local) p_class_decorated: bool // the class body being parsed had a decorated member
 
 // The name of a function as __qualname__ shows it: `f`, or `C.m` for a method (`cls` is the class when the function is a method of it).
 display_qual :: proc(id: u32, cls: string) -> string {

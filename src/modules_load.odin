@@ -722,43 +722,50 @@ ld_find_sub :: proc(parent_mi: int, leaf: string) -> Ld_Found {
 ld_lib_real_dir:    string
 ld_lib_real_probed: bool
 
+ld_lib_prefix:      string
+ld_lib_real_prefix: string
+ld_in_lib_cache:    map[string]bool
+
 // Is `path` a file of CPython's Lib/? The loader finds a Lib module under the folder ld_lib() names (for example the
 // `opt/` symlink of a Homebrew install) but also under the real folder (`Cellar/...`) when the main file is itself in
 // Lib/, so both spellings count: a prefix test on the string alone treated the same file as a program file.
 // Third-party packages inside `<Lib>/site-packages/` or `<Lib>/dist-packages/` are excluded.
 ld_in_lib :: proc(path: string) -> bool {
+	if cached, found := ld_in_lib_cache[path]; found {
+		return cached
+	}
 	lib := ld_lib()
 	if lib == "" {
 		return false
 	}
-	for len(lib) > 1 && lib[len(lib) - 1] == '/' {
-		lib = lib[:len(lib) - 1]
-	}
-	lib_prefix := strings.concatenate({lib, "/"})
-	if strings.has_prefix(path, lib_prefix) {
-		rel := path[len(lib_prefix):]
-		if strings.has_prefix(rel, "site-packages/") || strings.has_prefix(rel, "dist-packages/") {
-			return false
-		}
-		return true
-	}
 	if !ld_lib_real_probed {
 		ld_lib_real_probed = true
+		for len(lib) > 1 && lib[len(lib) - 1] == '/' {
+			lib = lib[:len(lib) - 1]
+		}
+		ld_lib_prefix = strings.concatenate({lib, "/"})
 		ld_lib_real_dir = lib
 		if absolute, err := os.get_absolute_path(lib, context.allocator); err == nil {
 			ld_lib_real_dir = absolute
 		}
+		ld_lib_real_prefix = strings.concatenate({ld_lib_real_dir, "/"})
 	}
-	real := path
-	if absolute, err := os.get_absolute_path(path, context.allocator); err == nil {
-		real = absolute
+	result := false
+	if strings.has_prefix(path, ld_lib_prefix) {
+		rel := path[len(ld_lib_prefix):]
+		result = !strings.has_prefix(rel, "site-packages/") && !strings.has_prefix(rel, "dist-packages/")
+	} else {
+		real := path
+		if absolute, err := os.get_absolute_path(path, context.temp_allocator); err == nil {
+			real = absolute
+		}
+		if strings.has_prefix(real, ld_lib_real_prefix) {
+			rel := real[len(ld_lib_real_prefix):]
+			result = !strings.has_prefix(rel, "site-packages/") && !strings.has_prefix(rel, "dist-packages/")
+		}
 	}
-	real_prefix := strings.concatenate({ld_lib_real_dir, "/"})
-	if strings.has_prefix(real, real_prefix) {
-		rel := real[len(real_prefix):]
-		return !strings.has_prefix(rel, "site-packages/") && !strings.has_prefix(rel, "dist-packages/")
-	}
-	return false
+	ld_in_lib_cache[strings.clone(path)] = result
+	return result
 }
 
 // May module `mi` take the `except ImportError:` fallback for unsupported C modules and C extensions?
@@ -1875,9 +1882,20 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 		ld_by_name[name_id] = idx
 		return idx
 	}
-	data, read_err := os.read_entire_file(f.path, context.allocator)
-	if read_err != nil {
-		fatal(pos, "import of '%s' is not supported: cannot read module '%s' (%s)", intern_get(name_id), intern_get(name_id), f.path)
+
+	pf, have_pf := ld_preparsed[f.path]
+	data: []byte
+	if have_pf {
+		if pf.err_is_read {
+			fatal(pos, "import of '%s' is not supported: cannot read module '%s' (%s)", intern_get(name_id), intern_get(name_id), f.path)
+		}
+		data = pf.data
+	} else {
+		read_err: os.Error
+		data, read_err = os.read_entire_file(f.path, context.allocator)
+		if read_err != nil {
+			fatal(pos, "import of '%s' is not supported: cannot read module '%s' (%s)", intern_get(name_id), intern_get(name_id), f.path)
+		}
 	}
 	rec.data = data
 	progress_file(f.path)
@@ -1892,9 +1910,16 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 	source_path = f.path
 	source_is_combined = false
 	ld_cur = idx
-	check_source_bytes(data)
-	tokens = lex(data)
-	parse()
+	if have_pf {
+		if pf.has_err {
+			fatal(pf.err_pos, "%s", pf.err_msg)
+		}
+		module_root = fe_merge_parsed_file(pf)
+	} else {
+		check_source_bytes(data)
+		tokens = lex(data)
+		parse()
+	}
 	if ld_in_lib(f.path) {
 		ld_expand_makecodes(module_root)
 		ld_expand_global_enum(module_root, intern_get(name_id))
@@ -6224,8 +6249,11 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	append(&ld_modules, main_rec)
 	ld_by_name[u32(Name_Id.Dunder_Main)] = 0
 	ld_static_names(0, nodes[module_root].a)
+	ld_prefetch_waves(module_root, source_path)
 	ld_scan_module(0)
 	ld_fixpoint()
+	clear(&ld_preparsed)
+	par_reset_stage()
 	if len(ld_modules) == 1 && !ld_needs_rewrite {
 		return false
 	}

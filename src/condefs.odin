@@ -18,9 +18,9 @@ import "core:fmt"
 // __qualname__ and error messages (deco_base).
 // ===========================================================================================================
 
-p_modhoist:     [dynamic]u32 // lifted defs that parse() puts before the module-level statement being parsed
-p_cdef_counter: int
-cdef_target:    map[u32]u32 // lifted name -> the name the def binds
+@(thread_local) p_modhoist:     [dynamic]u32 // lifted defs that parse() puts before the module-level statement being parsed
+@(thread_local) p_cdef_counter: int
+@(thread_local) cdef_target:    map[u32]u32 // lifted name -> the name the def binds
 
 // A lifted function is only created by the statement that binds its name, so a read of that name (recursion) is always assigned.
 cdef_own_binding :: proc(fn_sym: u32, var_sym: u32) -> bool {

@@ -68,18 +68,18 @@ Cv_Scope :: struct {
 	children:    [dynamic]int,
 }
 
-cv_scopes:      [dynamic]^Cv_Scope
-cv_scope_of:    map[u32]int
-cv_si:          int // the scope being walked
-cv_top:         int // index of the top-level statement being walked in the current def
-cv_shadow:      [dynamic]u32 // comprehension variables in scope
-cv_lifted:      [dynamic]u32 // lifted Func_Def nodes of the current top-level function
-cv_counter:     int
-cv_rewriting:   bool
-cv_unknown:     bool
-cv_unknown_pos: u32
-cv_dyn_lambda:  map[u32]bool // lambdas with a default that is evaluated each time the lambda expression runs
-cv_any_dyn:     bool
+@(thread_local) cv_scopes:      [dynamic]^Cv_Scope
+@(thread_local) cv_scope_of:    map[u32]int
+@(thread_local) cv_si:          int // the scope being walked
+@(thread_local) cv_top:         int // index of the top-level statement being walked in the current def
+@(thread_local) cv_shadow:      [dynamic]u32 // comprehension variables in scope
+@(thread_local) cv_lifted:      [dynamic]u32 // lifted Func_Def nodes of the current top-level function
+@(thread_local) cv_counter:     int
+@(thread_local) cv_rewriting:   bool
+@(thread_local) cv_unknown:     bool
+@(thread_local) cv_unknown_pos: u32
+@(thread_local) cv_dyn_lambda:  map[u32]bool // lambdas with a default that is evaluated each time the lambda expression runs
+@(thread_local) cv_any_dyn:     bool
 
 cv_new_scope :: proc(parent: int, node: u32, is_lambda: bool, qual: string) -> int {
 	sc := new(Cv_Scope)

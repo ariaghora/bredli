@@ -109,30 +109,30 @@ P_ALLOW_TRIPLE_QUOTED :: true
 P_MAX_NESTING :: 8000
 
 // Parser state. The parser is single threaded and runs once.
-p_tok:     int // index of the current token
+@(thread_local) p_tok:     int // index of the current token
 
-p_depth:   int // nesting of indented blocks, 0 at module level
+@(thread_local) p_depth:   int // nesting of indented blocks, 0 at module level
 
-p_in_func: bool // inside a def body
+@(thread_local) p_in_func: bool // inside a def body
 
-p_in_class: bool // inside the body of a class (classes exist at module level only)
+@(thread_local) p_in_class: bool // inside the body of a class (classes exist at module level only)
 
-p_cur_class: u32 // interned name of the class whose body is being parsed (0 outside a class)
+@(thread_local) p_cur_class: u32 // interned name of the class whose body is being parsed (0 outside a class)
 
-p_mangle_prefix: string // "_ClassName" (leading '_' stripped) for private name mangling inside a class, "" otherwise
-p_future_annotations: bool // true after `from __future__ import annotations` in the current file (PEP 563)
+@(thread_local) p_mangle_prefix: string // "_ClassName" (leading '_' stripped) for private name mangling inside a class, "" otherwise
+@(thread_local) p_future_annotations: bool // true after `from __future__ import annotations` in the current file (PEP 563)
 
-p_used_super: bool // a zero-argument super() was parsed in the class body being parsed (Class_Def.f = 1: the class is a hierarchy class)
+@(thread_local) p_used_super: bool // a zero-argument super() was parsed in the class body being parsed (Class_Def.f = 1: the class is a hierarchy class)
 
-p_cur_self: u32 // interned name of the first parameter of the method being parsed (0 outside a method)
-p_cls_fn_depth: int // nesting depth of def/lambda scopes inside the current class (0 in class body, 1 in direct method, >=2 in nested closure)
+@(thread_local) p_cur_self: u32 // interned name of the first parameter of the method being parsed (0 outside a method)
+@(thread_local) p_cls_fn_depth: int // nesting depth of def/lambda scopes inside the current class (0 in class body, 1 in direct method, >=2 in nested closure)
 
-p_loops:   int // nesting of loops inside the current def (or module level)
+@(thread_local) p_loops:   int // nesting of loops inside the current def (or module level)
 
-p_gen: bool // the def being parsed holds a yield (it becomes a generator function, Node_Flag.Generator)
-p_gen_nested: bool // the def being parsed holds a parenthesised yield, `f(a) + (yield)`: values computed before it must survive it (gen_nested)
+@(thread_local) p_gen: bool // the def being parsed holds a yield (it becomes a generator function, Node_Flag.Generator)
+@(thread_local) p_gen_nested: bool // the def being parsed holds a parenthesised yield, `f(a) + (yield)`: values computed before it must survive it (gen_nested)
 
-p_nest:    int // expression nesting, bounded by P_MAX_NESTING
+@(thread_local) p_nest:    int // expression nesting, bounded by P_MAX_NESTING
 
 // ---------------------------------------------------------------------------
 // Token access. Past the end of the array every token reads as ENDMARKER.
@@ -1882,8 +1882,8 @@ p_parse_annotation :: proc() -> u32 {
 // A statement that expands to several statements returns the first and queues the rest in p_pending.
 // ---------------------------------------------------------------------------
 
-p_hidden_count: int
-p_pending: [dynamic]u32
+@(thread_local) p_hidden_count: int
+@(thread_local) p_pending: [dynamic]u32
 
 p_hidden_id :: proc() -> u32 {
 	p_hidden_count += 1
@@ -2621,7 +2621,7 @@ p_parse_try :: proc() -> u32 {
 
 // The `break` statements of the loops being parsed, innermost last: each loop remembers where its own start in this list is. A loop with an
 // `else` clause rewrites its breaks (see p_finish_loop); a loop without one just drops them.
-p_breaks: [dynamic]u32
+@(thread_local) p_breaks: [dynamic]u32
 
 // A loop statement is done (its node is built); the current token is what follows the body. Without `else`, the loop is appended as it is.
 // With `else:` (it runs when the loop was not left by `break`) the loop becomes

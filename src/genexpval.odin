@@ -22,9 +22,9 @@ import "core:fmt"
 // def would not see the names of that scope (recorded in docs/GAPS.md).
 // ===========================================================================================================
 
-p_genexp_count: int
-p_fused_at: int = -1 // the token index of the first argument of the call of a fused consumer being parsed
-p_lambda_hoist_what: int // what the last hoist counted in p_lambda_hoists was: 0 the default of a lambda, 1 a generator expression
+@(thread_local) p_genexp_count: int
+@(thread_local) p_fused_at: int // the token index of the first argument of the call of a fused consumer being parsed
+@(thread_local) p_lambda_hoist_what: int // what the last hoist counted in p_lambda_hoists was: 0 the default of a lambda, 1 a generator expression
 
 // Is `callee` the name of a builtin whose loop absorbs a generator expression argument?
 p_is_fused_consumer :: proc(callee: u32) -> bool {

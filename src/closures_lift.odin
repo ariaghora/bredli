@@ -22,8 +22,8 @@ import "core:fmt"
 // __qualname__ (CPython before 3.12 does the same).
 // ===========================================================================================================
 
-cv_lc_counter: int
-cv_lc_depth:   int // 0 outside every def: a lambda here has no enclosing function
+@(thread_local) cv_lc_counter: int
+@(thread_local) cv_lc_depth:   int // 0 outside every def: a lambda here has no enclosing function
 
 // The direct sub-expressions of an expression (the parts of a comprehension and the defaults and body of a lambda included).
 cv_children :: proc(n: u32, out: ^[dynamic]u32) {

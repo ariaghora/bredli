@@ -13,7 +13,7 @@ import "core:strings"
 // a walrus in a function that has a nested function, a closure or a global/nonlocal declaration (closures.odin), and a
 // walrus in an imported module (modules_load.odin).
 
-have_walrus: bool // some `:=` was parsed: the checker keeps flow snapshots around the operands that may not run
+@(thread_local) have_walrus: bool // some `:=` was parsed: the checker keeps flow snapshots around the operands that may not run
 
 p_walrus_desc :: proc(e: u32) -> string {
 	#partial switch nodes[e].kind {

@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:c/libc"
 import "core:mem"
 import vmem "core:mem/virtual"
 import "core:os"
@@ -49,8 +50,8 @@ arenas_init :: proc() {
 // Source and diagnostics
 // ---------------------------------------------------------------------------
 
-source:      []byte // the whole file, UTF-8, no NUL bytes (checked by the driver)
-source_path: string
+@(thread_local) source:      []byte // the whole file, UTF-8, no NUL bytes (checked by the driver)
+@(thread_local) source_path: string
 
 // Milestone 4: one entry per source file (the main file and every imported user module).
 Source_Unit :: struct {
@@ -62,8 +63,8 @@ Source_Unit :: struct {
 	is_main:     bool,
 }
 
-source_units:       [dynamic]Source_Unit
-source_is_combined: bool
+@(thread_local) source_units:       [dynamic]Source_Unit
+@(thread_local) source_is_combined: bool
 all_source:         [dynamic]byte
 
 unit_of_pos :: proc(pos: u32) -> int {
@@ -130,6 +131,11 @@ line_col :: proc(offset: u32) -> (line: int, col: int) {
 // Print `file:line:col: error: message` (col is 1-based) and exit with code 1.
 // The first compile error aborts the compilation.
 fatal :: proc(pos: u32, format: string, args: ..any) -> ! {
+	if fe_err_catch != nil && fe_err_catch.active {
+		fe_err_catch.pos = pos
+		fe_err_catch.message = fmt.aprintf(format, ..args)
+		libc.longjmp(&fe_err_catch.jmp, 1)
+	}
 	progress_clear()
 	line, col := line_col(pos)
 	fmt.eprintf("%s:%d:%d: error: ", path_at(pos), line, col + 1)
@@ -145,8 +151,8 @@ fatal :: proc(pos: u32, format: string, args: ..any) -> ! {
 // names and string constants by u32 id.
 // ---------------------------------------------------------------------------
 
-intern_names: [dynamic]string
-intern_map:   map[string]u32
+@(thread_local) intern_names: [dynamic]string
+@(thread_local) intern_map:   map[string]u32
 
 intern :: proc(s: string) -> u32 {
 	if id, found := intern_map[s]; found {
@@ -251,7 +257,7 @@ Token :: struct {
 	len:   u32,
 }
 
-tokens: #soa[dynamic]Token
+@(thread_local) tokens: #soa[dynamic]Token
 
 // A Dict_Display holds `key, value` word pairs. The entry `**m` is the pair (a None_Lit node with c = 1, m): the key is only a marker,
 // every tree walker visits it as the plain constant it looks like, and only the checker's display type, the warnings, the identity
@@ -537,11 +543,11 @@ Node :: struct {
 	f:       u32, // Call: the bound-argument plan of a user call (see src/callbind.odin), or the interned TypeError text when Bad_Arity is set
 }
 
-nodes: [dynamic]Node
-extra: [dynamic]u32
+@(thread_local) nodes: [dynamic]Node
+@(thread_local) extra: [dynamic]u32
 nodes_base: rawptr
 extra_base: rawptr
-module_root: u32 // index of the Module node, set by the parser
+@(thread_local) module_root: u32 // index of the Module node, set by the parser
 
 ast_init :: proc() {
 	nodes = make([dynamic]Node, 0, 1024, vmem.arena_allocator(&node_arena))

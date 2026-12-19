@@ -36,7 +36,7 @@ em_gen: Em_Gen
 // The names (interned) of the generator defs that hold a parenthesised yield (set by the parser; a def is keyed by its name because the
 // checker copies a def per argument type, so node ids differ; a same-named def only costs frame temporaries). Their temporaries live in the
 // frame: the C locals of the resume function do not survive a yield, and the operands computed before the yield are used after it.
-gen_nested: map[u32]bool
+@(thread_local) gen_nested: map[u32]bool
 
 emg_field :: proc(ctype: string) -> string {
 	name := fmt.aprintf("gx%d", len(em_gen.fields))

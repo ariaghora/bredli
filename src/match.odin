@@ -41,7 +41,7 @@ Pm_Elem :: struct {
 }
 
 // class name -> the names of its `__match_args__`, for the classes of the module being parsed
-pm_match_args: map[u32][]u32
+@(thread_local) pm_match_args: map[u32][]u32
 
 pm_reset :: proc() {
 	clear(&pm_match_args)

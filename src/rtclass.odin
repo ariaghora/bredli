@@ -22,21 +22,21 @@ import "core:strings"
 // The run time makes the class object: runtime/rt_cls.inc.
 // ===========================================================================================================
 
-p_rt_cls:         u32 // the hidden variable of the run-time class whose body is being parsed (0 outside such a body)
-p_rt_depth:       int // p_depth of the statements of that body
-p_rtc_counter:    int
-p_static_classes: map[u32]bool // module-level classes of the static kind
-rtc_targets:      map[u32]bool // the names that a run-time class statement binds
-cb_body_names:    map[u32]bool // hidden body functions: the qualified name of a def in one reads `K.f`, not `K.<locals>.f`
+@(thread_local) p_rt_cls:         u32 // the hidden variable of the run-time class whose body is being parsed (0 outside such a body)
+@(thread_local) p_rt_depth:       int // p_depth of the statements of that body
+@(thread_local) p_rtc_counter:    int
+@(thread_local) p_static_classes: map[u32]bool // module-level classes of the static kind
+@(thread_local) rtc_targets:      map[u32]bool // the names that a run-time class statement binds
+@(thread_local) cb_body_names:    map[u32]bool // hidden body functions: the qualified name of a def in one reads `K.f`, not `K.<locals>.f`
 
-rn_prefix: string // the prefix of the hidden locals of the body being renamed
-rn_bound:  [dynamic]u32 // the names the body has bound so far, in the order of their first binding
-rn_keys:   [dynamic]u32 // the names of the class namespace (rn_bound without the names the body deleted)
-rn_uncond: [dynamic]u32 // the names unconditionally bound at top-level of the body and not deleted
-rn_ns_var: u32 // the parameter name `__canopy_nsN` holding the prepared namespace mapping
-rn_anns:   [dynamic][2]u32 // (name, annotation_expr) pairs from top-level Ann_Assign in a runtime class body
+@(thread_local) rn_prefix: string // the prefix of the hidden locals of the body being renamed
+@(thread_local) rn_bound:  [dynamic]u32 // the names the body has bound so far, in the order of their first binding
+@(thread_local) rn_keys:   [dynamic]u32 // the names of the class namespace (rn_bound without the names the body deleted)
+@(thread_local) rn_uncond: [dynamic]u32 // the names unconditionally bound at top-level of the body and not deleted
+@(thread_local) rn_ns_var: u32 // the parameter name `__canopy_nsN` holding the prepared namespace mapping
+@(thread_local) rn_anns:   [dynamic][2]u32 // (name, annotation_expr) pairs from top-level Ann_Assign in a runtime class body
 
-rn_skip: map[u32]bool // the names the body declares `global` or `nonlocal`: they stay what they are, the body function declares them too
+@(thread_local) rn_skip: map[u32]bool // the names the body declares `global` or `nonlocal`: they stay what they are, the body function declares them too
 
 rn_hidden :: proc(name: u32) -> bool {
 	return strings.has_prefix(intern_get(name), "__canopy_")
@@ -444,7 +444,7 @@ rtc_marker_name :: proc(text: string) -> bool {
 	return text == "__slots__" || text == "__init_subclass__" || text == "__class_getitem__" || text == "__set_name__" || text == "__instancecheck__" || text == "__subclasscheck__" || text == "__match_args__" || text == "__new__"
 }
 
-p_set_name_seen: int // 0: the tokens were not scanned yet, 1: no `__set_name__` or `__dict__` in the file, 2: the file mentions one
+@(thread_local) p_set_name_seen: int // 0: the tokens were not scanned yet, 1: no `__set_name__` or `__dict__` in the file, 2: the file mentions one
 
 // Does the file mention `__set_name__` or `__dict__`? Then every class of the file is created at run time: the descriptor that has the
 // method may be an attribute of any class, and only a run-time class has the live read-only `C.__dict__` of CPython.
@@ -471,7 +471,7 @@ rtc_body_stmt_keyword :: proc(text: string) -> bool {
 }
 
 // The attributes `self.X` that the methods of the class being parsed store (`__static_attributes__`), in order of appearance.
-p_static_attrs: [dynamic]u32
+@(thread_local) p_static_attrs: [dynamic]u32
 
 // Is the body of the class statement being parsed (the current token is the `:` after the header) holding a `class` statement?
 // Such a class is a run-time class: its nested class cannot be a member of a static class.

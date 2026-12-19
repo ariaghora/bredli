@@ -18,8 +18,8 @@ package main
 //                                else: ELSE
 // ===========================================================================================================
 
-p_in_async: bool // inside the body of an `async def`
-p_async_def: bool // the next def parsed is an `async def`
+@(thread_local) p_in_async: bool // inside the body of an `async def`
+@(thread_local) p_async_def: bool // the next def parsed is an `async def`
 
 // `async def`, `async for`, `async with` (the current token is `async`).
 p_parse_async :: proc(out: ^[dynamic]u32) {

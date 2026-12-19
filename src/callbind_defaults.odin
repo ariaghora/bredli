@@ -29,14 +29,14 @@ receives that very object. canopy gets the same behaviour with a hidden module-l
 */
 
 // Statements the parser must insert before the statement it is parsing (the hidden assignments of defaults).
-p_hoisted: [dynamic]u32
-p_hoist_count: int
+@(thread_local) p_hoisted: [dynamic]u32
+@(thread_local) p_hoist_count: int
 
 // Lambdas with a hoisted (non-constant) default seen so far and the position of the last one: a comprehension rejects them
 // (its element, conditions and later iterables run once per item), and so does a lambda body (p_in_lambda counts the nesting).
-p_lambda_hoists: int
-p_lambda_hoist_pos: u32
-p_in_lambda: int
+@(thread_local) p_lambda_hoists: int
+@(thread_local) p_lambda_hoist_pos: u32
+@(thread_local) p_in_lambda: int
 
 name_is_hidden_default :: proc(id: u32) -> bool {
 	text := intern_get(id)
@@ -101,7 +101,7 @@ p_hoist_default :: proc(is_lambda: bool, annotation: u32, value: u32, pos: u32) 
 Lam_Hoist :: struct {
 	ref, value, stmt: u32,
 }
-p_lam_hoist_list: [dynamic]Lam_Hoist
+@(thread_local) p_lam_hoist_list: [dynamic]Lam_Hoist
 
 // A comprehension ends and lambdas created inside it (since the hoist count `from`) hoisted their defaults: the defaults go back into the
 // lambda expressions, where closures_lift.odin evaluates them each time the expression runs, as CPython does for every item.
