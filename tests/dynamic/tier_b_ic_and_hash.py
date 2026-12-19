@@ -146,19 +146,19 @@ sa_log = []
 def custom_sa(self, name, val):
     sa_log.append((name, val))
     object.__setattr__(self, name, val + 1)
-DynBase.__setattr__ = custom_sa
+setattr(DynBase, "__setattr__", custom_sa)
 set_x(d, 50)
 print("dyn5:", get_x(d), sa_log)
-del DynBase.__setattr__
+delattr(DynBase, "__setattr__")
 
 # Monkeypatch __getattribute__ onto base after IC warm-up
 def custom_ga(self, name):
     if name == "x":
         return object.__getattribute__(self, name) + 500
     return object.__getattribute__(self, name)
-DynBase.__getattribute__ = custom_ga
+setattr(DynBase, "__getattribute__", custom_ga)
 print("dyn6:", get_x(d))
-del DynBase.__getattribute__
+delattr(DynBase, "__getattribute__")
 print("dyn7:", get_x(d))
 
 # Monkeypatch __getattr__ when property raises AttributeError
@@ -181,9 +181,9 @@ try:
     get_p(pf)
 except AttributeError as e:
     print("pf0:", str(e))
-PropFallBase.__getattr__ = lambda self, name: "fallback:" + name
+setattr(PropFallBase, "__getattr__", lambda self, name: "fallback:" + name)
 print("pf1:", get_p(pf))
-del PropFallBase.__getattr__
+delattr(PropFallBase, "__getattr__")
 
 # 5. Dynamic class creation + GC collection (IC must never keep dead classes or crash)
 collected = 0
