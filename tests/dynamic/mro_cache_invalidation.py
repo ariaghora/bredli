@@ -147,3 +147,14 @@ for i in range(60):
 gc.collect()
 gc.collect()
 print("7_gc_finalized_ok:", finalized[0] >= 50)
+
+# 8. Subclass __slots__ member_descriptor shadowing superclass data descriptor (@property)
+class PropBase:
+    @property
+    def flag(self):
+        return "from_base_property"
+
+SlotSub = type("SlotSub", (PropBase,), {"__slots__": ("flag",)})
+ss = SlotSub()
+ss.flag = "from_slot"
+print("8_slot_shadow:", [ss.flag for _ in range(5)][-1])
