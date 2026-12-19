@@ -289,7 +289,8 @@ typedef struct {
     uint8_t mode;
     uint8_t res;
 } mro_cache_ent;
-static uint64_t mro_epoch = 1;
+uint64_t rt_mro_epoch = 1;
+#define mro_epoch rt_mro_epoch
 static mro_cache_ent mro_cache[MRO_CACHE_SZ];
 
 void rt_mro_cache_invalidate(void) { mro_epoch++; }
@@ -762,14 +763,17 @@ rt_val rt_cell_set(rt_val cell, rt_val v)
     return v;
 }
 
+static const rt_func *descr_prop_direct_fget(rt_val d);
+static const rt_func *descr_wrap_func(rt_val d, int kind);
+
 rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs)     /* fn(self, *args) */
 {
-    if (nargs == 0) return rt_val_call(fn, &self, 1);
+    if (nargs == 0) return fn.tag == RT_T_FUNC ? call_func(fn.v.fn, &self, 1) : rt_val_call(fn, &self, 1);
     rt_val sbuf[16];
     rt_val *buf = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
     buf[0] = self;
     for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
-    return rt_val_call(fn, buf, nargs + 1);
+    return fn.tag == RT_T_FUNC ? call_func(fn.v.fn, buf, nargs + 1) : rt_val_call(fn, buf, nargs + 1);
 }
 
 /* Bind and call a special method (`__neg__`, `__call__`, `__init__`, ...) looked up on class `c` for receiver `o`.
@@ -906,20 +910,44 @@ typedef struct { const rt_func *f; ntab *t; } fattr;
 static fattr *fattrs;
 static int64_t nfattrs, cfattrs;
 
+static inline uint64_t fattr_hash(const rt_func *f)
+{
+    uint64_t x = (uint64_t)(uintptr_t)f >> 3;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return x;
+}
+
 static ntab **func_attrs(const rt_func *f, bool create)
 {
-    for (int64_t i = 0; i < nfattrs; i++) if (fattrs[i].f == f) return &fattrs[i].t;
+    if (cfattrs) {
+        uint64_t mask = (uint64_t)(cfattrs - 1), i = fattr_hash(f) & mask;
+        for (;;) {
+            if (fattrs[i].f == f) return &fattrs[i].t;
+            if (!fattrs[i].f) break;
+            i = (i + 1) & mask;
+        }
+    }
     if (!create) return NULL;
-    if (nfattrs == cfattrs) {
-        int64_t ncap = cfattrs ? cfattrs * 2 : 8;
+    if ((nfattrs + 1) * 2 > cfattrs) {
+        int64_t ncap = cfattrs ? cfattrs * 2 : 32;
         fattr *nf = rt_alloc((size_t)ncap * sizeof *nf);
-        if (nfattrs) memcpy(nf, fattrs, (size_t)nfattrs * sizeof *nf);
+        memset(nf, 0, (size_t)ncap * sizeof *nf);
+        uint64_t nmask = (uint64_t)(ncap - 1);
+        for (int64_t k = 0; k < cfattrs; k++) {
+            if (!fattrs[k].f) continue;
+            uint64_t j = fattr_hash(fattrs[k].f) & nmask;
+            while (nf[j].f) j = (j + 1) & nmask;
+            nf[j] = fattrs[k];
+        }
         fattrs = nf;
         cfattrs = ncap;
     }
-    fattrs[nfattrs].f = f;
-    fattrs[nfattrs].t = NULL;
-    return &fattrs[nfattrs++].t;
+    uint64_t mask = (uint64_t)(cfattrs - 1), i = fattr_hash(f) & mask;
+    while (fattrs[i].f) i = (i + 1) & mask;
+    fattrs[i].f = f;
+    fattrs[i].t = NULL;
+    nfattrs++;
+    return &fattrs[i].t;
 }
 
 /* ---------- attribute lookup by name ---------- */
@@ -1181,7 +1209,13 @@ rt_func func_fn_get = { .fn = func_dunder_get, .name = "function.__get__", .npar
 
 static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
 {
-    if (is_name(n, "__dict__")) {
+    if (!(n->flags & RT_NMF_DUNDER)) {
+        ntab **t = func_attrs(f, false);
+        const ntab_ent *e = t ? ntab_find(*t, n) : NULL;
+        if (e) { *out = e->v; return true; }
+        return false;
+    }
+    if (n->wk == RT_WK_DICT) {
         ntab **tp = func_attrs(f, true);
         ntab *t = *tp;
         if (t && t->dict) { *out = rt_val_dict(t->dict); return true; }
@@ -1215,10 +1249,14 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
     ntab **t = func_attrs(f, false);
     const ntab_ent *e = t ? ntab_find(*t, n) : NULL;
     if (e) { *out = e->v; return true; }
-    if (is_name(n, "__name__")) { *out = cstr_val(func_short_name(f)); return true; }
-    if (is_name(n, "__qualname__")) { *out = cstr_val(f->name ? f->name : "?"); return true; }
-    if (is_name(n, "__doc__")) { *out = rt_val_none(); return true; }      /* the docstring of a function is not kept (GAPS.md) */
-    if (is_name(n, "__module__")) { *out = cstr_val("__main__"); return true; }
+    switch (n->wk) {
+    case RT_WK_NAME: *out = cstr_val(func_short_name(f)); return true;
+    case RT_WK_QUALNAME: *out = cstr_val(f->name ? f->name : "?"); return true;
+    case RT_WK_DOC: *out = rt_val_none(); return true;                      /* the docstring of a function is not kept (GAPS.md) */
+    case RT_WK_MODULE: *out = cstr_val("__main__"); return true;
+    case RT_WK_GET: *out = rt_bound_new(rt_val_func((rt_func *)f), rt_val_func(&func_fn_get)); return true;
+    default: break;
+    }
     if (is_name(n, "__defaults__")) { *out = f->ndefaults > 0 ? rt_val_tuple(rt_tuple_from(f->ndefaults, f->defaults)) : rt_val_none(); return true; }
     if (is_name(n, "__kwdefaults__")) { *out = rt_val_none(); return true; }
     if (is_name(n, "__globals__")) {
@@ -1508,6 +1546,17 @@ static bool attr_lookup_impl(rt_val recv, const rt_name *n, rt_val *out, bool ra
             return false;
         }
         if (bind) {
+            if (out->tag == RT_T_FUNC) {
+                if (!(out->v.fn->has_env & RT_FUNC_NOBIND)) *out = rt_bound_new(recv, *out);
+                return true;
+            }
+            if (out->tag != RT_T_OBJ) return true;
+            rt_val ga;
+            bool has_ga = !raw && cls_live && mro_method(recv.v.o->cls, rt_wk(RT_WK_GETATTR), &ga);
+            if (!probe && !has_ga) {
+                *out = bind_func(recv, *out);
+                return true;
+            }
             rt_try t;
             rt_try_push(&t);
             if (RT_SETJMP(t.jb) == 0) {
@@ -1518,8 +1567,7 @@ static bool attr_lookup_impl(rt_val recv, const rt_name *n, rt_val *out, bool ra
             }
             rt_val exc = rt_try_caught(&t);
             if (rt_exc_match(exc, &rt_exc_AttributeError)) {
-                rt_val ga;
-                if (!raw && cls_live && mro_method(recv.v.o->cls, rt_wk(RT_WK_GETATTR), &ga)) {
+                if (has_ga) {
                     rt_val arg = rt_val_str(n->s);
                     rt_try t2;
                     rt_try_push(&t2);
@@ -2753,6 +2801,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         if (f) {
             *field_ref(ob, f) = v;
             field_set_present(ob, f, 1);
+            if (descr_live && descr_kind(o) != 0) rt_mro_cache_invalidate();
             return;
         }
         if (name->wk == RT_WK_CLASS) {
@@ -2919,11 +2968,11 @@ void rt_raw_delattr(rt_val o, const rt_name *name)
 
 rt_val rt_obj_call_method(rt_val recv, const rt_name *n, rt_val *args, int64_t nargs)
 {
-    if (recv.tag == RT_T_OBJ) {
+    if (recv.tag == RT_T_OBJ && recv.v.o->cls != &rt_super_cls && !(recv.v.o->cls->ready & RT_CLS_HAS_GETATTRIBUTE)) {
         rt_val f;
         bool bind;
         if (obj_find(recv, n, &f, &bind)) {
-            if (bind && f.tag == RT_T_FUNC) return (f.v.fn->has_env & RT_FUNC_NOBIND) ? rt_val_call(f, args, nargs) : call_self(f, recv, args, nargs);
+            if (bind && f.tag == RT_T_FUNC) return (f.v.fn->has_env & RT_FUNC_NOBIND) ? call_func(f.v.fn, args, nargs) : call_self(f, recv, args, nargs);
             if (bind) f = bind_func(recv, f);
             return rt_val_call(f, args, nargs);
         }
@@ -2931,6 +2980,280 @@ rt_val rt_obj_call_method(rt_val recv, const rt_name *n, rt_val *args, int64_t n
     rt_val f;
     if (!attr_lookup(recv, n, &f)) attr_fail(recv, n);
     return rt_val_call(f, args, nargs);
+}
+
+/* ---------- per-callsite inline cache slow / polymorphic / fill paths ---------- */
+static const rt_field *mro_find_field(const rt_class *c, const rt_name *n)
+{
+    if (!(c->ready & RT_CLS_HAS_FIELDS)) return NULL;
+    for (int32_t k = 0; k < c->nmro; k++) {
+        const rt_class *m = c->mro[k];
+        for (int32_t i = 0; i < m->nfields; i++) if (m->fields[i].id == n) return &m->fields[i];
+    }
+    return NULL;
+}
+
+static inline rt_val call_ic_dispatch(rt_val recv, const rt_class *c, const rt_call_ic_ent *e, rt_val *args, int64_t nargs)
+{
+    const rt_func *fn = e->fn;
+    switch (e->kind) {
+    case RT_CIC_DIRECT:
+        if (nargs == 0 && fn->nparams == 1) return fn->fn(&recv, 1);
+        if (fn->nparams == nargs + 1) {
+            rt_val sbuf[16];
+            rt_val *av = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+            av[0] = recv;
+            for (int64_t i = 0; i < nargs; i++) av[i + 1] = args[i];
+            return fn->fn(av, nargs + 1);
+        }
+        /* fall through to call_func for default args / TypeError */
+    case RT_CIC_FUNC: {
+        if (nargs == 0) return call_func(fn, &recv, 1);
+        rt_val sbuf[16];
+        rt_val *av = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        av[0] = recv;
+        for (int64_t i = 0; i < nargs; i++) av[i + 1] = args[i];
+        return call_func(fn, av, nargs + 1);
+    }
+    case RT_CIC_NOBIND:
+        return call_func(fn, args, nargs);
+    case RT_CIC_CLASSMETHOD: {
+        rt_val cv = rt_val_class((rt_class *)c);
+        if (nargs == 0) return call_func(fn, &cv, 1);
+        rt_val sbuf[16];
+        rt_val *av = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        av[0] = cv;
+        for (int64_t i = 0; i < nargs; i++) av[i + 1] = args[i];
+        return call_func(fn, av, nargs + 1);
+    }
+    default:
+        return rt_val_none();
+    }
+}
+
+rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
+{
+    if (o.tag != RT_T_OBJ) return rt_val_getattr(o, name);
+    rt_obj *ob = o.v.o;
+    rt_class *c = ob->cls;
+    uint64_t ep = rt_mro_epoch;
+    for (int k = 0; k < 2; k++) {
+        const rt_attr_ic_ent *e = &ic->e[k];
+        if (e->cls != c || e->epoch != ep) continue;
+        switch (e->kind) {
+        case RT_AIC_FIELD: {
+            if (ob->extra) {
+                const ntab_ent *ne = ntab_find((const ntab *)ob->extra, name);
+                if (ne) return ne->v;
+            }
+            if (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0)
+                return *(const rt_val *)((const char *)ob + e->offset);
+            return rt_val_getattr(o, name);
+        }
+        case RT_AIC_EXTRA: {
+            if (ob->extra) {
+                const ntab_ent *ne = ntab_find((const ntab *)ob->extra, name);
+                if (ne) return ne->v;
+            }
+            return rt_val_getattr(o, name);
+        }
+        case RT_AIC_CLASS_VAL: {
+            if (ob->extra) {
+                const ntab_ent *ne = ntab_find((const ntab *)ob->extra, name);
+                if (ne) return ne->v;
+            }
+            return e->val;
+        }
+        case RT_AIC_PROPERTY:
+            return e->val.v.fn->fn(&o, 1);
+        case RT_AIC_BOUND: {
+            if (ob->extra) {
+                const ntab_ent *ne = ntab_find((const ntab *)ob->extra, name);
+                if (ne) return ne->v;
+            }
+            return rt_bound_new(o, e->val);
+        }
+        default: break;
+        }
+    }
+    /* IC miss: populate if safe for (c, name) */
+    if (c != &rt_super_cls && name->wk != RT_WK_CLASS && name->wk != RT_WK_DICT) {
+        class_ready(c);
+        rt_val dummy;
+        if (!(c->ready & RT_CLS_HAS_GETATTRIBUTE) && !mro_method(c, rt_wk(RT_WK_GETATTRIBUTE), &dummy)) {
+            uint8_t mres;
+            rt_val mval;
+            obj_mro_lookup(c, name, &mres, &mval);
+            int slot = (ic->e[0].epoch != ep) ? 0 : (ic->e[1].epoch != ep ? 1 : (int)(ic->next & 1));
+            rt_attr_ic_ent *ne = &ic->e[slot];
+            if (mres == MRO_RES_DATA_DESCR) {
+                const rt_func *fget = descr_live ? descr_prop_direct_fget(mval) : NULL;
+                if (fget && !(cls_live && mro_method(c, rt_wk(RT_WK_GETATTR), &dummy))) {
+                    ne->cls = c; ne->kind = RT_AIC_PROPERTY; ne->val = rt_val_func((rt_func *)fget);
+                    ne->offset = 0; ne->present_offset = -1; ne->epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    return fget->fn(&o, 1);
+                }
+            } else {
+                const rt_field *f = mro_find_field(c, name);
+                if (f) {
+                    ne->cls = c; ne->kind = RT_AIC_FIELD; ne->offset = f->offset; ne->present_offset = f->present_offset;
+                    ne->val = rt_val_none(); ne->epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    if (ob->extra) {
+                        const ntab_ent *ee = ntab_find((const ntab *)ob->extra, name);
+                        if (ee) return ee->v;
+                    }
+                    if (f->present_offset < 0 || *((const uint8_t *)ob + f->present_offset) != 0)
+                        return *(const rt_val *)((const char *)ob + f->offset);
+                } else if (mres == MRO_RES_MISS) {
+                    ne->cls = c; ne->kind = RT_AIC_EXTRA; ne->offset = 0; ne->present_offset = -1;
+                    ne->val = rt_val_none(); ne->epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    if (ob->extra) {
+                        const ntab_ent *ee = ntab_find((const ntab *)ob->extra, name);
+                        if (ee) return ee->v;
+                    }
+                } else if (mval.tag == RT_T_FUNC) {
+                    ne->cls = c; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
+                    ne->kind = (mval.v.fn->has_env & RT_FUNC_NOBIND) ? RT_AIC_CLASS_VAL : RT_AIC_BOUND;
+                    ne->epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    if (ob->extra) {
+                        const ntab_ent *ee = ntab_find((const ntab *)ob->extra, name);
+                        if (ee) return ee->v;
+                    }
+                    return (ne->kind == RT_AIC_CLASS_VAL) ? mval : rt_bound_new(o, mval);
+                } else if (mval.tag != RT_T_OBJ) {
+                    ne->cls = c; ne->kind = RT_AIC_CLASS_VAL; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
+                    ne->epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    if (ob->extra) {
+                        const ntab_ent *ee = ntab_find((const ntab *)ob->extra, name);
+                        if (ee) return ee->v;
+                    }
+                    return mval;
+                }
+            }
+        }
+    }
+    return rt_val_getattr(o, name);
+}
+
+void rt_val_setattr_ic_slow(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic)
+{
+    if (o.tag != RT_T_OBJ) { rt_val_setattr(o, name, v); return; }
+    rt_obj *ob = o.v.o;
+    rt_class *c = ob->cls;
+    uint64_t ep = rt_mro_epoch;
+    for (int k = 0; k < 2; k++) {
+        const rt_setattr_ic_ent *e = &ic->e[k];
+        if (e->cls != c || e->epoch != ep) continue;
+        if (e->kind == RT_SIC_FIELD) {
+            *(rt_val *)((char *)ob + e->offset) = v;
+            if (e->present_offset >= 0) *((uint8_t *)ob + e->present_offset) = 1;
+            return;
+        }
+        if (e->kind == RT_SIC_EXTRA) {
+            ntab_put((ntab **)&ob->extra, name, v);
+            return;
+        }
+    }
+    /* IC miss: check if cache-safe */
+    if (ob != &ellipsis_obj && ob != &notimpl_obj && c != &rt_super_cls &&
+        name->wk != RT_WK_CLASS && name->wk != RT_WK_DICT &&
+        !(descr_live && descr_kind(o) != 0)) {
+        class_ready(c);
+        rt_val dummy;
+        bool has_custom_sa = cls_live && mro_method(c, rt_wk(RT_WK_SETATTR), &dummy);
+        if (!has_custom_sa) {
+            bool has_data_desc = false;
+            rt_val d;
+            if ((descr_live || cls_live) && class_find(c, name, &d)) {
+                if (d.tag == RT_T_OBJ && ((descr_live && descr_kind(d) == 1) ||
+                    (rt_cls_ops && rt_cls_ops->is_desc(d)) ||
+                    (cls_live && mro_method(d.v.o->cls, rt_wk(RT_WK_SET), &dummy)))) {
+                    has_data_desc = true;
+                }
+            }
+            if (!has_data_desc) {
+                rt_field *f = rt_class_field(c, name);
+                int slot = (ic->e[0].epoch != ep) ? 0 : (ic->e[1].epoch != ep ? 1 : (int)(ic->next & 1));
+                if (f) {
+                    ic->e[slot].cls = c; ic->e[slot].kind = RT_SIC_FIELD;
+                    ic->e[slot].offset = f->offset; ic->e[slot].present_offset = f->present_offset;
+                    ic->e[slot].epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    *field_ref(ob, f) = v;
+                    field_set_present(ob, f, 1);
+                    return;
+                } else if (!(rt_cls_ops && rt_cls_ops->slots_deny(c, name))) {
+                    ic->e[slot].cls = c; ic->e[slot].kind = RT_SIC_EXTRA;
+                    ic->e[slot].offset = 0; ic->e[slot].present_offset = -1;
+                    ic->e[slot].epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    ntab_put((ntab **)&ob->extra, name, v);
+                    return;
+                }
+            }
+        }
+    }
+    rt_val_setattr(o, name, v);
+}
+
+rt_val rt_val_call_method_ic_slow(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
+{
+    if (recv.tag != RT_T_OBJ) return rt_val_call_method_nm(recv, nm, args, nargs);
+    rt_obj *ob = recv.v.o;
+    rt_class *c = ob->cls;
+    uint64_t ep = rt_mro_epoch;
+    for (int k = 0; k < 2; k++) {
+        const rt_call_ic_ent *e = &ic->e[k];
+        if (e->cls != c || e->epoch != ep) continue;
+        if (ob->extra) {
+            const ntab_ent *ne = ntab_find((const ntab *)ob->extra, nm);
+            if (ne) return rt_val_call(ne->v, args, nargs);
+        }
+        return call_ic_dispatch(recv, c, e, args, nargs);
+    }
+    /* IC miss: populate if safe for (c, nm) */
+    if (c != &rt_super_cls) {
+        class_ready(c);
+        rt_val dummy;
+        if (!(c->ready & RT_CLS_HAS_GETATTRIBUTE) && !mro_method(c, rt_wk(RT_WK_GETATTRIBUTE), &dummy) && !mro_find_field(c, nm)) {
+            uint8_t mres;
+            rt_val mval;
+            obj_mro_lookup(c, nm, &mres, &mval);
+            if (mres == MRO_RES_NONDATA) {
+                uint8_t kind = RT_CIC_EMPTY;
+                const rt_func *fn = NULL;
+                if (mval.tag == RT_T_FUNC) {
+                    fn = mval.v.fn;
+                    if (fn->has_env & RT_FUNC_NOBIND) kind = RT_CIC_NOBIND;
+                    else if (!fn->sig && !(fn->has_env & 1) && !(fn->co_flags & 0x100) && fn->nparams >= 1) kind = RT_CIC_DIRECT;
+                    else kind = RT_CIC_FUNC;
+                } else if (descr_live && mval.tag == RT_T_OBJ) {
+                    const rt_func *wf = descr_wrap_func(mval, 2);
+                    if (wf) { kind = RT_CIC_CLASSMETHOD; fn = wf; }
+                    else if ((wf = descr_wrap_func(mval, 3)) != NULL) { kind = RT_CIC_NOBIND; fn = wf; }
+                }
+                if (kind != RT_CIC_EMPTY) {
+                    int slot = (ic->e[0].epoch != ep) ? 0 : (ic->e[1].epoch != ep ? 1 : (int)(ic->next & 1));
+                    ic->e[slot].cls = c;
+                    ic->e[slot].fn = fn;
+                    ic->e[slot].kind = kind;
+                    ic->e[slot].epoch = rt_mro_epoch;
+                    ic->next = (uint8_t)(slot ^ 1);
+                    if (ob->extra) {
+                        const ntab_ent *ne = ntab_find((const ntab *)ob->extra, nm);
+                        if (ne) return rt_val_call(ne->v, args, nargs);
+                    }
+                    return call_ic_dispatch(recv, c, &ic->e[slot], args, nargs);
+                }
+            }
+        }
+    }
+    return rt_obj_call_method(recv, nm, args, nargs);
 }
 
 rt_val rt_obj_call_slot(rt_obj *o, rt_slot *s, rt_val *args, int64_t nargs)

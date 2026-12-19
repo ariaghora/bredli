@@ -48,6 +48,25 @@ int descr_kind(rt_val v)      /* 0: not a descriptor, 1 property, 2 classmethod,
 
 static rt_val descr_static_fn(rt_val d) { return ((rt_fnwrap *)d.v.o)->fn; }
 
+static const rt_func *descr_prop_direct_fget(rt_val d)
+{
+    if (d.tag != RT_T_OBJ || d.v.o->cls != &rt_type_property) return NULL;
+    const rt_property *p = (const rt_property *)d.v.o;
+    if (p->fget.tag != RT_T_FUNC) return NULL;
+    const rt_func *fn = p->fget.v.fn;
+    if (fn->sig || (fn->has_env & 1) || (fn->co_flags & 0x100) || fn->nparams != 1) return NULL;
+    return fn;
+}
+
+static const rt_func *descr_wrap_func(rt_val d, int kind)
+{
+    if (d.tag != RT_T_OBJ) return NULL;
+    const rt_class *want = kind == 2 ? &rt_type_classmethod : &rt_type_staticmethod;
+    if (d.v.o->cls != want) return NULL;
+    rt_val wf = ((const rt_fnwrap *)d.v.o)->fn;
+    return wf.tag == RT_T_FUNC ? wf.v.fn : NULL;
+}
+
 /* `__isabstractmethod__` of a property (any of fget, fset, fdel has it), a classmethod or a staticmethod (the wrapped function has it): False
  * when none does. Descriptors of other kinds have no such attribute (false: the lookup goes on). */
 static bool descr_isabstract(rt_val d, rt_val *out)

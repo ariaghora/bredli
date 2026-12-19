@@ -973,6 +973,7 @@ const rt_name *rt_name_intern(rt_str s);                                 /* the 
 const rt_name *rt_name_c(const char *s);                                 /* interns a C string */
 const rt_name *rt_name_of_val(rt_val v);                                 /* a computed name: v must be a str, else TypeError: attribute name must be string, not 'int' */
 void rt_mro_cache_invalidate(void);                                      /* bump global MRO lookup cache epoch after any class mutation */
+extern uint64_t rt_mro_epoch;                                            /* global MRO/GC epoch for per-callsite inline caches */
 static inline rt_val rt_val_bound(rt_bound *m) { rt_val v; v.tag = RT_T_BOUND; v.v.m = m; return v; }
 
 /* ---------- classes and instances ---------- */
@@ -993,6 +994,105 @@ rt_val rt_val_getattr_default(rt_val o, const rt_name *name, rt_val dflt);   /* 
 void rt_val_setattr(rt_val o, const rt_name *name, rt_val v);            /* a field name writes the field (present = 1), another name goes to the instance table */
 rt_bool rt_val_hasattr(rt_val o, const rt_name *name);
 void rt_val_delattr(rt_val o, const rt_name *name);                      /* a field needs a present flag (else NotImplementedError); AttributeError when absent */
+
+/* ---------- per-callsite inline caches (plain ISO C11, GC-safe via rt_mro_epoch) ---------- */
+enum {
+    RT_AIC_EMPTY = 0,
+    RT_AIC_FIELD = 1,          /* fixed struct field (offset, present_offset); check !ob->extra */
+    RT_AIC_EXTRA = 2,          /* no data desc, no field, no class attr: probe ob->extra */
+    RT_AIC_CLASS_VAL = 3,      /* non-descriptor class attr (val cached); check ob->extra first */
+    RT_AIC_PROPERTY = 4,       /* exact builtin property with direct 1-param plain C fget & no __getattr__ */
+    RT_AIC_BOUND = 5           /* class method rt_func*; check ob->extra first, else bind */
+};
+typedef struct {
+    uint64_t epoch;
+    const rt_class *cls;
+    rt_val val;
+    int32_t offset;
+    int32_t present_offset;
+    uint8_t kind;
+} rt_attr_ic_ent;
+typedef struct {
+    rt_attr_ic_ent e[2];
+    uint8_t next;
+} rt_attr_ic;
+
+enum { RT_SIC_EMPTY = 0, RT_SIC_FIELD = 1, RT_SIC_EXTRA = 2 };
+typedef struct {
+    uint64_t epoch;
+    const rt_class *cls;
+    int32_t offset;
+    int32_t present_offset;
+    uint8_t kind;
+} rt_setattr_ic_ent;
+typedef struct {
+    rt_setattr_ic_ent e[2];
+    uint8_t next;
+} rt_setattr_ic;
+
+enum { RT_CIC_EMPTY = 0, RT_CIC_DIRECT = 1, RT_CIC_FUNC = 2, RT_CIC_NOBIND = 3, RT_CIC_CLASSMETHOD = 4 };
+typedef struct {
+    uint64_t epoch;
+    const rt_class *cls;
+    const rt_func *fn;
+    uint8_t kind;
+} rt_call_ic_ent;
+typedef struct {
+    rt_call_ic_ent e[2];
+    uint8_t next;
+} rt_call_ic;
+
+rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic);
+void rt_val_setattr_ic_slow(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic);
+rt_val rt_val_call_method_ic_slow(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic);
+
+static inline rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
+{
+    if (o.tag == RT_T_OBJ) {
+        rt_obj *ob = o.v.o;
+        const rt_attr_ic_ent *e = &ic->e[0];
+        if (e->cls == ob->cls && e->epoch == rt_mro_epoch) {
+            if (e->kind == RT_AIC_CLASS_VAL && !ob->extra) return e->val;
+            if (e->kind == RT_AIC_FIELD && !ob->extra && (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0))
+                return *(const rt_val *)((const char *)ob + e->offset);
+            if (e->kind == RT_AIC_PROPERTY) return e->val.v.fn->fn(&o, 1);
+        }
+    }
+    return rt_val_getattr_ic_slow(o, name, ic);
+}
+
+static inline void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic)
+{
+    if (o.tag == RT_T_OBJ) {
+        rt_obj *ob = o.v.o;
+        const rt_setattr_ic_ent *e = &ic->e[0];
+        if (e->cls == ob->cls && e->epoch == rt_mro_epoch && e->kind == RT_SIC_FIELD) {
+            *(rt_val *)((char *)ob + e->offset) = v;
+            if (e->present_offset >= 0) *((uint8_t *)ob + e->present_offset) = 1;
+            return;
+        }
+    }
+    rt_val_setattr_ic_slow(o, name, v, ic);
+}
+
+static inline rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
+{
+    if (recv.tag == RT_T_OBJ) {
+        rt_obj *ob = recv.v.o;
+        const rt_call_ic_ent *e = &ic->e[0];
+        if (e->cls == ob->cls && e->epoch == rt_mro_epoch && e->kind == RT_CIC_DIRECT && !ob->extra) {
+            const rt_func *fn = e->fn;
+            if (nargs == 0 && fn->nparams == 1) return fn->fn(&recv, 1);
+            if (nargs > 0 && nargs < 8 && fn->nparams == nargs + 1) {
+                rt_val av[8];
+                av[0] = recv;
+                for (int64_t i = 0; i < nargs; i++) av[i + 1] = args[i];
+                return fn->fn(av, nargs + 1);
+            }
+        }
+    }
+    return rt_val_call_method_ic_slow(recv, nm, args, nargs, ic);
+}
 
 /* ---------- function values and calls ---------- */
 rt_func *rt_func_new(rt_val (*fn)(rt_val *args, int64_t nargs), const char *name, int64_t nparams, int64_t ndefaults, rt_val *defaults);
