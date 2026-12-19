@@ -584,6 +584,12 @@ struct rt_class {
 #define RT_CLS_PL_READY 32
 #define RT_CLS_HAS_GETATTR (1 << 16)
 #define RT_CLS_HAS_SETATTR (1 << 17)
+#define RT_CLS_GC_DIRTY (1 << 18)
+#define RT_CLS_GC_EXACT (1 << 19)
+#define RT_CLS_GC_VALS_SHIFT 20
+#define RT_CLS_GC_VALS_MASK 0xFFu
+#define RT_CLS_GC_VALS(n) (((int)((n) & RT_CLS_GC_VALS_MASK)) << RT_CLS_GC_VALS_SHIFT)
+#define RT_CLS_GC_STATIC (1 << 28)
 struct rt_obj { rt_class *cls; void *extra; };                         /* generated instance structs start with an rt_obj */
 /* A function value. fn is the thunk of the dynamic calling convention (args are boxed rt_val). name is the __qualname__ ("f",
  * "Dog.speak", "<lambda>"). nparams counts the receiver of a method; nparams < 0 means "any number of arguments, no check" (builtin
@@ -711,25 +717,90 @@ void *rt_alloc_uninit(size_t n);                                        /* GC-ma
 void *rt_alloc_kind(size_t n, uint8_t kind);                            /* GC-managed, 16 byte aligned, zeroed, exact-traced by RT_GCK_* kind */
 void *rt_alloc_kind_uninit(size_t n, uint8_t kind);                     /* GC-managed, 16 byte aligned, uninitialized, exact-traced by RT_GCK_* kind */
 void *rt_alloc_atomic(size_t n);                                        /* GC-managed, 16 byte aligned, contents unspecified, pointer-free */
+typedef struct {
+    uintptr_t flat_base;
+    uintptr_t flat_span;
+    const uint64_t *old_p0_fbits;
+    uintptr_t old_lmin;
+    uintptr_t old_lspan;
+    int active;
+} rt_gc_wb_cfg;
+extern rt_gc_wb_cfg rt_gc_wb_st;
 extern int rt_gc_gen_active;
 void rt_gc_wb_slow(const void *addr);
 void rt_gc_wb_range_slow(const void *addr, size_t nbytes);
 static inline void rt_gc_wb(const void *addr)
 {
-    if (rt_gc_gen_active) rt_gc_wb_slow(addr);
+    if (!rt_gc_wb_st.active) return;
+    uintptr_t a = (uintptr_t)addr;
+    uintptr_t foff = a - rt_gc_wb_st.flat_base;
+    if (foff < rt_gc_wb_st.flat_span) {
+        size_t pg = (size_t)(foff >> 14);
+        if ((rt_gc_wb_st.old_p0_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+            const uint64_t *skip = (const uint64_t *)(a & ~(uintptr_t)16383u);
+            if ((*skip >> ((a & 16383u) >> 8)) & 1u) return;
+            rt_gc_wb_slow(addr);
+            return;
+        }
+        if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_slow(addr);
+        return;
+    }
+    if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_slow(addr);
 }
 static inline void rt_gc_wb_val(const void *addr, rt_val v)
 {
-    if (rt_gc_gen_active && rt_val_is_ptr(v))
-        rt_gc_wb_slow(addr);
+    if (rt_gc_wb_st.active && rt_val_is_ptr(v))
+        rt_gc_wb(addr);
 }
 static inline void rt_gc_wb_range(const void *addr, size_t nbytes)
 {
-    if (rt_gc_gen_active && nbytes) rt_gc_wb_range_slow(addr, nbytes);
+    if (!rt_gc_wb_st.active || !nbytes) return;
+    uintptr_t a = (uintptr_t)addr;
+    uintptr_t foff = a - rt_gc_wb_st.flat_base;
+    if (foff < rt_gc_wb_st.flat_span) {
+        size_t pg = (size_t)(foff >> 14);
+        if ((rt_gc_wb_st.old_p0_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
+            rt_gc_wb_range_slow(addr, nbytes);
+            return;
+        }
+        if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_range_slow(addr, nbytes);
+        return;
+    }
+    if (a - rt_gc_wb_st.old_lmin < rt_gc_wb_st.old_lspan) rt_gc_wb_range_slow(addr, nbytes);
+}
+typedef struct rt_gc_root_ent {
+    const void *addr;
+    size_t size;
+} rt_gc_root_ent;
+typedef struct rt_gc_mod_roots {
+    const rt_gc_root_ent *ents;
+    size_t nents;
+    uint8_t dirty;
+    uint8_t registered;
+} rt_gc_mod_roots;
+void rt_gc_register_mod_roots(rt_gc_mod_roots *m);
+void rt_gc_mod_dirty_slow(rt_gc_mod_roots *m);
+static inline void rt_gc_mod_dirty(rt_gc_mod_roots *m)
+{
+    if (!m->dirty) rt_gc_mod_dirty_slow(m);
+}
+static inline void rt_gc_mod_dirty_val(rt_gc_mod_roots *m, rt_val v)
+{
+    if (!m->dirty && rt_val_is_ptr(v)) rt_gc_mod_dirty_slow(m);
+}
+void rt_gc_register_class(rt_class *c);
+void rt_gc_class_dirty_slow(rt_class *c);
+static inline void rt_gc_class_wb(rt_class *c)
+{
+    if (c->ready & RT_CLS_GC_STATIC) {
+        if (!(c->ready & RT_CLS_GC_DIRTY)) rt_gc_class_dirty_slow(c);
+    } else {
+        rt_gc_wb(c);
+    }
 }
 void rt_gc_set_stack_base(const void *p);                               /* stack base for conservative scanning (called at main entry) */
 void rt_run_main(void (*fn)(int, char **), int argc, char **argv);      /* run main body in a child stack frame below stack_base */
-void rt_gc_add_root(const void *addr, size_t size);                     /* register static/global memory range as GC root */
+void rt_gc_add_root(const void *addr, size_t size);                     /* register static/global memory range as GC root (always scanned) */
 void rt_gc_collect(void);                                               /* run a full conservative mark-sweep cycle */
 _Noreturn void rt_fail_fmt(const char *error_name, const char *fmt, ...);   /* printf style, message limited to 1023 bytes */
 _Noreturn void rt_fail_str(const char *error_name, rt_str message);         /* any length */
@@ -1288,6 +1359,10 @@ typedef struct {
 rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic);
 void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic);
 rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic);
+void rt_gc_register_ic_tables(rt_attr_ic *aic, size_t naic, rt_call_ic *cic, size_t ncic, rt_setattr_ic *sic, size_t nsic, const uint64_t *epoch_ptr);
+void rt_gc_aic_dirty(rt_attr_ic *ic);
+void rt_gc_cic_dirty(rt_call_ic *ic);
+void rt_gc_sic_dirty(rt_setattr_ic *ic);
 
 /* ---------- function values and calls ---------- */
 rt_func *rt_func_new(rt_val (*fn)(rt_val *args, int64_t nargs), const char *name, int64_t nparams, int64_t ndefaults, rt_val *defaults);

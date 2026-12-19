@@ -354,8 +354,15 @@ static inline void gc_scan_obj_exact(const gc_scan_ctx *c, const void *ptr, size
     }
     case RT_GCK_OBJ_PLAIN: {
         const rt_obj *o = (const rt_obj *)ptr;
-        gc_mark_word_ctx(c, (uintptr_t)o->cls);
+        const rt_class *cls = o->cls;
+        gc_mark_word_ctx(c, (uintptr_t)cls);
         gc_mark_word_ctx(c, (uintptr_t)o->extra);
+        if (cls && (cls->ready & RT_CLS_GC_EXACT)) {
+            uint32_t nv = (uint32_t)((cls->ready >> RT_CLS_GC_VALS_SHIFT) & RT_CLS_GC_VALS_MASK);
+            if (nv == 0 && cls->nfields > 0) nv = (uint32_t)cls->nfields;
+            const rt_val *vs = (const rt_val *)(o + 1);
+            for (uint32_t i = 0; i < nv; i++) gc_mark_val_ctx(c, vs[i]);
+        }
         return;
     }
     case RT_GCK_FUNC: {
@@ -484,20 +491,148 @@ static void gc_coalesce_roots(void)
     gc_roots_dirty = 0;
 }
 
-static void gc_mark_runtime_roots(void)
+static void gc_scan_static_class(const gc_scan_ctx *ctx, const rt_class *c)
+{
+    gc_mark_word_ctx(ctx, (uintptr_t)c->name);
+    gc_mark_word_ctx(ctx, (uintptr_t)c->extra);
+    gc_mark_word_ctx(ctx, (uintptr_t)c->bases);
+    gc_mark_word_ctx(ctx, (uintptr_t)c->mro);
+    gc_mark_word_ctx(ctx, (uintptr_t)c->meta);
+    gc_mark_word_ctx(ctx, (uintptr_t)c->qual);
+    if (c->fields && c->nfields > 0) {
+        gc_mark_word_ctx(ctx, (uintptr_t)c->fields);
+        for (int32_t i = 0; i < c->nfields; i++) gc_mark_word_ctx(ctx, (uintptr_t)c->fields[i].id);
+    }
+    if (c->slots && c->nslots > 0) {
+        gc_mark_word_ctx(ctx, (uintptr_t)c->slots);
+        for (int32_t i = 0; i < c->nslots; i++) {
+            gc_mark_val_ctx(ctx, c->slots[i].fn);
+            gc_mark_word_ctx(ctx, (uintptr_t)c->slots[i].id);
+        }
+    }
+    if (c->cattrs && c->ncattrs > 0) {
+        gc_mark_word_ctx(ctx, (uintptr_t)c->cattrs);
+        for (int32_t i = 0; i < c->ncattrs; i++) {
+            gc_mark_val_ctx(ctx, c->cattrs[i].value);
+            gc_mark_word_ctx(ctx, (uintptr_t)c->cattrs[i].id);
+        }
+    }
+}
+
+static inline void gc_scan_aic_one(const gc_scan_ctx *ctx, const rt_attr_ic *ic, uint64_t ep)
+{
+    for (int k = 0; k < 4; k++) {
+        const rt_attr_ic_ent *e = &ic->e[k];
+        if (e->epoch != ep) continue;
+        gc_mark_word_ctx(ctx, (uintptr_t)e->cls);
+        gc_mark_word_ctx(ctx, (uintptr_t)e->shape);
+        gc_mark_val_ctx(ctx, e->val);
+    }
+}
+
+static inline void gc_scan_cic_one(const gc_scan_ctx *ctx, const rt_call_ic *ic, uint64_t ep)
+{
+    for (int k = 0; k < 4; k++) {
+        const rt_call_ic_ent *e = &ic->e[k];
+        if (e->epoch != ep) continue;
+        gc_mark_word_ctx(ctx, (uintptr_t)e->cls);
+        gc_mark_word_ctx(ctx, (uintptr_t)e->shape);
+        gc_mark_word_ctx(ctx, (uintptr_t)e->fn);
+    }
+}
+
+static inline void gc_scan_sic_one(const gc_scan_ctx *ctx, const rt_setattr_ic *ic, uint64_t ep)
+{
+    for (int k = 0; k < 4; k++) {
+        const rt_setattr_ic_ent *e = &ic->e[k];
+        if (e->epoch != ep) continue;
+        gc_mark_word_ctx(ctx, (uintptr_t)e->cls);
+        gc_mark_word_ctx(ctx, (uintptr_t)e->shape);
+        gc_mark_word_ctx(ctx, (uintptr_t)e->next_shape);
+    }
+}
+
+static void gc_mark_runtime_roots(int is_major)
 {
     if (gc_roots_dirty) gc_coalesce_roots();
-    /* Emitted program globals, function records, default arrays, and class tables */
+    /* Always-scanned runtime roots (small dynamic runtime state & unbarriered roots) */
     for (size_t i = 0; i < gc_nroots; i++) {
         gc_scan_range(gc_roots[i].addr, gc_roots[i].size);
     }
+    /* Dirty-tracked per-module static roots (globals, function records, default arrays) */
+    if (is_major || gc_dirty_mod_overflow) {
+        gc_dirty_mod_overflow = 0;
+        gc_dirty_mod_roots_len = 0;
+        for (size_t i = 0; i < gc_mod_roots_len; i++) {
+            rt_gc_mod_roots *m = gc_mod_roots[i];
+            m->dirty = 0;
+            for (size_t j = 0; j < m->nents; j++) {
+                gc_scan_range(m->ents[j].addr, m->ents[j].size);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < gc_dirty_mod_roots_len; i++) {
+            rt_gc_mod_roots *m = gc_dirty_mod_roots[i];
+            m->dirty = 0;
+            for (size_t j = 0; j < m->nents; j++) {
+                gc_scan_range(m->ents[j].addr, m->ents[j].size);
+            }
+        }
+        gc_dirty_mod_roots_len = 0;
+    }
+    gc_scan_ctx ctx;
+    gc_init_scan_ctx(&ctx);
     /* Static rt_class descriptors (runtime builtins, native cores, exceptions, emitted classes) */
-    for (size_t i = 0; i < gc_nstatic_classes; i++) {
-        rt_class *c = gc_static_classes[i];
-        gc_scan_range(c, sizeof *c);
-        if (c->fields && c->nfields > 0) gc_scan_range(c->fields, (size_t)c->nfields * sizeof(rt_field));
-        if (c->slots && c->nslots > 0) gc_scan_range(c->slots, (size_t)c->nslots * sizeof(rt_slot));
-        if (c->cattrs && c->ncattrs > 0) gc_scan_range(c->cattrs, (size_t)c->ncattrs * sizeof(rt_cattr));
+    if (ctx.span != 0u) {
+        if (is_major || !gc_static_class_dirty_mode || gc_dirty_classes_overflow) {
+            gc_dirty_classes_overflow = 0;
+            gc_dirty_classes_len = 0;
+            for (size_t i = 0; i < gc_nstatic_classes; i++) {
+                rt_class *c = gc_static_classes[i];
+                c->ready &= ~RT_CLS_GC_DIRTY;
+                gc_scan_static_class(&ctx, c);
+            }
+        } else {
+            for (size_t i = 0; i < gc_dirty_classes_len; i++) {
+                rt_class *c = gc_dirty_classes[i];
+                c->ready &= ~RT_CLS_GC_DIRTY;
+                gc_scan_static_class(&ctx, c);
+            }
+            gc_dirty_classes_len = 0;
+        }
+        /* Dirty-tracked per-callsite IC tables */
+        if (gc_ic_epoch_ptr) {
+            uint64_t ep = *gc_ic_epoch_ptr;
+            if (is_major || gc_dirty_aic_overflow) {
+                gc_dirty_aic_overflow = 0;
+                gc_dirty_aic_len = 0;
+                for (size_t i = 0; i < gc_aic_len; i++) gc_scan_aic_one(&ctx, &gc_aic_tab[i], ep);
+            } else {
+                for (size_t i = 0; i < gc_dirty_aic_len; i++) gc_scan_aic_one(&ctx, gc_dirty_aic[i], ep);
+                gc_dirty_aic_len = 0;
+            }
+            if (is_major || gc_dirty_cic_overflow) {
+                gc_dirty_cic_overflow = 0;
+                gc_dirty_cic_len = 0;
+                for (size_t i = 0; i < gc_cic_len; i++) gc_scan_cic_one(&ctx, &gc_cic_tab[i], ep);
+            } else {
+                for (size_t i = 0; i < gc_dirty_cic_len; i++) gc_scan_cic_one(&ctx, gc_dirty_cic[i], ep);
+                gc_dirty_cic_len = 0;
+            }
+            if (is_major || gc_dirty_sic_overflow) {
+                gc_dirty_sic_overflow = 0;
+                gc_dirty_sic_len = 0;
+                for (size_t i = 0; i < gc_sic_len; i++) gc_scan_sic_one(&ctx, &gc_sic_tab[i], ep);
+            } else {
+                for (size_t i = 0; i < gc_dirty_sic_len; i++) gc_scan_sic_one(&ctx, gc_dirty_sic[i], ep);
+                gc_dirty_sic_len = 0;
+            }
+        }
+    } else {
+        gc_dirty_classes_len = 0;
+        gc_dirty_aic_len = 0;
+        gc_dirty_cic_len = 0;
+        gc_dirty_sic_len = 0;
     }
     /* Optional runtime subsystem root callbacks (registered lazily on first use) */
     for (size_t i = 0; i < gc_nroot_hooks; i++) {
@@ -545,22 +680,19 @@ static void gc_flush_bins(void)
             gc_bin *b = &gc_bins[a][c];
             gc_page *p = b->cur_page;
             if (!p) continue;
-            uint16_t new_bump = (uint16_t)((size_t)(b->bump_cur - p->h.base) / p->h.slot_size);
-            for (uint16_t idx = p->h.bump_used; idx < new_bump; idx++) {
-                gc_page_bp(p, idx >> 6)->alloc |= ((uint64_t)1 << (idx & 63));
+            if (b->free_word) {
+                gc_page_bp(p, b->word_base >> 6)->alloc &= ~b->free_word;
+                b->free_word = 0;
             }
-            p->h.bump_used = new_bump;
-            void *q = b->fl;
-            while (q) {
-                void *next = *(void **)q;
-                size_t idx = (size_t)((char *)q - p->h.base) / p->h.slot_size;
-                gc_page_bp(p, idx >> 6)->alloc &= ~((uint64_t)1 << (idx & 63));
-                q = next;
-            }
-            b->fl = NULL;
+            gc_set_alloc_range(p, p->h.bump_used, b->bump_idx);
+            p->h.bump_used = b->bump_idx;
             b->bump_cur = NULL;
             b->bump_end = NULL;
             b->cur_page = NULL;
+            b->word_base = 0;
+            b->next_word = 0;
+            b->nwords = 0;
+            b->bump_idx = 0;
         }
     }
 }
@@ -680,6 +812,7 @@ static void gc_scan_remembered(const gc_scan_ctx *ctx)
         gc_page *p = gc_rem_pages[i];
         uint64_t cards = p->h.dirty_cards;
         p->h.dirty_cards = 0;
+        p->h.wb_skip = ~p->h.old_cards;
         p->h.on_rem = 0;
         if (p->h.pool != 0 || !cards || !p->h.has_old) continue;
         size_t slot_sz = p->h.slot_size;

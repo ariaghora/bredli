@@ -224,6 +224,9 @@ void rt_gc_add_sweep_hook(void (*fn)(void));
 void rt_gc_set_finalizer_runner(void (*fn)(rt_obj *o));
 void rt_gc_scan_range(const void *base, size_t size);
 void rt_gc_mark_ptr(uintptr_t addr);
+void rt_gc_imm_begin(void);
+void rt_gc_imm_end(void);
+void rt_gc_enable_static_class_dirty_tracking(void);
 
 /* ---------- rt_unicode.c ---------- */
 int rt_uni_case_upper(uint32_t cp, uint32_t out[3]);

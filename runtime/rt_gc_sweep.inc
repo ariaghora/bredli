@@ -7,13 +7,18 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
     if (gc_collecting) return;
     gc_collecting = 1;
     gc_flush_bins();
+    if (gc_imm_dirty) force_major = 1;
     int is_major = force_major || !rt_gc_gen_active || gc_live_bytes >= gc_major_threshold || gc_minor_count >= GC_MAX_MINORS;
+    if (is_major) gc_imm_dirty = (gc_imm_depth > 0);
+    else if (gc_imm_depth > 0) gc_imm_dirty = 1;
     if (is_major) {
         for (gc_page *p = gc_all_pages; p; p = p->h.next_all) {
             size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
             p->h.on_queue = 0;
             p->h.on_rem = 0;
             p->h.dirty_cards = 0;
+            p->h.old_cards = 0;
+            p->h.wb_skip = ~0ULL;
             p->h.has_old = 0;
             p->h.has_cons_old = 0;
             if (!p->h.atomic) {
@@ -127,7 +132,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
         hi = hi & ~(sizeof(uintptr_t) - 1u);
         if (hi > lo) gc_scan_range((const void *)lo, (size_t)(hi - lo));
     }
-    gc_mark_runtime_roots();
+    gc_mark_runtime_roots(is_major);
     gc_drain_marks();
 
     /* Phase 2: detect unreachable finalizable objects (never finalize twice), queue and rescue them */
@@ -185,12 +190,31 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             size_t nwords = ((size_t)p->h.nslots + 63u) >> 6;
             if (!p->h.atomic) {
                 p->h.on_queue = 0;
+                uint64_t oc = 0;
+                size_t ssz = p->h.slot_size;
+                int is_p0 = (p->h.pool == 0);
                 for (size_t w = 0; w < nwords; w++) {
                     uint64_t m = p->h.bits[w].mark;
                     p->h.bits[w].alloc = m;
                     p->h.u.sc.scanned[w] = m;
-                    if (m) live += gc_popcount64(m);
+                    if (m) {
+                        live += gc_popcount64(m);
+                        if (is_p0) {
+                            uint64_t tmp = m;
+                            size_t wb = w << 6;
+                            while (tmp) {
+                                unsigned b = gc_ctz64(tmp);
+                                tmp &= tmp - 1u;
+                                size_t off0 = GC_PAGE_BASE_OFF + (wb + b) * ssz;
+                                unsigned c0 = (unsigned)(off0 >> 8);
+                                unsigned c1 = (unsigned)((off0 + ssz - 1u) >> 8);
+                                oc |= (~0ULL >> (63u - (c1 - c0))) << c0;
+                            }
+                        }
+                    }
                 }
+                p->h.old_cards = oc;
+                p->h.wb_skip = ~oc;
                 p->h.has_cons_old = (p->h.pool == 2 && live > 0) ? 1 : 0;
             } else {
                 for (size_t w = 0; w < nwords; w++) {
@@ -199,6 +223,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
                     bp->alloc = m;
                     if (m) live += gc_popcount64(m);
                 }
+                p->h.wb_skip = ~0ULL;
             }
             p->h.live_count = (uint16_t)live;
             p->h.alloc_dirty = 0;
@@ -213,19 +238,32 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
                 uintptr_t foff = (uintptr_t)p - gc_flat_base;
                 if (foff < gc_flat_span) {
                     size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
-                    gc_flat_bits[pg >> 6] &= ~((uint64_t)1 << (pg & 63u));
+                    uint64_t pbit = (uint64_t)1 << (pg & 63u);
+                    gc_flat_bits[pg >> 6] &= ~pbit;
+                    if (gc_old_p0_fbits) gc_old_p0_fbits[pg >> 6] &= ~pbit;
                 }
             }
-            free(p);
+            if (gc_free_pages_len < GC_FREE_PAGES_MAX) {
+                gc_free_pages[gc_free_pages_len++] = p;
+            } else {
+                free(p);
+            }
         } else {
             p->h.has_old = 1;
+            if (p->h.pool == 0 && gc_flat_complete && gc_old_p0_fbits) {
+                uintptr_t foff = (uintptr_t)p - gc_flat_base;
+                if (foff < gc_flat_span) {
+                    size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
+                    gc_old_p0_fbits[pg >> 6] |= (uint64_t)1 << (pg & 63u);
+                }
+            }
             if (p->h.has_cons_old) gc_cons_old_push(p);
             live_bytes += live * p->h.slot_size;
             if ((uintptr_t)p->h.base < new_min) new_min = (uintptr_t)p->h.base;
             if ((uintptr_t)p->h.end > new_max) new_max = (uintptr_t)p->h.end;
             if (live < p->h.nslots) {
                 uint8_t a = p->h.pool, c = p->h.cls_idx;
-                if (live * 2u >= p->h.nslots) {
+                if (live * 2u < p->h.nslots) {
                     p->h.next_avail = gc_avail[a][c];
                     gc_avail[a][c] = p;
                     if (!high_tail[a][c]) high_tail[a][c] = p;
@@ -248,6 +286,7 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
     if (freed_pages > 0) gc_pdir_rebuild(64);
 
     uintptr_t new_lmin = UINTPTR_MAX, new_lmax = 0;
+    uintptr_t new_old_lmin = UINTPTR_MAX, new_old_lmax = 0;
     size_t freed_large = 0;
     gc_large **lp = &gc_large_list;
     while (*lp) {
@@ -259,10 +298,17 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
             free(l);
         } else {
             l->h.dirty_cards = 0;
-            if (!l->h.atomic && l->h.kind == RT_GCK_CONSERVATIVE) gc_cons_large_push(l);
-            live_bytes += l->h.size;
             uintptr_t base = (uintptr_t)(l + 1);
             uintptr_t end = base + l->h.size;
+            if (!l->h.atomic) {
+                if (l->h.kind == RT_GCK_CONSERVATIVE) {
+                    gc_cons_large_push(l);
+                } else {
+                    if (base < new_old_lmin) new_old_lmin = base;
+                    if (end > new_old_lmax) new_old_lmax = end;
+                }
+            }
+            live_bytes += l->h.size;
             if (base < new_lmin) new_lmin = base;
             if (end > new_lmax) new_lmax = end;
             if (base < new_min) new_min = base;
@@ -292,6 +338,20 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
         gc_large_need_sort = 1;
         gc_prepare_large_sorted(0);
     }
+    if (gc_flat_complete && gc_old_p0_fbits) {
+        rt_gc_wb_st.flat_base = gc_flat_base;
+        rt_gc_wb_st.flat_span = gc_flat_span;
+        rt_gc_wb_st.old_p0_fbits = gc_old_p0_fbits;
+        rt_gc_wb_st.old_lmin = new_old_lmin;
+        rt_gc_wb_st.old_lspan = new_old_lmax > new_old_lmin ? new_old_lmax - new_old_lmin : 0u;
+    } else {
+        rt_gc_wb_st.flat_base = 0;
+        rt_gc_wb_st.flat_span = 0;
+        rt_gc_wb_st.old_p0_fbits = NULL;
+        rt_gc_wb_st.old_lmin = 0;
+        rt_gc_wb_st.old_lspan = UINTPTR_MAX;
+    }
+    rt_gc_wb_st.active = 1;
     rt_gc_gen_active = 1;
     gc_collecting = 0;
 
