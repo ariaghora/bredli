@@ -50,8 +50,12 @@ em_emit_mod_dirty :: proc(owner: int, val_expr := "", val_type := TY_INVALID) {
 	tag := ld_tag(owner)
 	if val_expr != "" && val_type != TY_INVALID {
 		ct := em_c_type(val_type)
-		if ct == "rt_val" || ct == "rt_pint" || ct == "rt_num" {
+		if ct == "rt_val" || ct == "rt_num" {
 			em_ln(fmt.tprintf("rt_gc_mod_dirty_val(&canopy_m%d_roots, %s);", tag, val_expr))
+			return
+		}
+		if ct == "rt_pint" {
+			em_ln(fmt.tprintf("if (%s.big) rt_gc_mod_dirty(&canopy_m%d_roots);", val_expr, tag))
 			return
 		}
 	}
