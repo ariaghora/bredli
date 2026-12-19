@@ -1713,6 +1713,7 @@ Tests: `tests/dynamic/itertools_comb_zipl_groupby.py`, `tests/dynamic/del_param.
 
 ### Textual 8.2.8 Milestone A (headless `app.run_test()` & stdlib/third-party parity)
 
+<!-- dowel:claim key=textual-mA-summary kind=derived_fact supports=entity-4727a6c76b7313c9,entity-b817c87a139ce85a,entity-f0f08d6053b4ef3b,entity-14952b72b999acd5,entity-d9659d2a45ae03eb,entity-c731c30599f4ada3,entity-3b43fc8983412b9b,entity-1f457d30cd04b6da,entity-c6ebf92df7473d64,entity-ea92ee51544e3392 -->
 Canopy compiles and runs unmodified `.venv` `rich`, `markdown_it`, `pygments`, `linkify_it`, CPython 3.15.3 `asyncio`, `pickle`, `email.message`, and nontrivial headless Textual 8.2.8 apps (`async with app.run_test() as pilot:`, 0 OS threads) with exact stdout parity:
 
 * **GC stack-base anchor (`rt_run_main`):** `runtime/rt_base.c` introduces `rt_run_main(void (*fn)(int, char **), int argc, char **argv)` which anchors `volatile uintptr_t stack_anchor`, initializes the GC stack base above the entry frame, and invokes `canopy_main` through a `volatile` function pointer so `-O2` inlining cannot place live locals outside the conservative stack scan (fixing `tests/dynamic/dyn_codec_charmap.py`). `rt_gen_init_props` (`runtime/rt_gen.inc`) registers `rt_gen_class`/`rt_coro_class`/`rt_agen_class` via `rt_class_init` before populating `cls->extra`.
