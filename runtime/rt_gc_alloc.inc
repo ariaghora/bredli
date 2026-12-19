@@ -585,6 +585,47 @@ static void gc_wb_mark_large(uintptr_t addr, size_t nbytes)
     }
 }
 
+static inline int gc_card_has_old(const gc_page *p, unsigned card)
+{
+    size_t card_lo = (size_t)card << 8;
+    size_t card_hi = card_lo + 256u;
+    if (card_hi <= GC_PAGE_BASE_OFF || card_lo >= p->h.end_off) return 0;
+    size_t eff_lo = card_lo > GC_PAGE_BASE_OFF ? card_lo : GC_PAGE_BASE_OFF;
+    size_t eff_hi = card_hi < p->h.end_off ? card_hi : p->h.end_off;
+    size_t s_lo = (size_t)(((uint64_t)((eff_lo - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
+    size_t s_hi = (size_t)(((uint64_t)(((eff_hi - 1u) - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
+    if (s_hi >= p->h.nslots) s_hi = p->h.nslots - 1u;
+    if (s_lo > s_hi) return 0;
+    size_t w0 = s_lo >> 6, w1 = s_hi >> 6;
+    uint64_t m0 = ~0ULL << (s_lo & 63u);
+    uint64_t m1 = ~0ULL >> (63u - (s_hi & 63u));
+    if (w0 == w1) return (p->h.u.sc.scanned[w0] & (m0 & m1)) != 0;
+    if (p->h.u.sc.scanned[w0] & m0) return 1;
+    for (size_t w = w0 + 1u; w < w1; w++) {
+        if (p->h.u.sc.scanned[w]) return 1;
+    }
+    return (p->h.u.sc.scanned[w1] & m1) != 0;
+}
+
+static inline void gc_wb_mark_page(gc_page *p, uintptr_t addr)
+{
+    size_t poff = (size_t)(addr & (GC_PAGE_TOTAL - 1u));
+    if (poff < GC_PAGE_BASE_OFF || poff >= p->h.end_off) return;
+    unsigned card = (unsigned)(poff >> 8);
+    uint64_t bit = (uint64_t)1 << card;
+    if (p->h.wb_skip & bit) return;
+    size_t idx = (size_t)(((uint64_t)((poff - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
+    if (idx >= p->h.nslots) return;
+    /* Only dirty the card when the mutated slot itself is OLD (avoid false dirty cards from young objects on reused pages). */
+    if (!((p->h.u.sc.scanned[idx >> 6] >> (idx & 63u)) & 1u)) {
+        if (!gc_card_has_old(p, card)) p->h.wb_skip |= bit;
+        return;
+    }
+    p->h.dirty_cards |= bit;
+    p->h.wb_skip |= bit;
+    if (!p->h.on_rem) gc_rem_push_page(p);
+}
+
 void rt_gc_wb_slow(const void *ptr)
 {
     if (gc_collecting) return;
@@ -595,13 +636,7 @@ void rt_gc_wb_slow(const void *ptr)
             size_t pg = (size_t)(foff >> GC_PAGE_SHIFT);
             if ((gc_old_p0_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
                 gc_page *p = (gc_page *)(addr & ~(uintptr_t)(GC_PAGE_TOTAL - 1u));
-                unsigned card = (unsigned)((addr & (GC_PAGE_TOTAL - 1u)) >> 8);
-                uint64_t bit = (uint64_t)1 << card;
-                if (!(p->h.wb_skip & bit)) {
-                    p->h.dirty_cards |= bit;
-                    p->h.wb_skip |= bit;
-                    if (!p->h.on_rem) gc_rem_push_page(p);
-                }
+                gc_wb_mark_page(p, addr);
                 return;
             }
         }
@@ -615,13 +650,7 @@ void rt_gc_wb_slow(const void *ptr)
                 gc_page *p = e->p;
                 if (p && addr >= (uintptr_t)p->h.base && addr < (uintptr_t)p->h.end) {
                     if (p->h.pool != 0 || !p->h.has_old) return;
-                    unsigned card = (unsigned)((addr & (GC_PAGE_TOTAL - 1u)) >> 8);
-                    uint64_t bit = (uint64_t)1 << card;
-                    if (!(p->h.wb_skip & bit)) {
-                        p->h.dirty_cards |= bit;
-                        p->h.wb_skip |= bit;
-                        if (!p->h.on_rem) gc_rem_push_page(p);
-                    }
+                    gc_wb_mark_page(p, addr);
                     return;
                 }
                 break;
@@ -643,6 +672,9 @@ void rt_gc_wb_range_slow(const void *ptr, size_t nbytes)
             if ((gc_old_p0_fbits[pg >> 6] >> (pg & 63u)) & 1u) {
                 gc_page *p = (gc_page *)(addr & ~(uintptr_t)(GC_PAGE_TOTAL - 1u));
                 size_t poff = (size_t)(addr & (GC_PAGE_TOTAL - 1u));
+                if (poff < GC_PAGE_BASE_OFF || poff >= p->h.end_off) return;
+                size_t idx = (size_t)(((uint64_t)((poff - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
+                if (idx >= p->h.nslots || !((p->h.u.sc.scanned[idx >> 6] >> (idx & 63u)) & 1u)) return;
                 size_t pend = poff + nbytes - 1u;
                 if (pend >= GC_PAGE_TOTAL) pend = GC_PAGE_TOTAL - 1u;
                 unsigned c0 = (unsigned)(poff >> 8);
@@ -667,6 +699,8 @@ void rt_gc_wb_range_slow(const void *ptr, size_t nbytes)
                 if (p && addr >= (uintptr_t)p->h.base && addr < (uintptr_t)p->h.end) {
                     if (p->h.pool != 0 || !p->h.has_old) return;
                     size_t poff = (size_t)(addr & (GC_PAGE_TOTAL - 1u));
+                    size_t idx = (size_t)(((uint64_t)((poff - GC_PAGE_BASE_OFF) >> 3) * (uint64_t)p->h.inv_slot8) >> 24);
+                    if (idx >= p->h.nslots || !((p->h.u.sc.scanned[idx >> 6] >> (idx & 63u)) & 1u)) return;
                     size_t pend = poff + nbytes - 1u;
                     if (pend >= GC_PAGE_TOTAL) pend = GC_PAGE_TOTAL - 1u;
                     unsigned c0 = (unsigned)(poff >> 8);
