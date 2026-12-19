@@ -48,13 +48,17 @@ int descr_kind(rt_val v)      /* 0: not a descriptor, 1 property, 2 classmethod,
 
 static rt_val descr_static_fn(rt_val d) { return ((rt_fnwrap *)d.v.o)->fn; }
 
-static const rt_func *descr_prop_direct_fget(rt_val d)
+static const rt_func *descr_prop_fget_info(rt_val d, uint8_t *out_kind)
 {
     if (d.tag != RT_T_OBJ || d.v.o->cls != &rt_type_property) return NULL;
     const rt_property *p = (const rt_property *)d.v.o;
     if (p->fget.tag != RT_T_FUNC) return NULL;
     const rt_func *fn = p->fget.v.fn;
-    if (fn->sig || (fn->has_env & 1) || (fn->co_flags & 0x100) || fn->nparams != 1) return NULL;
+    if (!fn->sig && !(fn->co_flags & 0x100) && fn->nparams == 1) {
+        *out_kind = (fn->has_env & 1) ? RT_AIC_PROPERTY_ENV : RT_AIC_PROPERTY;
+        return fn;
+    }
+    *out_kind = RT_AIC_PROPERTY_CALL;
     return fn;
 }
 

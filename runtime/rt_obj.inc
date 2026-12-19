@@ -292,6 +292,9 @@ typedef struct {
 uint64_t rt_mro_epoch = 1;
 #define mro_epoch rt_mro_epoch
 static mro_cache_ent mro_cache[MRO_CACHE_SZ];
+static int getattribute_mutated = 0;
+static int getattr_mutated = 0;
+static int setattr_mutated = 0;
 
 void rt_mro_cache_invalidate(void) { mro_epoch++; }
 
@@ -407,6 +410,30 @@ void class_ready(rt_class *c)
             if (m->extra && ntab_find((const ntab *)m->extra, gn)) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; break; }
         }
     }
+    if (!(c->ready & RT_CLS_HAS_GETATTR)) {
+        const rt_name *ga = rt_wk(RT_WK_GETATTR);
+        for (int32_t k = 0; k < c->nmro; k++) {
+            rt_class *m = c->mro[k];
+            if (m->ready & RT_CLS_HAS_GETATTR) { c->ready |= RT_CLS_HAS_GETATTR; break; }
+            for (int32_t i = 0; i < m->nslots; i++) {
+                if (m->slots[i].id == ga && m->slots[i].set) { c->ready |= RT_CLS_HAS_GETATTR; break; }
+            }
+            if (c->ready & RT_CLS_HAS_GETATTR) break;
+            if (m->extra && ntab_find((const ntab *)m->extra, ga)) { c->ready |= RT_CLS_HAS_GETATTR; break; }
+        }
+    }
+    if (!(c->ready & RT_CLS_HAS_SETATTR)) {
+        const rt_name *sa = rt_wk(RT_WK_SETATTR);
+        for (int32_t k = 0; k < c->nmro; k++) {
+            rt_class *m = c->mro[k];
+            if (m->ready & RT_CLS_HAS_SETATTR) { c->ready |= RT_CLS_HAS_SETATTR; break; }
+            for (int32_t i = 0; i < m->nslots; i++) {
+                if (m->slots[i].id == sa && m->slots[i].set) { c->ready |= RT_CLS_HAS_SETATTR; break; }
+            }
+            if (c->ready & RT_CLS_HAS_SETATTR) break;
+            if (m->extra && ntab_find((const ntab *)m->extra, sa)) { c->ready |= RT_CLS_HAS_SETATTR; break; }
+        }
+    }
 }
 #define class_ready(c) rt_class_ready_inline(c)
 
@@ -458,6 +485,12 @@ void rt_class_define(rt_class *c, const char *const *method_names, rt_val *funcs
         }
         if (strcmp(method_names[k], "__getattribute__") == 0) {
             c->ready |= RT_CLS_HAS_GETATTRIBUTE;
+        }
+        if (strcmp(method_names[k], "__getattr__") == 0) {
+            c->ready |= RT_CLS_HAS_GETATTR;
+        }
+        if (strcmp(method_names[k], "__setattr__") == 0) {
+            c->ready |= RT_CLS_HAS_SETATTR;
         }
     }
     rt_mro_cache_invalidate();
@@ -764,8 +797,27 @@ rt_val rt_cell_set(rt_val cell, rt_val v)
     return v;
 }
 
-static const rt_func *descr_prop_direct_fget(rt_val d);
+static const rt_func *descr_prop_fget_info(rt_val d, uint8_t *out_kind);
 static const rt_func *descr_wrap_func(rt_val d, int kind);
+
+static inline bool cls_has_getattribute(rt_class *c)
+{
+    if (!getattribute_mutated) return (c->ready & RT_CLS_HAS_GETATTRIBUTE) != 0;
+    rt_val dummy;
+    return (c->ready & RT_CLS_HAS_GETATTRIBUTE) != 0 || mro_method(c, rt_wk(RT_WK_GETATTRIBUTE), &dummy);
+}
+static inline bool cls_has_getattr(rt_class *c)
+{
+    if (!getattr_mutated) return (c->ready & RT_CLS_HAS_GETATTR) != 0;
+    rt_val dummy;
+    return (c->ready & RT_CLS_HAS_GETATTR) != 0 || mro_method(c, rt_wk(RT_WK_GETATTR), &dummy);
+}
+static inline bool cls_has_setattr(rt_class *c)
+{
+    if (!setattr_mutated) return (c->ready & RT_CLS_HAS_SETATTR) != 0;
+    rt_val dummy;
+    return (c->ready & RT_CLS_HAS_SETATTR) != 0 || mro_method(c, rt_wk(RT_WK_SETATTR), &dummy);
+}
 
 rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs)     /* fn(self, *args) */
 {
@@ -1553,7 +1605,7 @@ static bool attr_lookup_impl(rt_val recv, const rt_name *n, rt_val *out, bool ra
             }
             if (out->tag != RT_T_OBJ) return true;
             rt_val ga;
-            bool has_ga = !raw && cls_live && mro_method(recv.v.o->cls, rt_wk(RT_WK_GETATTR), &ga);
+            bool has_ga = !raw && cls_live && cls_has_getattr(recv.v.o->cls) && mro_method(recv.v.o->cls, rt_wk(RT_WK_GETATTR), &ga);
             if (!probe && !has_ga) {
                 *out = bind_func(recv, *out);
                 return true;
@@ -2766,7 +2818,7 @@ void rt_val_setattr(rt_val o, const rt_name *name, rt_val v)
 {
     if (cls_live) {
         rt_val fn;
-        if (o.tag == RT_T_OBJ && mro_method(o.v.o->cls, rt_wk(RT_WK_SETATTR), &fn)) {
+        if (o.tag == RT_T_OBJ && (class_ready(o.v.o->cls), cls_has_setattr(o.v.o->cls)) && mro_method(o.v.o->cls, rt_wk(RT_WK_SETATTR), &fn)) {
             rt_val args[2] = { rt_val_str(name->s), v };
             call_self(fn, o, args, 2);
             return;
@@ -2831,7 +2883,9 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             s->fn = v; s->set = 1;
             rt_mro_cache_invalidate();
             if (name->wk == RT_WK_DEL) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
-            if (name->wk == RT_WK_GETATTRIBUTE) c->ready |= RT_CLS_HAS_GETATTRIBUTE;
+            if (name->wk == RT_WK_GETATTRIBUTE) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; getattribute_mutated = 1; }
+            if (name->wk == RT_WK_GETATTR) { c->ready |= RT_CLS_HAS_GETATTR; getattr_mutated = 1; }
+            if (name->wk == RT_WK_SETATTR) { c->ready |= RT_CLS_HAS_SETATTR; setattr_mutated = 1; }
             return;
         }
         rt_cattr *a = rt_class_cattr(c, name);
@@ -2865,7 +2919,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             c->nbases = out_nb;
             c->mro = NULL;
             c->nmro = 0;
-            c->ready &= ~(RT_CLS_READY | RT_CLS_HAS_FIELDS | RT_CLS_PL_READY | (0xFF << 8));
+            c->ready &= ~(RT_CLS_READY | RT_CLS_HAS_FIELDS | RT_CLS_PL_READY | RT_CLS_HAS_GETATTRIBUTE | RT_CLS_HAS_GETATTR | RT_CLS_HAS_SETATTR | (0xFF << 8));
             class_ready(c);
             rt_mro_cache_invalidate();
             return;
@@ -2873,7 +2927,9 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         ntab_put((ntab **)&c->extra, name, v);
         rt_mro_cache_invalidate();
         if (name->wk == RT_WK_DEL) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
-        if (name->wk == RT_WK_GETATTRIBUTE) c->ready |= RT_CLS_HAS_GETATTRIBUTE;
+        if (name->wk == RT_WK_GETATTRIBUTE) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; getattribute_mutated = 1; }
+        if (name->wk == RT_WK_GETATTR) { c->ready |= RT_CLS_HAS_GETATTR; getattr_mutated = 1; }
+        if (name->wk == RT_WK_SETATTR) { c->ready |= RT_CLS_HAS_SETATTR; setattr_mutated = 1; }
         return;
     }
     case RT_T_FUNC:
@@ -3048,9 +3104,14 @@ rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
             bool ok = false;
             if (out.tag != RT_T_OBJ) {
                 ok = true;
-            } else if (descr_live) {
-                const rt_func *wf = descr_wrap_func(out, 3);
-                if (wf) { out = rt_val_func((rt_func *)wf); ok = true; }
+            } else {
+                const rt_func *wf = descr_live ? descr_wrap_func(out, 3) : NULL;
+                if (wf) {
+                    out = rt_val_func((rt_func *)wf);
+                    ok = true;
+                } else if (!(descr_live && descr_kind(out) != 0) && !(cls_live && mro_method(out.v.o->cls, rt_wk(RT_WK_GET), &dummy))) {
+                    ok = true;
+                }
             }
             if (ok) {
                 int slot = (int)(ic->next & 3);
@@ -3095,6 +3156,13 @@ rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
         }
         case RT_AIC_PROPERTY:
             return e->val.v.fn->fn(&o, 1);
+        case RT_AIC_PROPERTY_ENV: {
+            const rt_func *fn = e->val.v.fn;
+            rt_val av[2] = { fn->env, o };
+            return fn->fn(av, 2);
+        }
+        case RT_AIC_PROPERTY_CALL:
+            return call_func(e->val.v.fn, &o, 1);
         case RT_AIC_BOUND: {
             if (ob->extra) {
                 const ntab_ent *ne = ntab_find((const ntab *)ob->extra, name);
@@ -3109,7 +3177,7 @@ rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
     if (c != &rt_super_cls && name->wk != RT_WK_CLASS && name->wk != RT_WK_DICT) {
         class_ready(c);
         rt_val dummy;
-        if (!(c->ready & RT_CLS_HAS_GETATTRIBUTE) && !mro_method(c, rt_wk(RT_WK_GETATTRIBUTE), &dummy)) {
+        if (!cls_has_getattribute(c)) {
             uint8_t mres;
             rt_val mval;
             obj_mro_lookup(c, name, &mres, &mval);
@@ -3117,12 +3185,18 @@ rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
             for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
             rt_attr_ic_ent *ne = &ic->e[slot];
             if (mres == MRO_RES_DATA_DESCR) {
-                const rt_func *fget = descr_live ? descr_prop_direct_fget(mval) : NULL;
-                if (fget && !(cls_live && mro_method(c, rt_wk(RT_WK_GETATTR), &dummy))) {
-                    ne->cls = c; ne->kind = RT_AIC_PROPERTY; ne->val = rt_val_func((rt_func *)fget);
+                uint8_t pkind = RT_AIC_EMPTY;
+                const rt_func *fget = descr_live ? descr_prop_fget_info(mval, &pkind) : NULL;
+                if (fget && !cls_has_getattr(c)) {
+                    ne->cls = c; ne->kind = pkind; ne->val = rt_val_func((rt_func *)fget);
                     ne->offset = 0; ne->present_offset = -1; ne->epoch = rt_mro_epoch;
                     ic->next = (uint8_t)((slot + 1) & 3);
-                    return fget->fn(&o, 1);
+                    if (pkind == RT_AIC_PROPERTY) return fget->fn(&o, 1);
+                    if (pkind == RT_AIC_PROPERTY_ENV) {
+                        rt_val av[2] = { fget->env, o };
+                        return fget->fn(av, 2);
+                    }
+                    return call_func(fget, &o, 1);
                 }
             } else {
                 const rt_field *f = mro_find_field(c, name);
@@ -3154,7 +3228,7 @@ rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
                         if (ee) return ee->v;
                     }
                     return (ne->kind == RT_AIC_CLASS_VAL) ? mval : rt_bound_new(o, mval);
-                } else if (mval.tag != RT_T_OBJ) {
+                } else if (mval.tag != RT_T_OBJ || (!(descr_live && descr_kind(mval) != 0) && !(cls_live && mro_method(mval.v.o->cls, rt_wk(RT_WK_GET), &dummy)))) {
                     ne->cls = c; ne->kind = RT_AIC_CLASS_VAL; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
                     ne->epoch = rt_mro_epoch;
                     ic->next = (uint8_t)((slot + 1) & 3);
@@ -3195,7 +3269,7 @@ void rt_val_setattr_ic_slow(rt_val o, const rt_name *name, rt_val v, rt_setattr_
         !(descr_live && descr_kind(o) != 0)) {
         class_ready(c);
         rt_val dummy;
-        bool has_custom_sa = cls_live && mro_method(c, rt_wk(RT_WK_SETATTR), &dummy);
+        bool has_custom_sa = cls_live && cls_has_setattr(c);
         if (!has_custom_sa) {
             bool has_data_desc = false;
             rt_val d;
@@ -3293,8 +3367,7 @@ rt_val rt_val_call_method_ic_slow(rt_val recv, const rt_name *nm, rt_val *args, 
     /* IC miss: populate if safe for (c, nm) */
     if (c != &rt_super_cls) {
         class_ready(c);
-        rt_val dummy;
-        if (!(c->ready & RT_CLS_HAS_GETATTRIBUTE) && !mro_method(c, rt_wk(RT_WK_GETATTRIBUTE), &dummy) && !mro_find_field(c, nm)) {
+        if (!cls_has_getattribute(c) && !mro_find_field(c, nm)) {
             uint8_t mres;
             rt_val mval;
             obj_mro_lookup(c, nm, &mres, &mval);

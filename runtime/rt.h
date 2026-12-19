@@ -399,6 +399,8 @@ struct rt_class {
 #define RT_CLS_HAS_FIELDS 16
 #define RT_CLS_MODULE 64
 #define RT_CLS_PL_READY 32
+#define RT_CLS_HAS_GETATTR (1 << 16)
+#define RT_CLS_HAS_SETATTR (1 << 17)
 struct rt_obj { rt_class *cls; void *extra; };                         /* generated instance structs start with an rt_obj */
 /* A function value. fn is the thunk of the dynamic calling convention (args are boxed rt_val). name is the __qualname__ ("f",
  * "Dog.speak", "<lambda>"). nparams counts the receiver of a method; nparams < 0 means "any number of arguments, no check" (builtin
@@ -874,13 +876,62 @@ static inline rt_val rt_vmod(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ?
 static inline rt_val rt_vand(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? rt_val_int(a.v.i & b.v.i) : rt_val_and(a, b); }
 static inline rt_val rt_vor(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? rt_val_int(a.v.i | b.v.i) : rt_val_or(a, b); }
 static inline rt_val rt_vxor(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? rt_val_int(a.v.i ^ b.v.i) : rt_val_xor(a, b); }
-static inline rt_bool rt_veq(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i == b.v.i : rt_val_eq(a, b); }
-static inline rt_bool rt_vne(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i != b.v.i : rt_val_ne(a, b); }
-static inline rt_bool rt_vlt(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i < b.v.i : rt_val_lt(a, b); }
-static inline rt_bool rt_vle(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i <= b.v.i : rt_val_le(a, b); }
-static inline rt_bool rt_vgt(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i > b.v.i : rt_val_gt(a, b); }
-static inline rt_bool rt_vge(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i >= b.v.i : rt_val_ge(a, b); }
-static inline rt_bool rt_vtruthy(rt_val a) { return (a.tag == RT_T_INT || a.tag == RT_T_BOOL) ? a.v.i != 0 : rt_val_truthy(a); }
+static inline rt_bool rt_veq(rt_val a, rt_val b)
+{
+    if ((a.tag | b.tag) == 0) return a.v.i == b.v.i;
+    if (a.tag == b.tag) {
+        if (a.tag == RT_T_NONE) return true;
+        if (a.tag == RT_T_BOOL) return a.v.i == b.v.i;
+        if (a.tag == RT_T_CLASS) return a.v.c == b.v.c;
+        if (a.tag == RT_T_STR && a.v.s == b.v.s) return true;
+    }
+    return rt_val_eq(a, b);
+}
+static inline rt_bool rt_vne(rt_val a, rt_val b)
+{
+    if ((a.tag | b.tag) == 0) return a.v.i != b.v.i;
+    if (a.tag == b.tag) {
+        if (a.tag == RT_T_NONE) return false;
+        if (a.tag == RT_T_BOOL) return a.v.i != b.v.i;
+        if (a.tag == RT_T_CLASS) return a.v.c != b.v.c;
+        if (a.tag == RT_T_STR && a.v.s == b.v.s) return false;
+    }
+    return rt_val_ne(a, b);
+}
+static inline rt_bool rt_vlt(rt_val a, rt_val b)
+{
+    if ((a.tag | b.tag) == 0) return a.v.i < b.v.i;
+    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f < b.v.f;
+    return rt_val_lt(a, b);
+}
+static inline rt_bool rt_vle(rt_val a, rt_val b)
+{
+    if ((a.tag | b.tag) == 0) return a.v.i <= b.v.i;
+    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f <= b.v.f;
+    return rt_val_le(a, b);
+}
+static inline rt_bool rt_vgt(rt_val a, rt_val b)
+{
+    if ((a.tag | b.tag) == 0) return a.v.i > b.v.i;
+    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f > b.v.f;
+    return rt_val_gt(a, b);
+}
+static inline rt_bool rt_vge(rt_val a, rt_val b)
+{
+    if ((a.tag | b.tag) == 0) return a.v.i >= b.v.i;
+    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f >= b.v.f;
+    return rt_val_ge(a, b);
+}
+static inline rt_bool rt_vtruthy(rt_val a)
+{
+    if (a.tag == RT_T_INT || a.tag == RT_T_BOOL) return a.v.i != 0;
+    if (a.tag == RT_T_NONE) return false;
+    if (a.tag == RT_T_STR) return a.v.s->len != 0;
+    if (a.tag == RT_T_TUPLE) return a.v.t->len != 0;
+    if (a.tag == RT_T_LIST) return a.v.l->len != 0;
+    if (a.tag == RT_T_DICT) return a.v.d->len != 0;
+    return rt_val_truthy(a);
+}
 int64_t rt_val_hash(rt_val a);                                           /* TypeError: unhashable type: 'list' */
 rt_int rt_val_len(rt_val a);                                             /* TypeError: object of type 'int' has no len() */
 rt_val rt_val_getitem(rt_val x, rt_val i);                               /* x[i] */
@@ -1024,7 +1075,9 @@ enum {
     RT_AIC_CLASS_VAL = 3,      /* non-descriptor class attr (val cached); check ob->extra first */
     RT_AIC_PROPERTY = 4,       /* exact builtin property with direct 1-param plain C fget & no __getattr__ */
     RT_AIC_BOUND = 5,          /* class method rt_func*; check ob->extra first, else bind */
-    RT_AIC_CLS_VAL = 6         /* attribute on RT_T_CLASS receiver (non-descriptor or staticmethod) */
+    RT_AIC_CLS_VAL = 6,        /* attribute on RT_T_CLASS receiver (non-descriptor or staticmethod) */
+    RT_AIC_PROPERTY_ENV = 7,   /* exact builtin property with direct 1-param closure fget (has_env & 1) & no __getattr__ */
+    RT_AIC_PROPERTY_CALL = 8   /* exact builtin property with general rt_func fget & no __getattr__ */
 };
 typedef struct {
     uint64_t epoch;
@@ -1083,10 +1136,15 @@ static inline rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic
     if (o.tag == RT_T_OBJ) {
         rt_obj *ob = o.v.o;
         if (e->cls == ob->cls && e->epoch == ep) {
+            if (e->kind == RT_AIC_PROPERTY) return e->val.v.fn->fn(&o, 1);
+            if (e->kind == RT_AIC_PROPERTY_ENV) {
+                const rt_func *fn = e->val.v.fn;
+                rt_val av[2] = { fn->env, o };
+                return fn->fn(av, 2);
+            }
             if (e->kind == RT_AIC_CLASS_VAL && !ob->extra) return e->val;
             if (e->kind == RT_AIC_FIELD && !ob->extra && (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0))
                 return *(const rt_val *)((const char *)ob + e->offset);
-            if (e->kind == RT_AIC_PROPERTY) return e->val.v.fn->fn(&o, 1);
         }
     } else if (o.tag == RT_T_CLASS) {
         if (e->cls == o.v.c && e->epoch == ep && e->kind == RT_AIC_CLS_VAL) return e->val;
