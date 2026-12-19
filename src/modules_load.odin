@@ -4689,6 +4689,10 @@ rw_expr :: proc(n: u32) {
 				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[rw_mi].pkg)}
 				return
 			}
+			if nd.a == intern("__spec__") && rw_mi > 0 && !(nd.a in ld_modules[rw_mi].defined) {
+				nodes[n] = Node{kind = .None_Lit, pos = nd.pos}
+				return
+			}
 			if nd.a == intern("__doc__") && rw_mi > 0 && !(nd.a in ld_modules[rw_mi].defined) {
 				stmts := list_get(nodes[ld_modules[rw_mi].root].a)
 				if len(stmts) > 0 && nodes[stmts[0]].kind == .Expr_Stmt && nodes[nodes[stmts[0]].a].kind == .Str_Lit {
@@ -4777,6 +4781,37 @@ rw_expr :: proc(n: u32) {
 		if nd.b != 0 { rw_expr(nd.b) }
 		if nd.c != 0 { rw_expr(nd.c) }
 	case .Attribute:
+		if rw_mi > 0 && nodes[nd.a].kind == .Name && nodes[nd.a].a == intern("__spec__") && !rw_is_shadow(nodes[nd.a].a) && !(nodes[nd.a].a in ld_modules[rw_mi].defined) {
+			attr := intern_get(nd.b)
+			switch attr {
+			case "parent":
+				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[rw_mi].pkg)}
+				return
+			case "name":
+				nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_shown_name(rw_mi))}
+				return
+			case "origin":
+				if ld_modules[rw_mi].path != "" {
+					nodes[n] = Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[rw_mi].path)}
+				} else {
+					nodes[n] = Node{kind = .None_Lit, pos = nd.pos}
+				}
+				return
+			case "submodule_search_locations":
+				if ld_modules[rw_mi].is_package && ld_modules[rw_mi].dir != "" {
+					nodes[n] = Node{kind = .List_Display, pos = nd.pos, a = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = nd.pos, a = intern(ld_modules[rw_mi].dir)})})}
+				} else {
+					nodes[n] = Node{kind = .None_Lit, pos = nd.pos}
+				}
+				return
+			case "loader", "cached":
+				nodes[n] = Node{kind = .None_Lit, pos = nd.pos}
+				return
+			case "has_location":
+				nodes[n] = Node{kind = .Bool_Lit, pos = nd.pos, a = 1 if ld_modules[rw_mi].path != "" else 0}
+				return
+			}
+		}
 		if target, is_module := rw_module_ref(nd.a); is_module {
 			is_meta := nd.b == u32(Name_Id.Dunder_Name) || nd.b == intern("__package__") || nd.b == intern("__file__") || nd.b == intern("__dict__")
 			if !is_meta && rw_attr_unbound(target, nd.b) {
