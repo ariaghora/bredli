@@ -1069,9 +1069,9 @@ static int gc_adopt_p0_page(gc_page *p, gc_bin *b)
     unsigned c_last = (unsigned)((p->h.end_off - 1u) >> 8);
     uint64_t valid = (~0ULL >> (63u - (c_last - c_first))) << c_first;
     uint64_t pure = (~oc) & valid;
-    /* Prefer pure-young card bump runs whenever the page has >= 4 pure cards (1 KB+);
-     * otherwise fall back to word-at-a-time reuse so scattered old pages never bloat RAM. */
-    if (pure && gc_popcount64(pure) >= 4u) {
+    /* Use pure-young card bump runs whenever the page has >= 24 pure cards (6 KB+, ~40% of page);
+     * otherwise fall back to word-at-a-time reuse (still setting wb_skip for all pure cards) so RAM stays compact. */
+    if (pure && gc_popcount64(pure) >= 24u) {
         b->cur_page = p;
         b->slot_size = p->h.slot_size;
         b->free_word = 0;
