@@ -33,6 +33,9 @@ em_vol_temps: bool // the temporaries of the code being emitted are volatile too
 // Set when a Value is stored into a number slot that allows only some tags: the prelude then defines em_check_num.
 em_need_check_num: bool
 em_cast_used: [dynamic]u32 // the classes whose cls_<C>_cast helper the code calls: emit_c defines exactly those (an unused static function is a -Wunused-function error under clang)
+em_cached_names: map[u32]string // interned attr name id -> global C cache slot name (canopy_nm_<hash>)
+em_cached_order: [dynamic]u32 // deterministic emission order of cached attr name slots
+em_cached_used:  map[string]struct{} // collision guard on canopy_nm_<hash>
 em_native_mods: map[string]bool // native core modules referenced by this program; main() registers only these
 em_progress_done: int
 em_progress_total: int
@@ -61,6 +64,9 @@ emit_c :: proc() -> string {
 	em_tmp = 0
 	em_need_check_num = false
 	clear(&em_cast_used)
+	clear(&em_cached_names)
+	clear(&em_cached_order)
+	clear(&em_cached_used)
 	clear(&em_native_mods)
 	clear(&em_dflt_links)
 	stmts := list_get(nodes[module_root].a)
@@ -199,8 +205,11 @@ emit_c :: proc() -> string {
 	em_ln("return 0;")
 	em_ind = 0
 	em_ln("}")
-	if len(em_cast_used) > 0 {
+	if len(em_cast_used) > 0 || len(em_cached_order) > 0 {
 		defs := strings.builder_make(context.temp_allocator)
+		for id in em_cached_order {
+			fmt.sbprintf(&defs, "const rt_name *%s;\n", em_cached_names[id])
+		}
 		for cid in em_cast_used {
 			strings.write_string(&defs, emc_cast_def(cid))
 		}
@@ -5020,7 +5029,23 @@ emc_method_direct :: proc(n: Node) -> string {
 
 // The rt_name of an interned attribute name.
 emc_name :: proc(id: u32) -> string {
-	return fmt.tprintf("rt_name_c(%s)", emf_c_lit(intern_get(id)))
+	text := intern_get(id)
+	cname, ok := em_cached_names[id]
+	if !ok {
+		h: u64 = 1469598103934665603
+		for i in 0 ..< len(text) {
+			h = (h ~ u64(text[i])) * 1099511628211
+		}
+		cand := fmt.tprintf("canopy_nm_%016x", h)
+		for (cand in em_cached_used) {
+			cand = fmt.tprintf("%s_", cand)
+		}
+		cname = strings.clone(cand, vmem.arena_allocator(&c_arena))
+		em_cached_used[cname] = {}
+		em_cached_names[id] = cname
+		append(&em_cached_order, id)
+	}
+	return fmt.tprintf("rt_name_cached(&%s, %s, %d)", cname, emf_c_lit(text), len(text))
 }
 
 emc_read_field :: proc(obj: string, cid: u32, f: Class_Field) -> string {
