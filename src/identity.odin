@@ -510,7 +510,7 @@ id_find_escapes :: proc() {
 		cn := nodes[i]
 		if cn.kind == .Call {
 			is_callee[cn.a] = true
-			if cn.builtin == .Isinstance || cn.builtin == .Issubclass {
+			if cn.builtin == .Isinstance || cn.builtin == .Issubclass || cn.builtin == .Cls_Set_Names {
 				for x in list_get(cn.b) {
 					is_quiet[x] = true
 					if nodes[x].kind == .Tuple_Display {
