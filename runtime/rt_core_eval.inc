@@ -10835,8 +10835,11 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
                 sb_puts(".py");
             }
             rt_str fpath_raw = sb_take(mark);
-            rt_str fpath = make_str(fpath_raw.p, (size_t)fpath_raw.len);
-            FILE *fp = fopen(fpath.p, "rb");
+            char *cpath = rt_alloc_atomic((size_t)fpath_raw.len + 1);
+            if (fpath_raw.len > 0) memcpy(cpath, fpath_raw.p, (size_t)fpath_raw.len);
+            cpath[fpath_raw.len] = '\0';
+            rt_str fpath = { cpath, fpath_raw.len };
+            FILE *fp = fopen(cpath, "rb");
             if (!fp) continue;
             if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); continue; }
             long fsz = ftell(fp);
@@ -10890,9 +10893,12 @@ static bool ev_hydrate_module_attr(rt_val mod, const rt_name *nm)
     if (marker.tag != RT_T_DUMMY) return false;
     rt_val fval = rt_val_getattr_default(mod, rt_name_c("__file__"), dflt);
     if (fval.tag != RT_T_STR || fval.v.s->len < 4) return false;
-    rt_str fpath = make_str(fval.v.s->p, (size_t)fval.v.s->len);
-    if (memcmp(fpath.p + fpath.len - 3, ".py", 3) != 0) return false;
-    FILE *fp = fopen(fpath.p, "rb");
+    char *cpath = rt_alloc_atomic((size_t)fval.v.s->len + 1);
+    memcpy(cpath, fval.v.s->p, (size_t)fval.v.s->len);
+    cpath[fval.v.s->len] = '\0';
+    rt_str fpath = { cpath, fval.v.s->len };
+    if (memcmp(cpath + fpath.len - 3, ".py", 3) != 0) return false;
+    FILE *fp = fopen(cpath, "rb");
     if (!fp) return false;
     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return false; }
     long fsz = ftell(fp);
