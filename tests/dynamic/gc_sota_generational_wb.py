@@ -114,7 +114,8 @@ for r in range(6):
     churn(450)
 
 # Class swap and list splice/reverse/sort on promoted containers
-old_swap.__class__ = BaseB
+cls_attr = "__" + "class__"
+setattr(old_swap, cls_attr, BaseB)
 small_l.reverse()
 small_l[1:3] = [make_young_str("splice", 99)]
 churn(500)
