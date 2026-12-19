@@ -226,6 +226,7 @@ static void ntab_insert_raw(ntab *t, const rt_name *n, rt_val v, int64_t seq)
     t->ent[i].v = v;
     t->ent[i].seq = seq;
     t->used++;
+    rt_gc_wb(&t->ent[i]);
 }
 
 static void ntab_rehash(ntab *t)
@@ -237,6 +238,7 @@ static void ntab_rehash(ntab *t)
     t->ent = rt_alloc_kind((size_t)ncap * sizeof(ntab_ent), RT_GCK_NTAB_ENT);
     t->cap = ncap;
     t->used = 0;
+    rt_gc_wb(t);
     for (int64_t i = 0; i < ocap; i++) if (old[i].name && old[i].name != &ntab_tomb) ntab_insert_raw(t, old[i].name, old[i].v, old[i].seq);
 }
 
@@ -246,10 +248,11 @@ void ntab_put(ntab **tp, const rt_name *n, rt_val v)
     if (!t) {
         t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         *tp = t;
+        rt_gc_wb(tp);
     }
     if (t->dict) { dict_set_name(t->dict, n, v); return; }
     ntab_ent *e = ntab_find(t, n);
-    if (e) { e->v = v; return; }
+    if (e) { e->v = v; rt_gc_wb_val(e, v); return; }
     if ((t->used + 1) * 3 > t->cap * 2) ntab_rehash(t);
     ntab_insert_raw(t, n, v, t->next++);
     t->live++;
@@ -794,6 +797,7 @@ rt_val rt_cell_set(rt_val cell, rt_val v)
     rt_list *l = rt_val_as_list(cell);
     if (l->kind != RT_LIST_VAL) rt_list_box(l);
     l->u.v[0] = v;
+    rt_gc_wb_val(&l->u.v[0], v);
     return v;
 }
 
@@ -1304,8 +1308,10 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
         if (!t) {
             t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
             *tp = t;
+            rt_gc_wb(tp);
         }
         t->dict = d;
+        rt_gc_wb(t);
         t->ent = NULL;
         t->cap = t->used = t->live = 0;
         *out = rt_val_dict(d);
@@ -1468,8 +1474,10 @@ static rt_val obj_dict(rt_obj *o)
     if (!t) {
         t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         o->extra = t;
+        rt_gc_wb(o);
     }
     t->dict = d;
+    rt_gc_wb(t);
     t->ent = NULL;
     t->cap = t->used = t->live = 0;
     return rt_val_dict(d);
@@ -1483,9 +1491,11 @@ static void obj_dict_assign(rt_obj *o, rt_dict *d)
     if (!t) {
         t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         o->extra = t;
+        rt_gc_wb(o);
     }
     if (!cls_has_fields(c) && !obj_hidden_attrs(c)) {
         t->dict = d;
+        rt_gc_wb(t);
         t->ent = NULL;
         t->cap = t->used = t->live = 0;
         return;
@@ -1509,6 +1519,7 @@ static bool obj_class_swap(rt_obj *o, rt_class *nc)
     size_t nsz = nc->size ? nc->size : sizeof(rt_obj);
     if (osz != nsz || oc->is_exc != nc->is_exc) return false;
     o->cls = nc;
+    rt_gc_wb(o);
     return true;
 }
 
@@ -2948,8 +2959,9 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         if (name->wk == RT_WK_DICT) {
             if (v.tag != RT_T_DICT) rt_fail_fmt("TypeError", "__dict__ must be set to a dictionary, not a '%s'", tag_name(v));
             ntab **tp = func_attrs(o.v.fn, true);
-            if (!*tp) { *tp = rt_alloc(sizeof **tp); memset(*tp, 0, sizeof **tp); }
+            if (!*tp) { *tp = rt_alloc_kind(sizeof **tp, RT_GCK_NTAB); rt_gc_wb(tp); }
             (*tp)->dict = v.v.d;
+            rt_gc_wb(*tp);
             (*tp)->ent = NULL;
             (*tp)->cap = (*tp)->used = (*tp)->live = 0;
             return;
@@ -2957,9 +2969,10 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         ntab_put(func_attrs(o.v.fn, true), name, v);
         if (name->wk == RT_WK_DEFAULTS) {
             if (v.tag == RT_T_NONE) { o.v.fn->ndefaults = 0; o.v.fn->defaults = NULL; }
-            else if (v.tag == RT_T_TUPLE) { o.v.fn->ndefaults = v.v.t->len; o.v.fn->defaults = v.v.t->items; }
+            else if (v.tag == RT_T_TUPLE) { o.v.fn->ndefaults = v.v.t->len; o.v.fn->defaults = v.v.t->items; rt_gc_wb(o.v.fn); }
         } else if (name->wk == RT_WK_NAME && v.tag == RT_T_STR) {
             o.v.fn->name = v.v.s->p;
+            rt_gc_wb(o.v.fn);
         } else if (name->wk == RT_WK_CODE && v.tag == RT_T_OBJ && v.v.o->cls == &rt_type_code) {
             const ntab_ent *fe = ntab_find((const ntab *)v.v.o->extra, rt_name_c("co_flags"));
             if (fe && fe->v.tag == RT_T_INT) o.v.fn->co_flags = (int32_t)fe->v.v.i;

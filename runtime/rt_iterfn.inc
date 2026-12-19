@@ -114,7 +114,9 @@ rt_bool rt_iter_next_n(rt_iter *it, rt_val *fill)
 {
     rt_val unused;
     if (it->kind != RT_IT_ENUM && it->kind != RT_IT_ZIP) return false;
-    return iter_next_ext(it, &unused, fill);
+    rt_bool ok = iter_next_ext(it, &unused, fill);
+    if (ok) rt_gc_wb_range(fill, (size_t)(it->kind == RT_IT_ENUM ? 2 : it->n) * sizeof(rt_val));
+    return ok;
 }
 
 static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)

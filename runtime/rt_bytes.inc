@@ -277,6 +277,7 @@ static void ba_reserve(rt_bytes *b, int64_t need)
     if (b->len) memcpy(np, b->p, (size_t)b->len);
     b->p = np;
     b->cap = nc;
+    rt_gc_wb(b);
 }
 
 static void ba_put(rt_bytes *b, const unsigned char *p, int64_t n)

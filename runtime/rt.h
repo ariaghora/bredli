@@ -528,6 +528,22 @@ void *rt_alloc_uninit(size_t n);                                        /* GC-ma
 void *rt_alloc_kind(size_t n, uint8_t kind);                            /* GC-managed, 16 byte aligned, zeroed, exact-traced by RT_GCK_* kind */
 void *rt_alloc_kind_uninit(size_t n, uint8_t kind);                     /* GC-managed, 16 byte aligned, uninitialized, exact-traced by RT_GCK_* kind */
 void *rt_alloc_atomic(size_t n);                                        /* GC-managed, 16 byte aligned, contents unspecified, pointer-free */
+extern int rt_gc_gen_active;
+void rt_gc_wb_slow(const void *addr);
+void rt_gc_wb_range_slow(const void *addr, size_t nbytes);
+static inline void rt_gc_wb(const void *addr)
+{
+    if (rt_gc_gen_active) rt_gc_wb_slow(addr);
+}
+static inline void rt_gc_wb_val(const void *addr, rt_val v)
+{
+    if (rt_gc_gen_active && (unsigned)(v.tag - RT_T_STR) <= (unsigned)(RT_T_COMPLEX - RT_T_STR))
+        rt_gc_wb_slow(addr);
+}
+static inline void rt_gc_wb_range(const void *addr, size_t nbytes)
+{
+    if (rt_gc_gen_active && nbytes) rt_gc_wb_range_slow(addr, nbytes);
+}
 void rt_gc_set_stack_base(const void *p);                               /* stack base for conservative scanning (called at main entry) */
 void rt_run_main(void (*fn)(int, char **), int argc, char **argv);      /* run main body in a child stack frame below stack_base */
 void rt_gc_add_root(const void *addr, size_t size);                     /* register static/global memory range as GC root */
@@ -758,6 +774,7 @@ static inline void rt_list_append(rt_list *l, rt_val v)
             rt_val *p = &l->u.v[l->len++];
             p->tag = v.tag;
             p->v = v.v;
+            rt_gc_wb_val(p, v);
             return;
         }
     }
@@ -785,6 +802,7 @@ static inline void rt_list_set(rt_list *l, rt_int i, rt_val v)           /* Inde
             rt_val *p = &l->u.v[i];
             p->tag = v.tag;
             p->v = v.v;
+            rt_gc_wb_val(p, v);
             return;
         }
     }

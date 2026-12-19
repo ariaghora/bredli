@@ -431,6 +431,7 @@ static void list_reverse_items(rt_list *l)
         for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) { rt_int t = l->u.i[i]; l->u.i[i] = l->u.i[j]; l->u.i[j] = t; }
     } else if (l->kind == RT_LIST_VAL) {
         for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) { rt_val t = l->u.v[i]; l->u.v[i] = l->u.v[j]; l->u.v[j] = t; }
+        if (l->len > 1) rt_gc_wb_range(l->u.v, (size_t)l->len * sizeof(rt_val));
     }
 }
 
@@ -1285,6 +1286,7 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
         } else {
             if (l->len - 1 > i) memmove(l->u.v + i + 1, l->u.v + i, (size_t)(l->len - 1 - i) * sizeof(rt_val));
             l->u.v[i] = args[1];
+            rt_gc_wb_range(l->u.v + i, (size_t)(l->len - i) * sizeof(rt_val));
         }
         return none_val();
     }
@@ -1300,7 +1302,11 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
             if (i + 1 < l->len) memmove(l->u.i + i, l->u.i + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_int));
         } else {
             v = l->u.v[i];
-            if (i + 1 < l->len) memmove(l->u.v + i, l->u.v + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_val));
+            if (i + 1 < l->len) {
+                size_t nb = (size_t)(l->len - i - 1) * sizeof(rt_val);
+                memmove(l->u.v + i, l->u.v + i + 1, nb);
+                rt_gc_wb_range(l->u.v + i, nb);
+            }
         }
         l->len--;
         return v;
@@ -1321,7 +1327,11 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
             if (!rt_val_eq(rt_list_item(l, i), args[0])) continue;
             if (i + 1 < l->len) {
                 if (l->kind == RT_LIST_INT) memmove(l->u.i + i, l->u.i + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_int));
-                else memmove(l->u.v + i, l->u.v + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_val));
+                else {
+                    size_t nb = (size_t)(l->len - i - 1) * sizeof(rt_val);
+                    memmove(l->u.v + i, l->u.v + i + 1, nb);
+                    rt_gc_wb_range(l->u.v + i, nb);
+                }
             }
             l->len--;
             return none_val();
@@ -1372,6 +1382,7 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
         }
         if (l->kind != RT_LIST_EMPTY || l->u.v != NULL || l->len != 0 || l->cap != 0) rt_fail("ValueError", "list modified during sort");
         l->u.i = items; l->len = n; l->cap = cap; l->kind = RT_LIST_INT;
+        rt_gc_wb(l);
         return;
     }
     if (l->kind == RT_LIST_EMPTY) return;
@@ -1399,6 +1410,8 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
     if (rev) sort_reverse_run(items, n);
     if (l->kind != RT_LIST_EMPTY || l->u.v != NULL || l->len != 0 || l->cap != 0) rt_fail("ValueError", "list modified during sort");
     l->u.v = items; l->len = n; l->cap = cap; l->kind = RT_LIST_VAL;
+    rt_gc_wb(l);
+    if (n > 0) rt_gc_wb_range(items, (size_t)n * sizeof(rt_val));
 }
 
 rt_val rt_val_sort_kw(rt_val recv, rt_val key, rt_val reverse)

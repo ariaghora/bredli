@@ -83,6 +83,7 @@ static void set_empty_to_minsize(rt_set *so)
     so->fill = 0; so->used = 0; so->mask = SET_MINSIZE - 1;
     so->table = set_alloc_table(SET_MINSIZE);
     so->hash = -1;
+    rt_gc_wb(so);
 }
 
 static void set_insert_clean(rt_set_entry *table, uint64_t mask, rt_val key, int64_t hash)
@@ -105,6 +106,7 @@ static void set_insert_clean(rt_set_entry *table, uint64_t mask, rt_val key, int
     }
     entry->key = key;
     entry->hash = hash;
+    rt_gc_wb_val(entry, key);
 }
 
 static void set_table_resize(rt_set *so, int64_t minused)
@@ -129,6 +131,7 @@ static void set_table_resize(rt_set *so, int64_t minused)
     }
     so->mask = newsize - 1;
     so->table = newtable;
+    rt_gc_wb(so);
     uint64_t newmask = (uint64_t)so->mask;
     if (so->fill == so->used) {
         for (int64_t i = 0; i <= oldmask; i++)
@@ -165,12 +168,14 @@ found_unused_or_dummy:
         so->used++;
         freeslot->key = key;
         freeslot->hash = hash;
+        rt_gc_wb_val(freeslot, key);
         return;
     }
     so->fill++;
     so->used++;
     entry->key = key;
     entry->hash = hash;
+    rt_gc_wb_val(entry, key);
     if ((uint64_t)so->fill * 5 < mask * 3) return;
     set_table_resize(so, so->used > 50000 ? so->used * 2 : so->used * 4);
 }
@@ -312,6 +317,8 @@ static void set_swap_bodies(rt_set *a, rt_set *b)
     t = a->used; a->used = b->used; b->used = t;
     t = a->mask; a->mask = b->mask; b->mask = t;
     u = a->table; a->table = b->table; b->table = u;
+    rt_gc_wb(a);
+    rt_gc_wb(b);
     a->hash = -1;
     b->hash = -1;
 }
