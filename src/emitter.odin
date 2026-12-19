@@ -248,7 +248,7 @@ emit_c :: proc() -> string {
 			fmt.sbprintf(&defs, "rt_call_ic canopy_cic[%d];\n", em_cic_count)
 		}
 		if len(em_sbox_order) > 0 {
-			fmt.sbprintf(&defs, "rt_str_box canopy_sbox[%d] = {\n", len(em_sbox_order))
+			fmt.sbprintf(&defs, "rt_str_box canopy_sbox[%d] = {{\n", len(em_sbox_order))
 			for lit in em_sbox_order {
 				fmt.sbprintf(&defs, "    {{ {{ %s, (int64_t)(sizeof(%s) - 1) }}, -1 }},\n", lit, lit)
 			}
