@@ -884,6 +884,7 @@ static void obj_mro_lookup(rt_class *c, const rt_name *n, uint8_t *out_res, rt_v
     }
     rt_val v = { RT_T_NONE, { 0 } };
     uint8_t res = MRO_RES_MISS;
+    bool shadowed_by_desc = false;
     for (int32_t k = 0; k < c->nmro; k++) {
         rt_class *m = c->mro[k];
         for (int32_t i = 0; i < m->nslots; i++) {
@@ -894,21 +895,24 @@ static void obj_mro_lookup(rt_class *c, const rt_name *n, uint8_t *out_res, rt_v
         }
         const ntab_ent *e = ntab_find((const ntab *)m->extra, n);
         if (e) {
-            if (rt_cls_ops && rt_cls_ops->is_desc(e->v)) {
-                /* __dict__, __weakref__ and slot member descriptors on a class are skipped on instances unless a user made them data descriptors */
-                if (cls_live && e->v.tag == RT_T_OBJ) {
+            rt_val ev = e->v;
+            if (rt_cls_ops && rt_cls_ops->is_desc(ev)) {
+                /* __dict__, __weakref__ and slot member descriptors on a class shadow superclass data descriptors in class_find,
+                 * and are skipped for instance fallback unless a user made them data descriptors. */
+                if (!shadowed_by_desc && cls_live && ev.tag == RT_T_OBJ) {
                     rt_val dummy;
-                    if ((descr_live && descr_kind(e->v) == 1) ||
-                        mro_method(e->v.v.o->cls, rt_wk(RT_WK_SET), &dummy) ||
-                        mro_method(e->v.v.o->cls, rt_wk(RT_WK_DELETE), &dummy)) {
-                        v = e->v;
+                    if ((descr_live && descr_kind(ev) == 1) ||
+                        mro_method(ev.v.o->cls, rt_wk(RT_WK_SET), &dummy) ||
+                        mro_method(ev.v.o->cls, rt_wk(RT_WK_DELETE), &dummy)) {
+                        v = ev;
                         res = MRO_RES_DATA_DESCR;
                         goto store;
                     }
                 }
+                shadowed_by_desc = true;
                 continue;
             }
-            v = e->v;
+            v = ev;
             res = MRO_RES_NONDATA;
             goto classify;
         }
@@ -916,7 +920,7 @@ static void obj_mro_lookup(rt_class *c, const rt_name *n, uint8_t *out_res, rt_v
     }
     goto store;
 classify:
-    if (cls_live && v.tag == RT_T_OBJ) {
+    if (!shadowed_by_desc && cls_live && v.tag == RT_T_OBJ) {
         rt_val dummy;
         if ((descr_live && descr_kind(v) == 1) ||
             mro_method(v.v.o->cls, rt_wk(RT_WK_SET), &dummy) ||
