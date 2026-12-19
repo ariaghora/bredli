@@ -7961,6 +7961,8 @@ static rt_val ev_build_math_module(void)
     return mod;
 }
 
+static bool ev_dyn_import(rt_str full, rt_val *out);
+
 static rt_val ev_import_module(const char *name)
 {
     rt_dict *mods = rt_sys_modules();
@@ -7969,6 +7971,7 @@ static rt_val ev_import_module(const char *name)
     if (rt_dict_lookup(mods, key, &m)) return m;
     if (strcmp(name, "math") == 0) return ev_build_math_module();
     if (rt_native_module_exists(name)) return rt_native_module(name);
+    if (ev_dyn_import(make_str(name, strlen(name)), &m)) return m;
     rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
 }
 
