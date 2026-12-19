@@ -7970,12 +7970,27 @@ static rt_val ev_import_module(const char *name)
     rt_dict *mods = rt_sys_modules();
     rt_val key = cstr_val(name);
     rt_val m;
-    if (rt_dict_lookup(mods, key, &m)) return m;
-    if (strcmp(name, "math") == 0) return ev_build_math_module();
-    if (rt_native_module_exists(name)) return rt_native_module(name);
-    if (rt_mod_run_lazy(make_str(name, strlen(name)), &m)) return m;
-    if (ev_dyn_import(make_str(name, strlen(name)), &m)) return m;
-    rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
+    const char *last_dot = strrchr(name, '.');
+    rt_val parent = rt_val_none();
+    if (last_dot) {
+        char *pname = ev_strndup(name, (size_t)(last_dot - name));
+        parent = ev_import_module(pname);
+    }
+    bool found = false;
+    if (rt_dict_lookup(mods, key, &m)) found = true;
+    else if (strcmp(name, "math") == 0) { m = ev_build_math_module(); found = true; }
+    else if (rt_native_module_exists(name)) { m = rt_native_module(name); found = true; }
+    else if (rt_mod_run_lazy(make_str(name, strlen(name)), &m)) found = true;
+    else if (ev_dyn_import(make_str(name, strlen(name)), &m)) found = true;
+    if (!found) rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
+    if (last_dot && parent.tag == RT_T_OBJ) {
+        const rt_name *child_nm = rt_name_c(last_dot + 1);
+        rt_val existing;
+        if (!rt_obj_extra_get(parent.v.o, child_nm, &existing)) {
+            rt_val_setattr(parent, child_nm, m);
+        }
+    }
+    return m;
 }
 
 static EvRes ev_exec_with_step(EvFrame *F, EvWithItem *items, int idx, int nitems, EvNode *body)
@@ -8389,10 +8404,35 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
         return ev_res_none();
     }
     case EV_N_IMPORT_FROM: {
-        if (n->u.imp.level > 0 || !n->u.imp.module) {
+        const char *target_mod = n->u.imp.module;
+        if (n->u.imp.level > 0) {
+            rt_val pkg_v;
+            if (!ev_mapping_try_get(F->globals, "__package__", &pkg_v) || pkg_v.tag != RT_T_STR || pkg_v.v.s->len == 0) {
+                rt_fail("ImportError", "attempted relative import with no known parent package");
+            }
+            const char *p = pkg_v.v.s->p;
+            size_t plen = (size_t)pkg_v.v.s->len;
+            int up = n->u.imp.level - 1;
+            while (up > 0) {
+                while (plen > 0 && p[plen - 1] != '.') plen--;
+                if (plen == 0) rt_fail("ImportError", "attempted relative import beyond top-level package");
+                plen--; /* drop the dot */
+                up--;
+            }
+            if (target_mod && target_mod[0]) {
+                size_t mlen = strlen(target_mod);
+                char *buf = rt_alloc_atomic(plen + 1 + mlen + 1);
+                memcpy(buf, p, plen);
+                buf[plen] = '.';
+                memcpy(buf + plen + 1, target_mod, mlen + 1);
+                target_mod = buf;
+            } else {
+                target_mod = ev_strndup(p, plen);
+            }
+        } else if (!target_mod) {
             rt_fail("ImportError", "attempted relative import with no known parent package");
         }
-        rt_val mod = ev_import_module(n->u.imp.module);
+        rt_val mod = ev_import_module(target_mod);
         if (n->u.imp.is_star) {
             rt_val d = rt_val_getattr(mod, rt_name_c("__dict__"));
             rt_val all_v = rt_val_getattr_default(mod, rt_name_c("__all__"), rt_val_none());
@@ -8432,9 +8472,9 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
             EvAlias a = n->u.imp.aliases[i];
             const rt_name *nm = rt_name_c(a.name);
             if (!rt_val_hasattr(mod, nm)) {
-                size_t mlen = strlen(n->u.imp.module), alen = strlen(a.name);
+                size_t mlen = strlen(target_mod), alen = strlen(a.name);
                 char *sub = rt_alloc_atomic(mlen + 1 + alen + 1);
-                memcpy(sub, n->u.imp.module, mlen);
+                memcpy(sub, target_mod, mlen);
                 sub[mlen] = '.';
                 memcpy(sub + mlen + 1, a.name, alen + 1);
                 rt_val submod;
@@ -8443,7 +8483,7 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
                     continue;
                 }
                 if (!ev_hydrate_module_attr(mod, nm)) {
-                    rt_fail_fmt("ImportError", "cannot import name '%s' from '%s'", a.name, n->u.imp.module);
+                    rt_fail_fmt("ImportError", "cannot import name '%s' from '%s'", a.name, target_mod);
                 }
             }
             ev_store_name(F, a.bind_node, rt_val_getattr(mod, nm));
