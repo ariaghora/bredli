@@ -170,6 +170,7 @@ static int gc_flat_complete;
 static gc_large *gc_large_list;
 static size_t gc_nlarge;
 static gc_large **gc_large_sorted;
+static size_t gc_large_sorted_len;
 static size_t gc_large_sorted_cap;
 static uintptr_t gc_large_min = UINTPTR_MAX;
 static uintptr_t gc_large_max = 0;
@@ -404,8 +405,8 @@ static void gc_cons_old_push(gc_page *p)
 
 static void gc_wb_mark_large(uintptr_t addr)
 {
-    if (gc_nlarge == 0 || addr < gc_large_min || addr >= gc_large_max || !gc_large_sorted) return;
-    size_t lo = 0, hi = gc_nlarge;
+    if (gc_large_sorted_len == 0 || addr < gc_large_min || addr >= gc_large_max || !gc_large_sorted) return;
+    size_t lo = 0, hi = gc_large_sorted_len;
     while (lo < hi) {
         size_t mid = lo + ((hi - lo) >> 1);
         uintptr_t base = (uintptr_t)(gc_large_sorted[mid] + 1);
@@ -1108,12 +1109,12 @@ static int gc_cmp_large(const void *a, const void *b)
 
 static void gc_prepare_large_sorted(int clear_marks)
 {
-    if (gc_nlarge == 0) return;
+    if (gc_nlarge == 0) { gc_large_sorted_len = 0; return; }
     if (gc_nlarge > gc_large_sorted_cap) {
         size_t nc = gc_large_sorted_cap ? gc_large_sorted_cap * 2 : 64;
         while (nc < gc_nlarge) nc *= 2;
         gc_large **ns = realloc(gc_large_sorted, nc * sizeof *ns);
-        if (!ns) return;
+        if (!ns) { gc_large_sorted_len = 0; return; }
         gc_large_sorted = ns;
         gc_large_sorted_cap = nc;
     }
@@ -1123,6 +1124,7 @@ static void gc_prepare_large_sorted(int clear_marks)
         gc_large_sorted[k++] = l;
     }
     qsort(gc_large_sorted, gc_nlarge, sizeof(gc_large *), gc_cmp_large);
+    gc_large_sorted_len = gc_nlarge;
 }
 
 static void gc_flush_bins(void)
