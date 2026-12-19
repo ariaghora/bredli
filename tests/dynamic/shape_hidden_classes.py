@@ -146,7 +146,7 @@ del ld["kind"]
 del ld["tag"]
 print("5_live_del:", read_kind(lv), call_tag(lv))
 
-lv.__dict__ = {"x": 555, "y": 666}
+setattr(lv, "__dict__", {"x": 555, "y": 666})
 print("5_dict_replace:", read_x(lv), read_y(lv), read_kind(lv))
 
 # Empty instance (ob->extra == NULL) warmed on class attr, then mutated via live __dict__.
