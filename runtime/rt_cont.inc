@@ -861,9 +861,23 @@ rt_iter rt_val_iter(rt_val x)
     }
 }
 
-#undef rt_iter_next
 rt_bool rt_iter_next(rt_iter *it, rt_val *out)
 {
+    if (it->kind == RT_IT_TUPLE) {
+        if (it->pos < it->u.t->len) { *out = it->u.t->items[it->pos++]; return true; }
+        it->kind = RT_IT_DONE;
+        return false;
+    }
+    if (it->kind == RT_IT_LIST) {
+        rt_list *l = it->u.l;
+        if (it->pos < l->len) {
+            int64_t p = it->pos++;
+            *out = l->kind == RT_LIST_INT ? rt_val_int(l->u.i[p]) : l->u.v[p];
+            return true;
+        }
+        it->kind = RT_IT_DONE;
+        return false;
+    }
     switch (it->kind) {
     case RT_IT_LIST:
         if (it->pos < it->u.l->len) { *out = rt_list_item(it->u.l, it->pos++); return true; }

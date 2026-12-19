@@ -802,26 +802,6 @@ rt_val rt_dict_keys(rt_dict *d);  rt_val rt_dict_values(rt_dict *d);  rt_val rt_
 /* ---------- iteration: rt_iter it = rt_val_iter(x); rt_val v; while (rt_iter_next(&it, &v)) { ... } ---------- */
 rt_iter rt_val_iter(rt_val x);                                           /* TypeError: 'int' object is not iterable */
 rt_bool rt_iter_next(rt_iter *it, rt_val *out);                          /* list: live; dict: RuntimeError: dictionary changed size during iteration */
-static inline rt_bool rt_iter_next_inline(rt_iter *it, rt_val *out)
-{
-    if (it->kind == RT_IT_TUPLE) {
-        if (it->pos < it->u.t->len) { *out = it->u.t->items[it->pos++]; return true; }
-        it->kind = RT_IT_DONE;
-        return false;
-    }
-    if (it->kind == RT_IT_LIST) {
-        rt_list *l = it->u.l;
-        if (it->pos < l->len) {
-            int64_t p = it->pos++;
-            *out = l->kind == RT_LIST_INT ? rt_val_int(l->u.i[p]) : l->u.v[p];
-            return true;
-        }
-        it->kind = RT_IT_DONE;
-        return false;
-    }
-    return (rt_iter_next)(it, out);
-}
-#define rt_iter_next(it, out) rt_iter_next_inline((it), (out))
 rt_iter rt_list_iter(rt_list *l);  rt_iter rt_tuple_iter(rt_tuple *t);  rt_iter rt_dict_iter(rt_dict *d);   /* dict: keys */
 rt_iter rt_str_iter(rt_str s);                                           /* yields one-character strs */
 rt_iter rt_range_iter(rt_int start, rt_int stop, rt_int step);
@@ -876,62 +856,13 @@ static inline rt_val rt_vmod(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ?
 static inline rt_val rt_vand(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? rt_val_int(a.v.i & b.v.i) : rt_val_and(a, b); }
 static inline rt_val rt_vor(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? rt_val_int(a.v.i | b.v.i) : rt_val_or(a, b); }
 static inline rt_val rt_vxor(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? rt_val_int(a.v.i ^ b.v.i) : rt_val_xor(a, b); }
-static inline rt_bool rt_veq(rt_val a, rt_val b)
-{
-    if ((a.tag | b.tag) == 0) return a.v.i == b.v.i;
-    if (a.tag == b.tag) {
-        if (a.tag == RT_T_NONE) return true;
-        if (a.tag == RT_T_BOOL) return a.v.i == b.v.i;
-        if (a.tag == RT_T_CLASS) return a.v.c == b.v.c;
-        if (a.tag == RT_T_STR && a.v.s == b.v.s) return true;
-    }
-    return rt_val_eq(a, b);
-}
-static inline rt_bool rt_vne(rt_val a, rt_val b)
-{
-    if ((a.tag | b.tag) == 0) return a.v.i != b.v.i;
-    if (a.tag == b.tag) {
-        if (a.tag == RT_T_NONE) return false;
-        if (a.tag == RT_T_BOOL) return a.v.i != b.v.i;
-        if (a.tag == RT_T_CLASS) return a.v.c != b.v.c;
-        if (a.tag == RT_T_STR && a.v.s == b.v.s) return false;
-    }
-    return rt_val_ne(a, b);
-}
-static inline rt_bool rt_vlt(rt_val a, rt_val b)
-{
-    if ((a.tag | b.tag) == 0) return a.v.i < b.v.i;
-    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f < b.v.f;
-    return rt_val_lt(a, b);
-}
-static inline rt_bool rt_vle(rt_val a, rt_val b)
-{
-    if ((a.tag | b.tag) == 0) return a.v.i <= b.v.i;
-    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f <= b.v.f;
-    return rt_val_le(a, b);
-}
-static inline rt_bool rt_vgt(rt_val a, rt_val b)
-{
-    if ((a.tag | b.tag) == 0) return a.v.i > b.v.i;
-    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f > b.v.f;
-    return rt_val_gt(a, b);
-}
-static inline rt_bool rt_vge(rt_val a, rt_val b)
-{
-    if ((a.tag | b.tag) == 0) return a.v.i >= b.v.i;
-    if (a.tag == RT_T_FLOAT && b.tag == RT_T_FLOAT) return a.v.f >= b.v.f;
-    return rt_val_ge(a, b);
-}
-static inline rt_bool rt_vtruthy(rt_val a)
-{
-    if (a.tag == RT_T_INT || a.tag == RT_T_BOOL) return a.v.i != 0;
-    if (a.tag == RT_T_NONE) return false;
-    if (a.tag == RT_T_STR) return a.v.s->len != 0;
-    if (a.tag == RT_T_TUPLE) return a.v.t->len != 0;
-    if (a.tag == RT_T_LIST) return a.v.l->len != 0;
-    if (a.tag == RT_T_DICT) return a.v.d->len != 0;
-    return rt_val_truthy(a);
-}
+static inline rt_bool rt_veq(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i == b.v.i : rt_val_eq(a, b); }
+static inline rt_bool rt_vne(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i != b.v.i : rt_val_ne(a, b); }
+static inline rt_bool rt_vlt(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i < b.v.i : rt_val_lt(a, b); }
+static inline rt_bool rt_vle(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i <= b.v.i : rt_val_le(a, b); }
+static inline rt_bool rt_vgt(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i > b.v.i : rt_val_gt(a, b); }
+static inline rt_bool rt_vge(rt_val a, rt_val b) { return (a.tag | b.tag) == 0 ? a.v.i >= b.v.i : rt_val_ge(a, b); }
+static inline rt_bool rt_vtruthy(rt_val a) { return (a.tag == RT_T_INT || a.tag == RT_T_BOOL) ? a.v.i != 0 : (a.tag == RT_T_NONE ? false : rt_val_truthy(a)); }
 int64_t rt_val_hash(rt_val a);                                           /* TypeError: unhashable type: 'list' */
 rt_int rt_val_len(rt_val a);                                             /* TypeError: object of type 'int' has no len() */
 rt_val rt_val_getitem(rt_val x, rt_val i);                               /* x[i] */
@@ -1125,65 +1056,9 @@ typedef struct {
     uint8_t next;
 } rt_call_ic;
 
-rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic);
-void rt_val_setattr_ic_slow(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic);
-rt_val rt_val_call_method_ic_slow(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic);
-
-static inline rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
-{
-    uint64_t ep = rt_mro_epoch;
-    const rt_attr_ic_ent *e = &ic->e[0];
-    if (o.tag == RT_T_OBJ) {
-        rt_obj *ob = o.v.o;
-        if (e->cls == ob->cls && e->epoch == ep) {
-            if (e->kind == RT_AIC_PROPERTY) return e->val.v.fn->fn(&o, 1);
-            if (e->kind == RT_AIC_PROPERTY_ENV) {
-                const rt_func *fn = e->val.v.fn;
-                rt_val av[2] = { fn->env, o };
-                return fn->fn(av, 2);
-            }
-            if (e->kind == RT_AIC_CLASS_VAL && !ob->extra) return e->val;
-            if (e->kind == RT_AIC_FIELD && !ob->extra && (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0))
-                return *(const rt_val *)((const char *)ob + e->offset);
-        }
-    } else if (o.tag == RT_T_CLASS) {
-        if (e->cls == o.v.c && e->epoch == ep && e->kind == RT_AIC_CLS_VAL) return e->val;
-    }
-    return rt_val_getattr_ic_slow(o, name, ic);
-}
-
-static inline void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic)
-{
-    if (o.tag == RT_T_OBJ) {
-        rt_obj *ob = o.v.o;
-        const rt_setattr_ic_ent *e = &ic->e[0];
-        if (e->cls == ob->cls && e->epoch == rt_mro_epoch && e->kind == RT_SIC_FIELD) {
-            *(rt_val *)((char *)ob + e->offset) = v;
-            if (e->present_offset >= 0) *((uint8_t *)ob + e->present_offset) = 1;
-            return;
-        }
-    }
-    rt_val_setattr_ic_slow(o, name, v, ic);
-}
-
-static inline rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
-{
-    if (recv.tag == RT_T_OBJ) {
-        rt_obj *ob = recv.v.o;
-        const rt_call_ic_ent *e = &ic->e[0];
-        if (e->cls == ob->cls && e->epoch == rt_mro_epoch && e->kind == RT_CIC_DIRECT && !ob->extra) {
-            const rt_func *fn = e->fn;
-            if (nargs == 0 && fn->nparams == 1) return fn->fn(&recv, 1);
-            if (nargs > 0 && nargs < 8 && fn->nparams == nargs + 1) {
-                rt_val av[8];
-                av[0] = recv;
-                for (int64_t i = 0; i < nargs; i++) av[i + 1] = args[i];
-                return fn->fn(av, nargs + 1);
-            }
-        }
-    }
-    return rt_val_call_method_ic_slow(recv, nm, args, nargs, ic);
-}
+rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic);
+void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic);
+rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic);
 
 /* ---------- function values and calls ---------- */
 rt_func *rt_func_new(rt_val (*fn)(rt_val *args, int64_t nargs), const char *name, int64_t nparams, int64_t ndefaults, rt_val *defaults);

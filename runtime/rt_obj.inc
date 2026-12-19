@@ -3088,7 +3088,7 @@ static inline rt_val call_ic_dispatch(rt_val recv, const rt_class *c, const rt_c
     }
 }
 
-rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
+rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
 {
     uint64_t ep = rt_mro_epoch;
     if (o.tag == RT_T_CLASS) {
@@ -3244,7 +3244,7 @@ rt_val rt_val_getattr_ic_slow(rt_val o, const rt_name *name, rt_attr_ic *ic)
     return rt_val_getattr(o, name);
 }
 
-void rt_val_setattr_ic_slow(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic)
+void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic)
 {
     if (o.tag != RT_T_OBJ) { rt_val_setattr(o, name, v); return; }
     rt_obj *ob = o.v.o;
@@ -3306,7 +3306,7 @@ void rt_val_setattr_ic_slow(rt_val o, const rt_name *name, rt_val v, rt_setattr_
     rt_val_setattr(o, name, v);
 }
 
-rt_val rt_val_call_method_ic_slow(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
+rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
 {
     uint64_t ep = rt_mro_epoch;
     if (recv.tag == RT_T_CLASS) {
