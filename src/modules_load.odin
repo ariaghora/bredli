@@ -4603,8 +4603,7 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 			upd := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = m_dict, b = intern("update")}), b = list_add([]u32{n_dict})})
 			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = upd}))
 		}
-		setattr_nm := intern("setattr")
-		nameerr_nm := intern("NameError")
+		modset_nm := intern("__canopy_mod_set")
 		for nm in rec.export_order {
 			if nm == u32(Name_Id.Dunder_Name) || (nm in rec.native_absent && !rec.defined[nm]) || nm in rec.non_value_exports {
 				continue
@@ -4629,15 +4628,12 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 					continue
 				}
 			}
-			call_sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = setattr_nm}), b = list_add([]u32{
+			call_sa := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = modset_nm}), b = list_add([]u32{
 				node_add(Node{kind = .Name, pos = pos, a = m_name}),
 				node_add(Node{kind = .Str_Lit, pos = pos, a = nm}),
 				node_add(Node{kind = .Name, pos = pos, a = exp.mangled}),
 			})})
-			sa_stmt := node_add(Node{kind = .Expr_Stmt, pos = pos, a = call_sa})
-			pass_stmt := node_add(Node{kind = .Pass, pos = pos})
-			handler := node_add(Node{kind = .Except_Handler, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = nameerr_nm}), c = list_add([]u32{pass_stmt})})
-			append(&if_body, node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{sa_stmt}), b = list_add([]u32{handler})}))
+			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = call_sa}))
 		}
 		cond := node_add(Node{kind = .Compare, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = var_name}), b = list_add([]u32{u32(Op.Is), node_add(Node{kind = .None_Lit, pos = pos})})})
 		if_stmt := node_add(Node{kind = .If, pos = pos, a = cond, b = list_add(if_body[:])})

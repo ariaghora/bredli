@@ -64,7 +64,29 @@ ck_misc_builtin :: proc(nd: Node, name: string) -> Type_Id {
 			}
 			return TY_LIST
 		}
-		ck_expr(args[0], false)
+		t := ck_expr(args[0], false)
+		mark_cls_dir :: proc(cid: int) {
+			if cid < 0 || cid >= len(classes) {
+				return
+			}
+			for m in classes[cid].methods {
+				ck_mark_slot(cid, cmethods[m].name)
+			}
+			for b in classes[cid].bases {
+				if b.cid >= 0 {
+					mark_cls_dir(b.cid)
+				}
+			}
+		}
+		if t != TY_INVALID {
+			if types[t].kind == .Instance || types[t].kind == .Class_Obj {
+				mark_cls_dir(int(types[t].a))
+			} else if t == TY_VALUE {
+				for cid := 0; cid < len(classes); cid += 1 {
+					mark_cls_dir(cid)
+				}
+			}
+		}
 		return TY_LIST
 	case "divmod":
 		args := ck_args(nd, name, 2, 2)

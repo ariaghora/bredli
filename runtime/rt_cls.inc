@@ -850,6 +850,7 @@ bool obj_native_attr(rt_val recv, const rt_name *n, rt_val *out)
     if (is_name(n, "__subclasshook__")) { *out = rt_bound_new(rt_val_class(recv.v.o->cls), rt_val_func(&ond_f_subclasshook)); return true; }
     if (is_name(n, "__init_subclass__")) { *out = rt_bound_new(rt_val_class(recv.v.o->cls), rt_val_func(&cls_fn_isc)); return true; }
     if (is_name(n, "__new__")) { *out = rt_val_func(&cls_fn_new); return true; }
+    if (is_name(n, "__dir__")) { *out = rt_bound_new(recv, rt_val_func(&ond_f_dir)); return true; }
     return false;
 }
 

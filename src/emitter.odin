@@ -3597,6 +3597,24 @@ em_call :: proc(n: Node) -> string {
 	case .Cls_Set_Names:
 		cls_v := em_lower(args[0])
 		return em_temp(TY_NONE, fmt.tprintf("(rt_class_set_names(%s), 0)", em_box(cls_v, nodes[args[0]].type)))
+	case .Mod_Set:
+		mv := em_box(em_lower(args[0]), nodes[args[0]].type)
+		key := intern_get(nodes[args[1]].a)
+		vn := nodes[args[2]]
+		if vn.kind == .Name && vn.b != 0 && symbols[vn.b].needs_set_flag {
+			em_ln("if (", em_flag_name(vn.b), ") {")
+			em_ind += 1
+			vn2 := vn
+			vn2.flags -= {.Maybe_Unbound}
+			vv := em_lower_name_plain(vn2)
+			em_ln("rt_val_setattr(", mv, ", rt_name_c(", emf_c_lit(key), "), ", em_box(vv, vn.type), ");")
+			em_ind -= 1
+			em_ln("}")
+		} else {
+			vv := em_lower(args[2])
+			em_ln("rt_val_setattr(", mv, ", rt_name_c(", emf_c_lit(key), "), ", em_box(vv, vn.type), ");")
+		}
+		return "0"
 	case .Aiter:
 		a0 := em_box(em_lower(args[0]), nodes[args[0]].type)
 		return em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method(%s, \"__aiter__\", NULL, 0)", a0))
