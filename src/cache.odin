@@ -225,13 +225,12 @@ cc_fingerprint :: proc(cc: string) -> (fp: string, ok: bool) {
 	return rt_hex(digest[:]), true
 }
 
-// Cache key for one generated Python module translation unit (`tu-...`). Generated C includes only rt.h.
-tu_cache_key :: proc(fp, rt_dir: string, embedded: bool, flags: []string, text: string) -> (key: string, ok: bool) {
+// Pre-initialize the common SHA-256 prefix for all generated TU cache keys (`RT_CACHE_FORMAT`, "tu", fp, flags, rt.h).
+tu_cache_key_init :: proc(fp, rt_dir: string, embedded: bool, flags: []string) -> (ctx: sha2.Context_256, ok: bool) {
 	rt_h, h_ok := rt_file_bytes("rt.h", rt_dir, embedded)
 	if !h_ok {
-		return "", false
+		return ctx, false
 	}
-	ctx: sha2.Context_256
 	sha2.init_256(&ctx)
 	rt_hash_field(&ctx, RT_CACHE_FORMAT)
 	rt_hash_field(&ctx, "tu")
@@ -241,19 +240,35 @@ tu_cache_key :: proc(fp, rt_dir: string, embedded: bool, flags: []string, text: 
 	}
 	rt_hash_field(&ctx, "rt.h")
 	rt_hash_field(&ctx, string(rt_h))
+	return ctx, true
+}
+
+// Finalize a TU cache key from a pre-initialized prefix context and the unit's C text.
+tu_cache_key_finish :: proc(base_ctx: sha2.Context_256, text: string) -> string {
+	ctx := base_ctx
 	rt_hash_field(&ctx, text)
 	digest: [32]byte
 	sha2.final(&ctx, digest[:])
-	return rt_hex(digest[:16]), true
+	return rt_hex(digest[:16])
 }
 
-// Cache key for one standalone runtime translation unit (`rt-...`). Hashes rt.h, rt_internal.h, and the unit's deps.
-rt_unit_cache_key :: proc(fp, rt_dir: string, embedded: bool, flags: []string, unit: Rt_Unit) -> (key: string, ok: bool) {
-	rt_h, h_ok := rt_file_bytes("rt.h", rt_dir, embedded)
-	rt_ih, ih_ok := rt_file_bytes("rt_internal.h", rt_dir, embedded)
-	if !h_ok || !ih_ok {
+// Cache key for one generated Python module translation unit (`tu-...`). Generated C includes only rt.h.
+tu_cache_key :: proc(fp, rt_dir: string, embedded: bool, flags: []string, text: string) -> (key: string, ok: bool) {
+	base_ctx, init_ok := tu_cache_key_init(fp, rt_dir, embedded, flags)
+	if !init_ok {
 		return "", false
 	}
+	return tu_cache_key_finish(base_ctx, text), true
+}
+
+// Cache key for one standalone runtime translation unit (`rt-...`) using pre-loaded rt.h and rt_internal.h bytes.
+rt_unit_cache_key_with_headers :: proc(
+	fp, rt_dir: string,
+	embedded: bool,
+	flags: []string,
+	unit: Rt_Unit,
+	rt_h, rt_ih: []byte,
+) -> (key: string, ok: bool) {
 	ctx: sha2.Context_256
 	sha2.init_256(&ctx)
 	rt_hash_field(&ctx, RT_CACHE_FORMAT)
@@ -278,6 +293,45 @@ rt_unit_cache_key :: proc(fp, rt_dir: string, embedded: bool, flags: []string, u
 	digest: [32]byte
 	sha2.final(&ctx, digest[:])
 	return rt_hex(digest[:16]), true
+}
+
+// Cache key for one standalone runtime translation unit (`rt-...`). Hashes rt.h, rt_internal.h, and the unit's deps.
+rt_unit_cache_key :: proc(fp, rt_dir: string, embedded: bool, flags: []string, unit: Rt_Unit) -> (key: string, ok: bool) {
+	rt_h, h_ok := rt_file_bytes("rt.h", rt_dir, embedded)
+	rt_ih, ih_ok := rt_file_bytes("rt_internal.h", rt_dir, embedded)
+	if !h_ok || !ih_ok {
+		return "", false
+	}
+	return rt_unit_cache_key_with_headers(fp, rt_dir, embedded, flags, unit, rt_h, rt_ih)
+}
+
+// O(1) lookup index over the files in the cache folder, keyed by `<kind>-<key>`.
+Cache_Index :: map[string][dynamic]string
+
+cache_index_build :: proc(dir: string) -> Cache_Index {
+	idx := make(Cache_Index)
+	infos, err := os.read_directory_by_path(dir, -1, context.allocator)
+	if err != nil {
+		return idx
+	}
+	for fi in infos {
+		name := fi.name
+		if !strings.has_suffix(name, ".o") {
+			continue
+		}
+		d1 := strings.index_byte(name, '-')
+		d2 := strings.last_index_byte(name, '-')
+		if d1 <= 0 || d2 <= d1 + 1 {
+			continue
+		}
+		prefix_key := name[:d2]
+		if prefix_key not_in idx {
+			idx[prefix_key] = make([dynamic]string, 0, 1)
+		}
+		list := &idx[prefix_key]
+		append(list, name)
+	}
+	return idx
 }
 
 // The names of the files in the cache folder (none when it cannot be read).
@@ -325,6 +379,37 @@ rt_sha256_hex :: proc(data: []byte) -> string {
 	return rt_hex(digest[:])
 }
 
+// Lookup `<kind>-<key>-<hash>.o` in the pre-built read-only `index` (thread-safe).
+// Returned bytes are allocated with `allocator` (typically `context.temp_allocator`).
+cache_lookup_indexed :: proc(
+	dir: string,
+	index: ^Cache_Index,
+	kind, key: string,
+	allocator := context.temp_allocator,
+) -> (object: []byte, ok: bool) {
+	prefix_key := fmt.tprintf("%s-%s", kind, key)
+	candidates, found := index[prefix_key]
+	if !found {
+		return nil, false
+	}
+	prefix_len := len(prefix_key) + 1 // `<kind>-<key>-`
+	for name in candidates {
+		if len(name) <= prefix_len + 2 {
+			continue
+		}
+		want := name[prefix_len:len(name) - 2]
+		path := fmt.tprintf("%s/%s", dir, name)
+		data, read_err := os.read_entire_file(path, allocator)
+		if read_err == nil && len(data) > 0 && len(want) == 64 && rt_sha256_hex(data) == want {
+			now := time.now()
+			_ = os.change_times(path, now, now)
+			return data, true
+		}
+		_ = os.remove(path)
+	}
+	return nil, false
+}
+
 // The bytes of the entry `<kind>-<key>-<hash>.o` among `names` (the file names of `dir`), checked against the hash in
 // its name. A damaged entry is deleted. A hit makes the entry the newest, so that pruning keeps what builds use.
 cache_lookup :: proc(dir: string, names: []string, kind, key: string) -> (object: []byte, ok: bool) {
@@ -370,20 +455,23 @@ cache_prune :: proc(dir: string) {
 }
 
 // Store the object file `object_path` as the entry of `kind` and `key`. Silent on every failure.
-cache_store :: proc(dir, kind, key, object_path: string) {
-	data, read_err := os.read_entire_file(object_path, context.allocator)
+// Safe to call concurrently when `dir` already exists and distinct `salt` values are provided.
+cache_store :: proc(dir, kind, key, object_path: string, salt := 0) {
+	data, read_err := os.read_entire_file(object_path, context.temp_allocator)
 	if read_err != nil || len(data) == 0 {
 		return
 	}
-	name := fmt.aprintf("%s-%s-%s.o", kind, key, rt_sha256_hex(data))
-	final := strings.concatenate({dir, "/", name})
+	name := fmt.tprintf("%s-%s-%s.o", kind, key, rt_sha256_hex(data))
+	final := fmt.tprintf("%s/%s", dir, name)
 	if os.exists(final) {
 		return
 	}
-	if os.make_directory_all(dir, os.Permissions{.Read_User, .Write_User, .Execute_User}) != nil && !os.is_dir(dir) {
-		return
+	if !os.is_dir(dir) {
+		if os.make_directory_all(dir, os.Permissions{.Read_User, .Write_User, .Execute_User}) != nil && !os.is_dir(dir) {
+			return
+		}
 	}
-	temp := fmt.aprintf("%s/.tmp-%s-%s-%d", dir, kind, key, os.get_pid())
+	temp := fmt.tprintf("%s/.tmp-%s-%s-%d-%d", dir, kind, key, os.get_pid(), salt)
 	if os.write_entire_file(temp, data) != nil {
 		_ = os.remove(temp)
 		return
@@ -391,4 +479,47 @@ cache_store :: proc(dir, kind, key, object_path: string) {
 	if os.rename(temp, final) != nil {
 		_ = os.remove(temp)
 	}
+}
+
+Cache_Store_Ctx :: struct {
+	dir:           string,
+	jobs:          []Cc_Job,
+	indices:       []int,
+	kind_override: string,
+}
+
+cache_store_worker :: proc(worker_id: int, start: int, end: int, user_data: rawptr) {
+	_ = worker_id
+	ctx := (^Cache_Store_Ctx)(user_data)
+	for i in start ..< end {
+		ji := ctx.indices[i]
+		job := ctx.jobs[ji]
+		kind := ctx.kind_override if ctx.kind_override != "" else ("rt" if job.module < 0 else "tu")
+		cache_store(ctx.dir, kind, job.key, job.object, ji)
+	}
+}
+
+// Store every succeeded job with a non-empty cache key in parallel, then prune the cache once.
+cache_store_batch :: proc(dir: string, jobs: []Cc_Job, kind_override := "") {
+	indices := make([dynamic]int, 0, len(jobs))
+	for job, i in jobs {
+		if job.ok && job.key != "" {
+			append(&indices, i)
+		}
+	}
+	if len(indices) == 0 {
+		return
+	}
+	if !os.is_dir(dir) {
+		_ = os.make_directory_all(dir, os.Permissions{.Read_User, .Write_User, .Execute_User})
+	}
+	ctx := Cache_Store_Ctx {
+		dir           = dir,
+		jobs          = jobs,
+		indices       = indices[:],
+		kind_override = kind_override,
+	}
+	par_for(len(indices), 2, 1, .Stage, &ctx, cache_store_worker)
+	par_reset_stage()
+	cache_prune(dir)
 }

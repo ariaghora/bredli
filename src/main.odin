@@ -334,16 +334,16 @@ run_cc :: proc(opts: Options, args: []string) -> string {
 runtime_objects :: proc(opts: Options, rt_dir, tmp: string, embedded: bool) -> (rt_objects: [dynamic]string, msg: string) {
 	cache_dir, fp := "", ""
 	use_cache := false
-	names: []string
+	cache_index: Cache_Index
 	if dir, dir_ok := rt_cache_dir(); dir_ok {
 		if f, f_ok := cc_fingerprint(opts.cc); f_ok {
 			cache_dir, fp, use_cache = dir, f, true
-			names = cache_names(dir)
+			cache_index = cache_index_build(dir)
 		}
 	}
 	jobs := make([dynamic]Cc_Job)
 	rt_cached, rt_total: int
-	rt_objects, rt_cached, rt_total = queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, names, &jobs)
+	rt_objects, rt_cached, rt_total = queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, &cache_index, &jobs)
 	if len(jobs) == 0 {
 		progress_keep("reusing the cached runtime")
 		return rt_objects, ""
@@ -357,20 +357,11 @@ runtime_objects :: proc(opts: Options, rt_dir, tmp: string, embedded: bool) -> (
 	progress_c_begin(0, len(jobs))
 	failed, start_error := run_cc_jobs(opts, jobs[:], &done, 0, 0)
 	cc_show_logs(jobs[:])
+	if use_cache {
+		cache_store_batch(cache_dir, jobs[:], "rt")
+	}
 	if failed {
 		return nil, start_error if start_error != "" else "the C compiler failed"
-	}
-	if use_cache {
-		stored := false
-		for job in jobs {
-			if job.key != "" {
-				cache_store(cache_dir, "rt", job.key, job.object)
-				stored = true
-			}
-		}
-		if stored {
-			cache_prune(cache_dir)
-		}
 	}
 	return rt_objects, ""
 }

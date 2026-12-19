@@ -2,10 +2,12 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:strconv"
 import "core:time"
 import "core:unicode/utf8"
+import "core:crypto/sha2"
 
 // The C step of a build when the program is split into one C file per Python module (src/split.odin):
 //   * the runtime object and the object of every module come from the cache (src/cache.odin) when it holds an entry
@@ -23,6 +25,7 @@ Cc_Job :: struct {
 	object:  string, // the file the job writes
 	key:     string, // cache key of the object, "" when it is not stored
 	log:     string, // the file that gets stdout and stderr of the job
+	size:    int, // C source byte size for LPT (longest-first) scheduling
 	process: os.Process,
 	ok:      bool,
 }
@@ -240,9 +243,9 @@ cc_job_start :: proc(opts: Options, job: ^Cc_Job) -> string {
 	return ""
 }
 
-// Is the job finished? Waits at most a few milliseconds. Sets job.ok.
-cc_job_poll :: proc(job: ^Cc_Job) -> bool {
-	state, wait_err := os.process_wait(job.process, 3 * time.Millisecond)
+// Is the job finished? `timeout == 0` polls non-blocking (WNOHANG); `timeout < 0` waits until exit. Sets job.ok.
+cc_job_poll :: proc(job: ^Cc_Job, timeout: time.Duration = 0) -> bool {
+	state, wait_err := os.process_wait(job.process, timeout)
 	if general, is_general := wait_err.(os.General_Error); is_general && general == .Timeout {
 		return false
 	}
@@ -297,6 +300,51 @@ rt_dir_is_split :: proc(rt_dir: string, embedded: bool) -> bool {
 	return os.is_file(strings.concatenate({rt_dir, "/rt_base.c"}))
 }
 
+Rt_Prep_Result :: struct {
+	obj:  string,
+	key:  string,
+	hit:  bool,
+	size: int,
+}
+
+Rt_Prep_Ctx :: struct {
+	rt_dir:    string,
+	tmp:       string,
+	embedded:  bool,
+	use_cache: bool,
+	cache_dir: string,
+	fp:        string,
+	index:     ^Cache_Index,
+	rt_h:      []byte,
+	rt_ih:     []byte,
+	has_hdrs:  bool,
+	results:   []Rt_Prep_Result,
+}
+
+rt_prep_worker :: proc(worker_id: int, start: int, end: int, user_data: rawptr) {
+	_ = worker_id
+	ctx := (^Rt_Prep_Ctx)(user_data)
+	for i in start ..< end {
+		u := RT_UNITS[i]
+		obj := fmt.aprintf("%s/%s.o", ctx.tmp, u.name)
+		res := Rt_Prep_Result{obj = obj}
+		if ctx.use_cache && ctx.has_hdrs {
+			if k, k_ok := rt_unit_cache_key_with_headers(ctx.fp, ctx.rt_dir, ctx.embedded, RT_CC_FLAGS[:], u, ctx.rt_h, ctx.rt_ih); k_ok {
+				res.key = k
+				if bytes, hit := cache_lookup_indexed(ctx.cache_dir, ctx.index, "rt", k, context.temp_allocator); hit && os.write_entire_file(obj, bytes) == nil {
+					res.hit = true
+					ctx.results[i] = res
+					continue
+				}
+			}
+		}
+		if src_bytes, s_ok := rt_file_bytes(u.src, ctx.rt_dir, ctx.embedded); s_ok {
+			res.size = len(src_bytes)
+		}
+		ctx.results[i] = res
+	}
+}
+
 // Queue cache-miss compile jobs for all split runtime TUs (or fallback single rt.c for an unsplit CANOPY_RUNTIME).
 // Returns the ordered list of runtime `.o` paths, how many hit the cache, and total runtime unit count.
 queue_runtime_jobs :: proc(
@@ -305,7 +353,7 @@ queue_runtime_jobs :: proc(
 	embedded: bool,
 	use_cache: bool,
 	cache_dir, fp: string,
-	names: []string,
+	index: ^Cache_Index,
 	jobs: ^[dynamic]Cc_Job,
 ) -> (rt_objects: [dynamic]string, rt_cached: int, rt_total: int) {
 	if !rt_dir_is_split(rt_dir, embedded) {
@@ -325,62 +373,109 @@ queue_runtime_jobs :: proc(
 		return rt_objects, 0, 1
 	}
 	rt_total = len(RT_UNITS)
-	for u in RT_UNITS {
-		obj := fmt.aprintf("%s/%s.o", tmp, u.name)
-		append(&rt_objects, obj)
-		key := ""
-		if use_cache {
-			if k, k_ok := rt_unit_cache_key(fp, rt_dir, embedded, RT_CC_FLAGS[:], u); k_ok {
-				key = k
-				if bytes, hit := cache_lookup(cache_dir, names, "rt", key); hit && os.write_entire_file(obj, bytes) == nil {
-					rt_cached += 1
-					continue
-				}
-			}
+	rt_h, h_ok := rt_file_bytes("rt.h", rt_dir, embedded)
+	rt_ih, ih_ok := rt_file_bytes("rt_internal.h", rt_dir, embedded)
+	results := make([]Rt_Prep_Result, rt_total)
+	prep_ctx := Rt_Prep_Ctx {
+		rt_dir    = rt_dir,
+		tmp       = tmp,
+		embedded  = embedded,
+		use_cache = use_cache,
+		cache_dir = cache_dir,
+		fp        = fp,
+		index     = index,
+		rt_h      = rt_h,
+		rt_ih     = rt_ih,
+		has_hdrs  = h_ok && ih_ok,
+		results   = results,
+	}
+	par_for(rt_total, 2, 2, .Persist, &prep_ctx, rt_prep_worker)
+
+	for u, i in RT_UNITS {
+		res := results[i]
+		append(&rt_objects, res.obj)
+		if res.hit {
+			rt_cached += 1
+			continue
 		}
 		args := make([dynamic]string)
 		append(&args, ..RT_CC_FLAGS[:])
-		append(&args, strings.concatenate({rt_dir, "/", u.src}), "-I", rt_dir, "-o", obj)
+		append(&args, strings.concatenate({rt_dir, "/", u.src}), "-I", rt_dir, "-o", res.obj)
 		append(jobs, Cc_Job {
 			module = -1,
 			label  = u.src,
 			args   = args[:],
-			object = obj,
-			key    = key,
+			object = res.obj,
+			key    = res.key,
 			log    = fmt.aprintf("%s/%s.log", tmp, u.name),
+			size   = res.size,
 		})
 	}
 	return rt_objects, rt_cached, rt_total
 }
 
 // Run all queued compile jobs across up to `os.get_processor_core_count()` concurrent C compiler processes.
+// Jobs are dispatched longest-first (LPT by C source byte size) to minimize tail latency while keeping `jobs[]`
+// in deterministic order for log display.
 run_cc_jobs :: proc(opts: Options, jobs: []Cc_Job, done_ptr: ^int, total, reused: int) -> (failed: bool, start_error: string) {
+	if len(jobs) == 0 {
+		return false, ""
+	}
+	order := make([]int, len(jobs))
+	for i in 0 ..< len(jobs) {
+		order[i] = i
+	}
+	if len(order) > 1 {
+		// Sort descending by C source size, tie-breaking by original index for determinism.
+		// Using insertion sort for small slices or slice.sort_by_with_data via closure-free sort:
+		Lpt_Pair :: struct {
+			idx:  int,
+			size: int,
+		}
+		pairs := make([]Lpt_Pair, len(jobs))
+		for i in 0 ..< len(jobs) {
+			pairs[i] = Lpt_Pair{idx = i, size = jobs[i].size}
+		}
+		slice.sort_by(pairs, proc(a, b: Lpt_Pair) -> bool {
+			if a.size != b.size {
+				return a.size > b.size
+			}
+			return a.idx < b.idx
+		})
+		for p, i in pairs {
+			order[i] = p.idx
+		}
+	}
+
 	limit := max(1, min(os.get_processor_core_count(), len(jobs)))
 	next := 0
 	running := make([dynamic]int)
-	for next < len(jobs) || len(running) > 0 {
-		for !failed && next < len(jobs) && len(running) < limit {
-			if start_msg := cc_job_start(opts, &jobs[next]); start_msg != "" {
+	for next < len(order) || len(running) > 0 {
+		for !failed && next < len(order) && len(running) < limit {
+			ji := order[next]
+			if start_msg := cc_job_start(opts, &jobs[ji]); start_msg != "" {
 				failed = true
 				start_error = start_msg
 				break
 			}
-			progress_c_start(done_ptr^, total, jobs[next].label)
-			append(&running, next)
+			progress_c_start(done_ptr^, total, jobs[ji].label)
+			append(&running, ji)
 			next += 1
 		}
 		if len(running) == 0 {
 			break
 		}
 		progress_c_tick(jobs[running[0]].label)
+		reaped := 0
 		k := 0
 		for k < len(running) {
 			job := &jobs[running[k]]
-			if !cc_job_poll(job) {
+			if !cc_job_poll(job, 0) {
 				k += 1
 				continue
 			}
 			ordered_remove(&running, k)
+			reaped += 1
 			if !job.ok {
 				failed = true
 			} else if job.module >= 0 {
@@ -390,8 +485,62 @@ run_cc_jobs :: proc(opts: Options, jobs: []Cc_Job, done_ptr: ^int, total, reused
 				progress_c_runtime_done()
 			}
 		}
+		if reaped == 0 {
+			time.sleep(2 * time.Millisecond)
+		}
 	}
 	return failed, start_error
+}
+
+Tu_Prep_Result :: struct {
+	object:    string,
+	c_path:    string,
+	label:     string,
+	key:       string,
+	size:      int,
+	hit:       bool,
+	write_err: string,
+}
+
+Tu_Prep_Ctx :: struct {
+	units:        []Split_Unit,
+	tmp:          string,
+	use_cache:    bool,
+	has_base_ctx: bool,
+	base_ctx:     sha2.Context_256,
+	cache_dir:    string,
+	index:        ^Cache_Index,
+	results:      []Tu_Prep_Result,
+}
+
+tu_prep_worker :: proc(worker_id: int, start: int, end: int, user_data: rawptr) {
+	_ = worker_id
+	ctx := (^Tu_Prep_Ctx)(user_data)
+	for i in start ..< end {
+		u := ctx.units[i]
+		text := unit_text(u)
+		object := fmt.aprintf("%s/tu%d.o", ctx.tmp, i)
+		res := Tu_Prep_Result {
+			object = object,
+			size   = len(text),
+		}
+		if ctx.use_cache && ctx.has_base_ctx {
+			key := tu_cache_key_finish(ctx.base_ctx, text)
+			res.key = key
+			if bytes, hit := cache_lookup_indexed(ctx.cache_dir, ctx.index, "tu", key, context.temp_allocator); hit && os.write_entire_file(object, bytes) == nil {
+				res.hit = true
+				ctx.results[i] = res
+				continue
+			}
+		}
+		c_path := fmt.aprintf("%s/tu%d.c", ctx.tmp, i)
+		if err := os.write_entire_file(c_path, text); err != nil {
+			res.write_err = fmt.aprintf("cannot write %s: %v", c_path, err)
+		} else {
+			res.c_path = c_path
+		}
+		ctx.results[i] = res
+	}
 }
 
 // Build opts.output from the units: per-subsystem runtime objects (archived as libcanopy_rt.a), one object per
@@ -404,54 +553,67 @@ build_split :: proc(opts: Options, units: []Split_Unit, tmp: string) -> (msg: st
 	}
 	cache_dir, fp := "", ""
 	use_cache := false
-	names: []string
+	cache_index: Cache_Index
 	if dir, dir_ok := rt_cache_dir(); dir_ok {
 		if f, f_ok := cc_fingerprint(opts.cc); f_ok {
 			cache_dir, fp, use_cache = dir, f, true
-			names = cache_names(dir)
+			cache_index = cache_index_build(dir)
 		}
 	}
 	strict := split_strict()
 	jobs := make([dynamic]Cc_Job)
-	objects := make([dynamic]string)
+	objects := make([dynamic]string, 0, len(units))
 
-	rt_objects, rt_cached, rt_total := queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, names, &jobs)
+	rt_objects, rt_cached, rt_total := queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, &cache_index, &jobs)
 	rt_missing := rt_total - rt_cached
 
 	total := len(units)
 	progress_c_begin(total, rt_missing)
 	done := 0
 	reused := 0
+
+	tu_base_ctx: sha2.Context_256
+	has_base_ctx := false
+	if use_cache {
+		tu_base_ctx, has_base_ctx = tu_cache_key_init(fp, rt_dir, embedded, RT_CC_FLAGS[:])
+	}
+	prep_results := make([]Tu_Prep_Result, total)
+	prep_ctx := Tu_Prep_Ctx {
+		units        = units,
+		tmp          = tmp,
+		use_cache    = use_cache,
+		has_base_ctx = has_base_ctx,
+		base_ctx     = tu_base_ctx,
+		cache_dir    = cache_dir,
+		index        = &cache_index,
+		results      = prep_results,
+	}
+	par_for(total, 2, 2, .Persist, &prep_ctx, tu_prep_worker)
+
 	for u, i in units {
-		object := fmt.aprintf("%s/tu%d.o", tmp, i)
-		append(&objects, object)
+		res := prep_results[i]
+		append(&objects, res.object)
 		label := split_label(u.owner)
-		key := ""
-		if use_cache {
-			if k, k_ok := tu_cache_key(fp, rt_dir, embedded, RT_CC_FLAGS[:], unit_text(u)); k_ok {
-				key = k
-				if bytes, hit := cache_lookup(cache_dir, names, "tu", key); hit && os.write_entire_file(object, bytes) == nil {
-					done += 1
-					reused += 1
-					progress_c_module(done, total, label, "reused from the cache", reused)
-					continue
-				}
-			}
+		if res.hit {
+			done += 1
+			reused += 1
+			progress_c_module(done, total, label, "reused from the cache", reused)
+			continue
 		}
-		c_path := fmt.aprintf("%s/tu%d.c", tmp, i)
-		if err := os.write_entire_file(c_path, unit_text(u)); err != nil {
-			return fmt.aprintf("cannot write %s: %v", c_path, err), false
+		if res.write_err != "" {
+			return res.write_err, false
 		}
 		args := make([dynamic]string)
 		append(&args, ..RT_CC_FLAGS[:])
-		append(&args, c_path, "-I", rt_dir, "-o", object)
+		append(&args, res.c_path, "-I", rt_dir, "-o", res.object)
 		append(&jobs, Cc_Job {
 			module = i,
 			label  = label,
 			args   = args[:],
-			object = object,
-			key    = key,
+			object = res.object,
+			key    = res.key,
 			log    = fmt.aprintf("%s/tu%d.log", tmp, i),
+			size   = res.size,
 		})
 	}
 	if len(jobs) > 0 && embedded {
@@ -461,6 +623,9 @@ build_split :: proc(opts: Options, units: []Split_Unit, tmp: string) -> (msg: st
 	}
 
 	failed, start_error := run_cc_jobs(opts, jobs[:], &done, total, reused)
+	if use_cache {
+		cache_store_batch(cache_dir, jobs[:])
+	}
 	if failed {
 		split_job_failed = start_error == ""
 		if strict {
@@ -472,18 +637,6 @@ build_split :: proc(opts: Options, units: []Split_Unit, tmp: string) -> (msg: st
 		return "the C compiler failed", true
 	}
 	cc_show_logs(jobs[:])
-	if use_cache {
-		stored := false
-		for job in jobs {
-			if job.key != "" {
-				cache_store(cache_dir, "rt" if job.module < 0 else "tu", job.key, job.object)
-				stored = true
-			}
-		}
-		if stored {
-			cache_prune(cache_dir)
-		}
-	}
 	progress_c_summary(total, reused, rt_cached, rt_total)
 
 	progress_keep("linking %s", opts.output)
@@ -498,8 +651,7 @@ build_split :: proc(opts: Options, units: []Split_Unit, tmp: string) -> (msg: st
 	if start_msg := cc_job_start(opts, &link); start_msg != "" {
 		return start_msg, !strict
 	}
-	for !cc_job_poll(&link) {
-	}
+	_ = cc_job_poll(&link, -1)
 	if !link.ok {
 		if strict {
 			cc_show_logs({link})
