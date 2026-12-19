@@ -15,7 +15,7 @@ static rt_val *bsx_bind(const rt_func *fn, rt_val *pos, int64_t npos, const char
     int64_t used = 0;
     for (int i = 0; i < 5; i++) {
         full[i] = rt_val_none();
-        full[i].tag = RT_T_DUMMY;
+        full[i] = rt_val_dummy();
         if (i < npos) {
             full[i] = pos[i];
             continue;
@@ -27,7 +27,7 @@ static rt_val *bsx_bind(const rt_func *fn, rt_val *pos, int64_t npos, const char
                 break;
             }
         }
-        if (i < 2 && full[i].tag == RT_T_DUMMY) rt_fail_fmt("TypeError", "%s() missing required argument '%s' (pos %d)", name, bsx_names[i], i + 1);
+        if (i < 2 && rt_val_is_dummy(full[i])) rt_fail_fmt("TypeError", "%s() missing required argument '%s' (pos %d)", name, bsx_names[i], i + 1);
     }
     if (used < nkw) {
         for (int i = 0; i < npos; i++) {
@@ -47,34 +47,35 @@ static rt_val *bsx_bind(const rt_func *fn, rt_val *pos, int64_t npos, const char
     return full;
 }
 
-static bool bsx_absent(rt_val v) { return v.tag == RT_T_DUMMY || v.tag == RT_T_NONE; }
+static bool bsx_absent(rt_val v) { return rt_val_is_dummy(v) || rt_val_is_none(v); }
 
 /* `lo` (is_hi 0: the Py_ssize_t converter) and `hi` (is_hi 1: _Py_convert_optional_to_ssize_t, None gives -1) */
 static int64_t bsx_ssize(rt_val v, int is_hi)
 {
     rt_val out;
-    if (v.tag == RT_T_OBJ && rt_obj_special(v, "__index__", NULL, 0, &out)) {
-        if (out.tag != RT_T_INT && out.tag != RT_T_BOOL && out.tag != RT_T_BIG) rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(out));
+    if (rt_val_is_obj(v) && rt_obj_special(v, "__index__", NULL, 0, &out)) {
+        if (!rt_val_is_int(out) && !rt_val_is_bool(out) && !rt_val_is_big(out)) rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(out));
         v = out;
     }
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", is_hi ? "cannot fit 'int' into an index-sized integer" : "Python int too large to convert to C ssize_t");
-    if (v.tag != RT_T_INT && v.tag != RT_T_BOOL) {
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    if (rt_val_is_big(v)) rt_fail("OverflowError", is_hi ? "cannot fit 'int' into an index-sized integer" : "Python int too large to convert to C ssize_t");
+    if (!rt_val_is_int(v) && !rt_val_is_bool(v)) {
         if (is_hi) rt_fail_fmt("TypeError", "argument should be integer or None, not '%s'", tag_name(v));
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
     }
-    return v.v.i;
+    return rt_val_i48(v);
 }
 
 static void bsx_args(rt_val *a, int64_t *lo, int64_t *hi)
 {
-    *lo = a[2].tag == RT_T_DUMMY ? 0 : bsx_ssize(a[2], 0);
+    *lo = rt_val_is_dummy(a[2]) ? 0 : bsx_ssize(a[2], 0);
     *hi = bsx_absent(a[3]) ? -1 : bsx_ssize(a[3], 1);
 }
 
 /* the types that have a sq_item slot in CPython (PySequence_GetItem: a mapping gives `dict is not a sequence`, any other type `does not support indexing`) */
 static bool bsx_has_item(rt_val v)
 {
-    switch (v.tag) {
+    switch (rt_val_tag(v)) {
     case RT_T_LIST: case RT_T_TUPLE: case RT_T_STR: case RT_T_RANGE: case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: case RT_T_OBJ: return true;
     default: return false;
     }
@@ -84,13 +85,13 @@ static int64_t bsx_search(rt_val list, rt_val item, int64_t lo, int64_t hi, rt_v
 {
     if (lo < 0) rt_fail("ValueError", "lo cannot be negative");
     if (hi == -1) {
-        if (list.tag == RT_T_DICT) rt_fail("TypeError", "dict is not a sequence");
+        if (rt_val_is_dict(list)) rt_fail("TypeError", "dict is not a sequence");
         hi = rt_val_len(list);
     }
     bool has_key = !bsx_absent(key);
     while (lo < hi) {
         if (!bsx_has_item(list)) {
-            if (list.tag == RT_T_DICT) rt_fail("TypeError", "dict is not a sequence");
+            if (rt_val_is_dict(list)) rt_fail("TypeError", "dict is not a sequence");
             rt_fail_fmt("TypeError", "'%s' object does not support indexing", tag_name(list));
         }
         int64_t mid = (int64_t)(((uint64_t)lo + (uint64_t)hi) / 2);
@@ -125,7 +126,7 @@ static rt_val bsx_insort(rt_val *a, bool right)
     }
     int64_t index = bsx_search(a[0], probe, lo, hi, a[4], right);
     rt_val args[2] = { rt_val_int(index), a[1] };
-    switch (a[0].tag) {
+    switch (rt_val_tag(a[0])) {
     case RT_T_LIST: case RT_T_OBJ: case RT_T_BYTEARRAY:
         rt_val_call_method(a[0], "insert", args, 2);
         break;

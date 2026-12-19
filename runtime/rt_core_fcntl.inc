@@ -12,19 +12,19 @@ static _Noreturn void fcn_raise_oserror(int e)
 static int fcn_extract_fd(rt_val v)
 {
     int64_t fd = -1;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        fd = v.v.i;
-    } else if (v.tag == RT_T_BIG) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        fd = rt_val_i48(v);
+    } else if (rt_val_is_big(v)) {
         rt_fail("OverflowError", "Python int too large to convert to C int");
     } else {
         rt_val fn = rt_val_getattr_default(v, rt_name_c("fileno"), rt_val_none());
-        if (fn.tag == RT_T_NONE) {
+        if (rt_val_is_none(fn)) {
             rt_fail("TypeError", "argument must be an int, or have a fileno() method.");
         }
         rt_val r = rt_val_call(fn, NULL, 0);
-        if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) {
-            fd = r.v.i;
-        } else if (r.tag == RT_T_BIG) {
+        if (rt_val_is_int(r) || rt_val_is_bool(r)) {
+            fd = rt_val_i48(r);
+        } else if (rt_val_is_big(r)) {
             rt_fail("OverflowError", "Python int too large to convert to C int");
         } else {
             rt_fail("TypeError", "fileno() returned a non-integer");
@@ -41,21 +41,15 @@ static int fcn_extract_fd(rt_val v)
 
 static int fcn_is_intlike(rt_val v, int64_t *out)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        *out = v.v.i;
-        return 1;
-    }
-    if (v.tag == RT_T_BIG) {
+    if (rt_big_to_i64(v, out)) return 1;
+    if (rt_val_is_big(v)) {
         rt_fail("OverflowError", "Python int too large to convert to C long");
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
-            if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) {
-                *out = idx.v.i;
-                return 1;
-            }
-            if (idx.tag == RT_T_BIG) {
+            if (rt_big_to_i64(idx, out)) return 1;
+            if (rt_val_is_big(idx)) {
                 rt_fail("OverflowError", "Python int too large to convert to C long");
             }
         }
@@ -72,10 +66,10 @@ static int64_t fcn_int_arg(rt_val v)
 
 static unsigned long fcn_ulong_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        return (unsigned long)v.v.i;
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        return (unsigned long)rt_val_i48(v);
     }
-    if (v.tag == RT_T_BIG) {
+    if (rt_val_is_big(v)) {
         bview bv;
         bv_set(&bv, v);
         uint64_t u = 0;
@@ -84,7 +78,7 @@ static unsigned long fcn_ulong_arg(rt_val v)
         if (bv.neg) u = (uint64_t)(0 - u);
         return (unsigned long)u;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
             return fcn_ulong_arg(idx);
@@ -95,16 +89,16 @@ static unsigned long fcn_ulong_arg(rt_val v)
 
 static int fcn_get_writable_buf(rt_val v, unsigned char **ptr, int64_t *len)
 {
-    if (v.tag == RT_T_BYTEARRAY) {
-        *ptr = v.v.by->p;
-        *len = v.v.by->len;
+    if (rt_val_is_bytearray(v)) {
+        *ptr = rt_val_bytes_ptr(v)->p;
+        *len = rt_val_bytes_ptr(v)->len;
         return 1;
     }
-    if (v.tag == RT_T_MEMVIEW) {
-        if (!v.v.by->ro) {
+    if (rt_val_is_memview(v)) {
+        if (!rt_val_bytes_ptr(v)->ro) {
             if (by_strided(v)) by_not_contiguous();
-            *ptr = v.v.by->p;
-            *len = v.v.by->len;
+            *ptr = rt_val_bytes_ptr(v)->p;
+            *len = rt_val_bytes_ptr(v)->len;
             return 1;
         }
         return 0;
@@ -124,9 +118,9 @@ static int fcn_get_writable_buf(rt_val v, unsigned char **ptr, int64_t *len)
 
 static int fcn_get_readonly_buf(rt_val v, const unsigned char **ptr, int64_t *len)
 {
-    if (v.tag == RT_T_STR) {
-        *ptr = (const unsigned char *)v.v.s->p;
-        *len = v.v.s->len;
+    if (rt_val_is_str(v)) {
+        *ptr = (const unsigned char *)rt_val_str_ptr(v)->p;
+        *len = rt_val_str_ptr(v)->len;
         return 1;
     }
     if (by_flat(v, ptr, len)) return 1;
@@ -287,17 +281,17 @@ static rt_val fcn_lockf(rt_val *a, int64_t n) { (void)a; (void)n; fcn_raise_oser
 
 #endif
 
-static rt_val fcn_fcntl_defs[1] = { { RT_T_INT, { .i = 0 } } };
+static rt_val fcn_fcntl_defs[1] = { RT_VAL_INT_INIT(0) };
 static const char *const fcn_fcntl_pnames[3] = { "fd", "cmd", "arg" };
 static rt_func fcnf_fcntl = { .fn = fcn_fcntl, .name = "fcntl", .nparams = 3, .ndefaults = 1, .defaults = fcn_fcntl_defs, .pnames = fcn_fcntl_pnames };
 
-static rt_val fcn_ioctl_defs[2] = { { RT_T_INT, { .i = 0 } }, { RT_T_BOOL, { .i = 1 } } };
+static rt_val fcn_ioctl_defs[2] = { RT_VAL_INT_INIT(0), RT_VAL_BOOL_INIT(1) };
 static const char *const fcn_ioctl_pnames[4] = { "fd", "request", "arg", "mutate_flag" };
 static rt_func fcnf_ioctl = { .fn = fcn_ioctl, .name = "ioctl", .nparams = 4, .ndefaults = 2, .defaults = fcn_ioctl_defs, .pnames = fcn_ioctl_pnames };
 
 SYS_FUNC(fcnf_flock, fcn_flock, "flock");
 
-static rt_val fcn_lockf_defs[3] = { { RT_T_INT, { .i = 0 } }, { RT_T_INT, { .i = 0 } }, { RT_T_INT, { .i = 0 } } };
+static rt_val fcn_lockf_defs[3] = { RT_VAL_INT_INIT(0), RT_VAL_INT_INIT(0), RT_VAL_INT_INIT(0) };
 static const char *const fcn_lockf_pnames[5] = { "fd", "cmd", "len", "start", "whence" };
 static rt_func fcnf_lockf = { .fn = fcn_lockf, .name = "lockf", .nparams = 5, .ndefaults = 3, .defaults = fcn_lockf_defs, .pnames = fcn_lockf_pnames };
 

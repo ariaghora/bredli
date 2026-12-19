@@ -7,10 +7,7 @@ rt_val sys_cstr(const char *s) { return rt_val_str(make_str(s, (int64_t)strlen(s
 
 rt_val sys_func_val(rt_func *f)
 {
-    rt_val v;
-    v.tag = RT_T_FUNC;
-    v.v.fn = f;
-    return v;
+    return rt_val_func(f);
 }
 
 void io_set_prop(rt_class *cls, const char *name, rt_func *getter)
@@ -22,9 +19,10 @@ void io_set_prop(rt_class *cls, const char *name, rt_func *getter)
 
 int64_t tm_int_arg(rt_val v)
 {
-    if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C long");
+    if (rt_val_is_obj(v) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
+    rt_int _i;
+    if (rt_big_to_i64(v, &_i)) return _i;
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "Python int too large to convert to C long");
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
 }
 
@@ -34,10 +32,10 @@ _Noreturn void pfs_error(int e, rt_val filename, rt_val filename2)
     int64_t n = 2;
     args[0] = rt_val_int(e);
     args[1] = rt_val_str(make_str(strerror(e), strlen(strerror(e))));
-    if (filename.tag != RT_T_NONE) {
+    if (!rt_val_is_none(filename)) {
         args[2] = filename;
         n = 3;
-        if (filename2.tag != RT_T_NONE) {
+        if (!rt_val_is_none(filename2)) {
             args[3] = rt_val_none();
             args[4] = filename2;
             n = 5;

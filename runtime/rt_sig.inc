@@ -101,7 +101,7 @@ static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char
     bool set_buf[32];
     bool *set = nnamed <= 32 ? set_buf : rt_alloc_atomic((size_t)nnamed);
     if (nnamed > 0) memset(set, 0, (size_t)nnamed);
-    for (int64_t i = 0; i < total; i++) { full[i] = rt_val_none(); full[i].tag = RT_T_DUMMY; }
+    for (int64_t i = 0; i < total; i++) full[i] = rt_val_dummy();
     rt_dict *kwd = sg->varkw ? rt_dict_new() : NULL;
     int64_t ncopy = npos < np ? npos : np;
     for (int64_t i = 0; i < ncopy; i++) { full[i] = pos[i]; set[i] = true; }
@@ -172,7 +172,7 @@ static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char
         rt_fail_str("TypeError", sb_take(mark));
     }
     if (sg->kwvals)                                         /* the defaults that a closure evaluated where it was made */
-        for (int64_t i = 0; i < nko; i++) if (!set[np + i] && sg->kwvals[i].tag != RT_T_DUMMY) full[np + i] = sg->kwvals[i];
+        for (int64_t i = 0; i < nko; i++) if (!set[np + i] && !rt_val_is_dummy(sg->kwvals[i])) full[np + i] = sg->kwvals[i];
     *out_n = total;
     return full;
 }
@@ -184,9 +184,9 @@ static const char *callee_name(rt_val f)
 {
     const char *n;
     bool user = true;
-    if (f.tag == RT_T_BOUND) f = f.v.m->fn;
-    if (f.tag == RT_T_FUNC) { n = f.v.fn->name ? f.v.fn->name : "?"; user = f.v.fn->nparams >= 0; }
-    else if (f.tag == RT_T_CLASS) n = f.v.c->name;
+    if (rt_val_is_bound(f)) f = rt_val_bound_ptr(f)->fn;
+    if (rt_val_is_func(f)) { n = rt_val_func_ptr(f)->name ? rt_val_func_ptr(f)->name : "?"; user = rt_val_func_ptr(f)->nparams >= 0; }
+    else if (rt_val_is_class(f)) n = rt_val_class_ptr(f)->name;
     else n = tag_name(f);
     if (!user) return n;
     size_t len = strlen(n) + 10;
@@ -206,7 +206,7 @@ void rt_print_list(rt_list *l, rt_str sep, rt_str end)
 
 void rt_print_file(rt_list *l, rt_str sep, rt_str end, rt_val file, rt_bool flush)
 {
-    if (file.tag == RT_T_NONE) {
+    if (rt_val_is_none(file)) {
         rt_print_list(l, sep, end);
         if (flush) out_flush();
         return;
@@ -227,7 +227,7 @@ void rt_print_file(rt_list *l, rt_str sep, rt_str end, rt_val file, rt_bool flus
 
 void rt_star_extend(rt_list *l, rt_val x)           /* the `*x` of a call: l.extend(x), with CPython's text for a non-iterable */
 {
-    switch (x.tag) {
+    switch (rt_val_tag(x)) {
     case RT_T_LIST: case RT_T_TUPLE: case RT_T_STR: case RT_T_DICT: case RT_T_VIEW: case RT_T_RANGE: case RT_T_SET: case RT_T_OBJ: case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: break;
     default: rt_fail_fmt("TypeError", "Value after * must be an iterable, not %s", tag_name(x));
     }
@@ -237,14 +237,14 @@ void rt_star_extend(rt_list *l, rt_val x)           /* the `*x` of a call: l.ext
 /* A mapping that is not a dict: an instance whose class has `keys` (CPython's dict update falls back on m.keys() and m[key]). */
 static bool map_has_keys(rt_val m)
 {
-    return m.tag == RT_T_OBJ && rt_val_hasattr(m, rt_name_c("keys"));
+    return rt_val_is_obj(m) && rt_val_hasattr(m, rt_name_c("keys"));
 }
 
 /* The keys of such a mapping, from m.keys(), in a fresh list. */
 static rt_list *map_keys(rt_val m)
 {
     rt_val ks = rt_val_call_method(m, "keys", NULL, 0);
-    switch (ks.tag) {
+    switch (rt_val_tag(ks)) {
     case RT_T_LIST: case RT_T_TUPLE: case RT_T_STR: case RT_T_DICT: case RT_T_VIEW: case RT_T_RANGE: case RT_T_SET: case RT_T_OBJ: case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: break;
     default: rt_fail_fmt("TypeError", "%s.keys() must return an iterable, not %s", tag_name(m), tag_name(ks));
     }
@@ -255,11 +255,11 @@ static rt_list *map_keys(rt_val m)
 
 void rt_dict_update_map(rt_dict *d, rt_val m)   /* the `**m` of a dict display: later keys replace the value and keep the first position */
 {
-    if (m.tag == RT_T_DICT) {
-        const rt_dict *s = m.v.d;
+    if (rt_val_is_dict(m)) {
+        const rt_dict *s = rt_val_dict_ptr(m);
         for (int64_t i = 0; i < s->nent; i++) {
             const rt_dict_entry *e = &s->ent[i];
-            if (e->key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(e->key)) continue;
             rt_dict_set(d, e->key, e->value);
         }
         return;
@@ -274,19 +274,19 @@ void rt_dict_update_map(rt_dict *d, rt_val m)   /* the `**m` of a dict display: 
 
 static void kwargs_put(rt_dict *d, rt_val key, rt_val value, rt_val callee)   /* one `**m` entry: a str key that d does not hold yet */
 {
-    if (key.tag != RT_T_STR) rt_fail("TypeError", "keywords must be strings");
+    if (!rt_val_is_str(key)) rt_fail("TypeError", "keywords must be strings");
     if (rt_dict_has(d, key))
-        rt_fail_fmt("TypeError", "%s() got multiple values for keyword argument '%.*s'", callee_name(callee), (int)key.v.s->len, key.v.s->p);
+        rt_fail_fmt("TypeError", "%s() got multiple values for keyword argument '%.*s'", callee_name(callee), (int)rt_val_str_ptr(key)->len, rt_val_str_ptr(key)->p);
     rt_dict_set(d, key, value);
 }
 
 void rt_kwargs_merge(rt_dict *d, rt_val m, rt_val callee)   /* the `**m` of a call: a dict, or an instance with keys() and __getitem__ */
 {
-    if (m.tag == RT_T_DICT) {
-        const rt_dict *s = m.v.d;
+    if (rt_val_is_dict(m)) {
+        const rt_dict *s = rt_val_dict_ptr(m);
         for (int64_t i = 0; i < s->nent; i++) {
             const rt_dict_entry *e = &s->ent[i];
-            if (e->key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(e->key)) continue;
             kwargs_put(d, e->key, e->value, callee);
         }
         return;
@@ -318,8 +318,8 @@ rt_val rt_call_ex(rt_val f, rt_list *pos, rt_dict *kw)
     int64_t k = 0;
     for (int64_t i = 0; i < kw->nent; i++) {
         const rt_dict_entry *e = &kw->ent[i];
-        if (e->key.tag == RT_T_DUMMY) continue;
-        const rt_str *s = e->key.v.s;
+        if (rt_val_is_dummy(e->key)) continue;
+        const rt_str *s = rt_val_str_ptr(e->key);
         char *c = rt_alloc_atomic((size_t)s->len + 1);
         memcpy(c, s->p, (size_t)s->len);
         c[s->len] = 0;

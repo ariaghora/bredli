@@ -34,19 +34,19 @@ static _Noreturn void term_raise_error(int e)
 static int term_extract_fd(rt_val v)
 {
     int64_t fd = -1;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        fd = v.v.i;
-    } else if (v.tag == RT_T_BIG) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        fd = rt_val_i48(v);
+    } else if (rt_val_is_big(v)) {
         rt_fail("OverflowError", "Python int too large to convert to C int");
     } else {
         rt_val fn = rt_val_getattr_default(v, rt_name_c("fileno"), rt_val_none());
-        if (fn.tag == RT_T_NONE) {
+        if (rt_val_is_none(fn)) {
             rt_fail("TypeError", "argument must be an int, or have a fileno() method.");
         }
         rt_val r = rt_val_call(fn, NULL, 0);
-        if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) {
-            fd = r.v.i;
-        } else if (r.tag == RT_T_BIG) {
+        if (rt_val_is_int(r) || rt_val_is_bool(r)) {
+            fd = rt_val_i48(r);
+        } else if (rt_val_is_big(r)) {
             rt_fail("OverflowError", "Python int too large to convert to C int");
         } else {
             rt_fail("TypeError", "fileno() returned a non-integer");
@@ -63,10 +63,10 @@ static int term_extract_fd(rt_val v)
 
 static uint64_t term_uint_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        return (uint64_t)v.v.i;
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        return (uint64_t)rt_val_i48(v);
     }
-    if (v.tag == RT_T_BIG) {
+    if (rt_val_is_big(v)) {
         bview bv;
         bv_set(&bv, v);
         uint64_t u = 0;
@@ -75,11 +75,11 @@ static uint64_t term_uint_arg(rt_val v)
         if (bv.neg) u = (uint64_t)(0 - u);
         return u;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
-            if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) return (uint64_t)idx.v.i;
-            if (idx.tag == RT_T_BIG) return term_uint_arg(idx);
+            if (rt_val_is_int(idx) || rt_val_is_bool(idx)) return (uint64_t)rt_val_i48(idx);
+            if (rt_val_is_big(idx)) return term_uint_arg(idx);
         }
     }
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
@@ -87,13 +87,14 @@ static uint64_t term_uint_arg(rt_val v)
 
 static int64_t term_int_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C int");
-    if (v.tag == RT_T_OBJ) {
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "Python int too large to convert to C int");
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
-            if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) return idx.v.i;
-            if (idx.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C int");
+            rt_int _i;
+            if (rt_big_to_i64(idx, &_i)) return _i;
+            if (rt_val_is_big(idx)) rt_fail("OverflowError", "Python int too large to convert to C int");
         }
     }
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
@@ -101,15 +102,15 @@ static int64_t term_int_arg(rt_val v)
 
 static rt_val term_seq_item(rt_val seq, int64_t idx)
 {
-    if (seq.tag == RT_T_LIST) return rt_list_get(seq.v.l, idx);
-    if (seq.tag == RT_T_TUPLE) return seq.v.t->items[idx];
+    if (rt_val_is_list(seq)) return rt_list_get(rt_val_list_ptr(seq), idx);
+    if (rt_val_is_tuple(seq)) return rt_val_tuple_ptr(seq)->items[idx];
     return rt_val_none();
 }
 
 static int64_t term_seq_len(rt_val seq, int *ok)
 {
-    if (seq.tag == RT_T_LIST) { *ok = 1; return seq.v.l->len; }
-    if (seq.tag == RT_T_TUPLE) { *ok = 1; return seq.v.t->len; }
+    if (rt_val_is_list(seq)) { *ok = 1; return rt_val_list_ptr(seq)->len; }
+    if (rt_val_is_tuple(seq)) { *ok = 1; return rt_val_tuple_ptr(seq)->len; }
     *ok = 0;
     return 0;
 }
@@ -194,10 +195,10 @@ static rt_val term_tcsetattr(rt_val *a, int64_t n)
 
     for (int i = 0; i < NCCS; i++) {
         rt_val item = term_seq_item(cc_val, i);
-        if (item.tag == RT_T_BYTES && item.v.by->len == 1) {
-            mode.c_cc[i] = (cc_t)item.v.by->p[0];
-        } else if (item.tag == RT_T_INT || item.tag == RT_T_BOOL) {
-            mode.c_cc[i] = (cc_t)(item.v.i & 0xff);
+        if (rt_val_is_bytes(item) && rt_val_bytes_ptr(item)->len == 1) {
+            mode.c_cc[i] = (cc_t)rt_val_bytes_ptr(item)->p[0];
+        } else if (rt_val_is_int(item) || rt_val_is_bool(item)) {
+            mode.c_cc[i] = (cc_t)(rt_val_i48(item) & 0xff);
         } else {
             rt_fail("TypeError", "tcsetattr: elements of attributes must be characters or integers");
         }

@@ -19,22 +19,22 @@ static rt_class itc_count, itc_repeat, itc_accumulate, itc_chain, itc_compress, 
 
 static rt_it_obj *itl_self(rt_val *a, int64_t n, rt_class *cls, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, cls)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, cls)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '%s' object", meth, cls->name);
     }
-    return (rt_it_obj *)a[0].v.o;
+    return (rt_it_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val itl_iter(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "__iter__() takes no arguments");
+    if (n != 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "__iter__() takes no arguments");
     return a[0];
 }
 
 static _Noreturn void itl_stop(void) { rt_fail("StopIteration", ""); }
 
-static bool itl_is_int(rt_val v) { return v.tag == RT_T_INT || v.tag == RT_T_BOOL; }
-static bool itl_is_number(rt_val v) { return v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_FLOAT || v.tag == RT_T_BIG; }
+static bool itl_is_int(rt_val v) { return rt_val_is_int(v) || rt_val_is_bool(v); }
+static bool itl_is_number(rt_val v) { return rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_float(v) || rt_val_is_big(v); }
 
 static rt_val itl_repr(const char *name, rt_val x, const rt_val *y)
 {
@@ -77,7 +77,7 @@ static rt_val count_next(rt_val *a, int64_t n)
 static rt_val count_repr(rt_val *a, int64_t n)
 {
     rt_it_obj *s = itl_self(a, n, &itc_count, "__repr__");
-    bool unit = s->b.tag == RT_T_INT && s->b.v.i == 1;
+    bool unit = rt_val_is_int(s->b) && rt_val_i48(s->b) == 1;
     return itl_repr("count", s->a, unit ? NULL : &s->b);
 }
 
@@ -88,10 +88,10 @@ static rt_val repeat_init(rt_val *a, int64_t n)
     rt_it_obj *s = itl_self(a, n, &itc_repeat, "__init__");
     s->a = a[1];
     s->flag = 0;
-    if (a[2].tag != RT_T_DUMMY) {
+    if (!rt_val_is_dummy(a[2])) {
         if (!itl_is_int(a[2])) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[2]));
         s->flag = 1;
-        s->n = a[2].v.i > 0 ? a[2].v.i : 0;
+        s->n = rt_val_i48(a[2]) > 0 ? rt_val_i48(a[2]) : 0;
     }
     s->ready = 1;
     return rt_val_none();
@@ -122,10 +122,10 @@ static rt_val accumulate_init(rt_val *a, int64_t n)
 {
     rt_it_obj *s = itl_self(a, n, &itc_accumulate, "__init__");
     s->it = rt_val_iter(a[1]);
-    s->a = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
+    s->a = rt_val_is_dummy(a[2]) ? rt_val_none() : a[2];
     s->c = a[3];
     s->flag = 0;
-    s->flag2 = a[3].tag != RT_T_DUMMY && a[3].tag != RT_T_NONE;
+    s->flag2 = !rt_val_is_dummy(a[3]) && !rt_val_is_none(a[3]);
     s->ready = 1;
     return rt_val_none();
 }
@@ -150,7 +150,7 @@ static rt_val accumulate_next(rt_val *a, int64_t n)
         s->flag = 1;
         return v;
     }
-    if (s->a.tag == RT_T_NONE) {
+    if (rt_val_is_none(s->a)) {
         s->b = rt_val_add(s->b, v);
     } else {
         rt_val args[2] = { s->b, v };
@@ -254,7 +254,7 @@ static rt_val filterfalse_next(rt_val *a, int64_t n)
             itl_stop();
         }
         bool ok;
-        if (s->a.tag == RT_T_NONE) {
+        if (rt_val_is_none(s->a)) {
             ok = rt_val_truthy(v);
         } else {
             rt_val args[1] = { v };
@@ -348,8 +348,8 @@ static rt_val starmap_next(rt_val *a, int64_t n)
 
 static int64_t itl_islice_arg(rt_val v, const char *msg)
 {
-    if (v.tag == RT_T_NONE) return -1;
-    if (itl_is_int(v) && v.v.i >= 0) return v.v.i;
+    if (rt_val_is_none(v)) return -1;
+    if (itl_is_int(v) && rt_val_i48(v) >= 0) return rt_val_i48(v);
     rt_fail("ValueError", msg);
 }
 
@@ -364,11 +364,11 @@ static rt_val islice_init(rt_val *a, int64_t n)
     if (n == 3) {
         stop = itl_islice_arg(a[2], stop_msg);
     } else {
-        if (a[2].tag != RT_T_NONE) start = itl_islice_arg(a[2], idx_msg);
+        if (!rt_val_is_none(a[2])) start = itl_islice_arg(a[2], idx_msg);
         stop = itl_islice_arg(a[3], idx_msg);
-        if (n == 5 && a[4].tag != RT_T_NONE) {
-            if (!itl_is_int(a[4]) || a[4].v.i < 1) rt_fail("ValueError", "Step for islice() must be a positive integer or None.");
-            step = a[4].v.i;
+        if (n == 5 && !rt_val_is_none(a[4])) {
+            if (!itl_is_int(a[4]) || rt_val_i48(a[4]) < 1) rt_fail("ValueError", "Step for islice() must be a positive integer or None.");
+            step = rt_val_i48(a[4]);
         }
     }
     s->it = rt_val_iter(a[1]);
@@ -494,7 +494,7 @@ static rt_val filter_next(rt_val *a, int64_t n)
     if (!s->ready) itl_stop();
     rt_val item;
     while (rt_iter_next(&s->it, &item)) {
-        rt_val keep = (s->a.tag == RT_T_NONE) ? item : rt_val_call(s->a, &item, 1);
+        rt_val keep = (rt_val_is_none(s->a)) ? item : rt_val_call(s->a, &item, 1);
         if (rt_val_truthy(keep)) return item;
     }
     s->ready = 0;
@@ -506,21 +506,21 @@ static rt_val filter_next(rt_val *a, int64_t n)
 #define ITL_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
 #define ITL_FUNC_KW(var, cfn, qual, np, nd, dflt, pn) \
     static rt_func var = { .fn = cfn, .name = qual, .nparams = np, .ndefaults = nd, .defaults = dflt, .pnames = pn }
-#define ITL_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define ITL_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 
-static rt_val itl_count_defaults[2] = { { RT_T_INT, { .i = 0 } }, { RT_T_INT, { .i = 1 } } };
+static rt_val itl_count_defaults[2] = { RT_VAL_INT_INIT(0), RT_VAL_INT_INIT(1) };
 static const char *const itl_count_names[] = { "self", "start", "step" };
 ITL_FUNC_KW(itf_count_init, count_init, "count.__init__", 3, 2, itl_count_defaults, itl_count_names);
 ITL_FUNC(itf_count_next, count_next, "count.__next__");
 ITL_FUNC(itf_count_repr, count_repr, "count.__repr__");
 
-static rt_val itl_repeat_defaults[1] = { { RT_T_DUMMY, { .i = 0 } } };
+static rt_val itl_repeat_defaults[1] = { RT_VAL_DUMMY_INIT };
 static const char *const itl_repeat_names[] = { "self", "object", "times" };
 ITL_FUNC_KW(itf_repeat_init, repeat_init, "repeat.__init__", 3, 1, itl_repeat_defaults, itl_repeat_names);
 ITL_FUNC(itf_repeat_next, repeat_next, "repeat.__next__");
 ITL_FUNC(itf_repeat_repr, repeat_repr, "repeat.__repr__");
 
-static rt_val itl_acc_defaults[1] = { { RT_T_NONE, { .i = 0 } } };
+static rt_val itl_acc_defaults[1] = { RT_VAL_NONE_INIT };
 static const char *const itl_acc_names[] = { "self", "iterable", "func", "initial" };
 static const uint8_t itl_acc_kwdef[1] = { 1 };
 static const rt_sig itl_acc_sig = { .nposonly = 0, .nkwonly = 1, .varargs = 0, .varkw = 0, .kwhasdef = itl_acc_kwdef };
@@ -553,7 +553,7 @@ static rt_slot itl_repeat_slots[] = { ITL_SLOT("__init__", itf_repeat_init), ITL
                                       ITL_SLOT("__repr__", itf_repeat_repr) };
 static rt_slot itl_acc_slots[] = { ITL_SLOT("__init__", itf_acc_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_acc_next) };
 static rt_slot itl_chain_slots[] = { ITL_SLOT("__init__", itf_chain_init), ITL_SLOT("__iter__", itf_iter), ITL_SLOT("__next__", itf_chain_next) };
-static rt_cattr itl_chain_cattrs[] = { { .name = "from_iterable", .value = { RT_T_FUNC, { .fn = &itf_chain_from } }, .present = 1 } };
+static rt_cattr itl_chain_cattrs[] = { RT_CATTR_FN("from_iterable", itf_chain_from) };
 static rt_slot itl_compress_slots[] = { ITL_SLOT("__init__", itf_compress_init), ITL_SLOT("__iter__", itf_iter),
                                         ITL_SLOT("__next__", itf_compress_next) };
 static rt_slot itl_filterfalse_slots[] = { ITL_SLOT("__init__", itf_filterfalse_init), ITL_SLOT("__iter__", itf_iter),
@@ -606,10 +606,10 @@ static rt_class itc_permutations;
 
 static rt_perm_obj *perm_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_permutations)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &itc_permutations)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.permutations' object", meth);
     }
-    return (rt_perm_obj *)a[0].v.o;
+    return (rt_perm_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val perm_init(rt_val *a, int64_t n)
@@ -622,11 +622,11 @@ static rt_val perm_init(rt_val *a, int64_t n)
     while (rt_iter_next(&it, &item)) rt_list_append(lst, item);
     int64_t pool_n = lst->len;
     int64_t r = pool_n;
-    if (a[2].tag != RT_T_NONE) {
-        if (a[2].tag != RT_T_INT && a[2].tag != RT_T_BOOL) {
+    if (!rt_val_is_none(a[2])) {
+        if (!rt_val_is_int(a[2]) && !rt_val_is_bool(a[2])) {
             rt_fail("TypeError", "Expected int as r");
         }
-        r = a[2].v.i;
+        r = rt_val_i48(a[2]);
         if (r < 0) rt_fail("ValueError", "r must be non-negative");
     }
     s->n = pool_n;
@@ -678,7 +678,7 @@ static rt_val perm_next(rt_val *a, int64_t n)
     itl_stop();
 }
 
-static rt_val itl_perm_defaults[1] = { { RT_T_NONE, { 0 } } };
+static rt_val itl_perm_defaults[1] = { RT_VAL_NONE_INIT };
 static const char *const itl_perm_names[3] = { "self", "iterable", "r" };
 ITL_FUNC_KW(itf_perm_init, perm_init, "permutations.__init__", 3, 1, itl_perm_defaults, itl_perm_names);
 ITL_FUNC(itf_perm_next, perm_next, "permutations.__next__");
@@ -699,10 +699,10 @@ static rt_class itc_product;
 
 static rt_prod_obj *prod_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_product)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &itc_product)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.product' object", meth);
     }
-    return (rt_prod_obj *)a[0].v.o;
+    return (rt_prod_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val prod_init(rt_val *a, int64_t n)
@@ -711,14 +711,14 @@ static rt_val prod_init(rt_val *a, int64_t n)
     (void)n;
     rt_prod_obj *s = prod_self(a, 1, "__init__");
     int64_t repeat = 1;
-    if (a[1].tag != RT_T_DUMMY) {
-        if (a[1].tag != RT_T_INT && a[1].tag != RT_T_BOOL) {
+    if (!rt_val_is_dummy(a[1])) {
+        if (!rt_val_is_int(a[1]) && !rt_val_is_bool(a[1])) {
             rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
         }
-        repeat = a[1].v.i;
+        repeat = rt_val_i48(a[1]);
         if (repeat < 0) rt_fail("ValueError", "repeat argument cannot be negative");
     }
-    rt_tuple *args = a[2].v.t;
+    rt_tuple *args = rt_val_tuple_ptr(a[2]);
     int64_t nargs = args->len;
     int64_t npools = nargs * repeat;
     rt_tuple **base_pools = nargs > 0 ? (rt_tuple **)rt_alloc((size_t)nargs * sizeof(rt_tuple *)) : NULL;
@@ -802,10 +802,10 @@ static rt_class itc_cwr;
 
 static rt_comb_obj *comb_self(rt_val *a, int64_t n, rt_class *cls, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, cls)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, cls)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.%s' object", meth, cls->name);
     }
-    return (rt_comb_obj *)a[0].v.o;
+    return (rt_comb_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val comb_init_common(rt_val *a, int64_t n, rt_class *cls, int with_repl)
@@ -813,7 +813,7 @@ static rt_val comb_init_common(rt_val *a, int64_t n, rt_class *cls, int with_rep
     rt_comb_obj *s = comb_self(a, n, cls, "__init__");
     if (n != 3) rt_fail_fmt("TypeError", "%s() takes exactly 2 arguments (%lld given)", cls->name, (long long)(n - 1));
     if (!itl_is_int(a[2])) rt_fail("TypeError", "Expected int as r");
-    int64_t r = a[2].v.i;
+    int64_t r = rt_val_i48(a[2]);
     if (r < 0) rt_fail("ValueError", "r cannot be negative");
     rt_list *lst = rt_list_new();
     rt_iter it = rt_val_iter(a[1]);
@@ -901,10 +901,10 @@ static rt_class itc_zip_longest;
 
 static rt_zipl_obj *zipl_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_zip_longest)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &itc_zip_longest)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.zip_longest' object", meth);
     }
-    return (rt_zipl_obj *)a[0].v.o;
+    return (rt_zipl_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val zipl_init(rt_val *a, int64_t n)
@@ -912,8 +912,8 @@ static rt_val zipl_init(rt_val *a, int64_t n)
     /* rt_sig: nparams=1 (self), nkwonly=1 (fillvalue), varargs=1 (*iterables) -> a[0]=self, a[1]=fillvalue, a[2]=iterables tuple */
     (void)n;
     rt_zipl_obj *s = zipl_self(a, 1, "__init__");
-    s->fillvalue = (a[1].tag != RT_T_DUMMY) ? a[1] : rt_val_none();
-    rt_tuple *args = a[2].v.t;
+    s->fillvalue = (!rt_val_is_dummy(a[1])) ? a[1] : rt_val_none();
+    rt_tuple *args = rt_val_tuple_ptr(a[2]);
     int64_t niters = args->len;
     s->niters = niters;
     s->nactive = niters;
@@ -985,10 +985,10 @@ static rt_class itc_grouper;
 
 static rt_groupby_obj *gb_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_groupby)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &itc_groupby)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.groupby' object", meth);
     }
-    return (rt_groupby_obj *)a[0].v.o;
+    return (rt_groupby_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void gb_step(rt_groupby_obj *s)
@@ -1000,7 +1000,7 @@ static void gb_step(rt_groupby_obj *s)
         return;
     }
     s->currvalue = v;
-    s->currkey = (s->keyfunc.tag != RT_T_NONE) ? rt_val_call(s->keyfunc, &v, 1) : v;
+    s->currkey = (!rt_val_is_none(s->keyfunc)) ? rt_val_call(s->keyfunc, &v, 1) : v;
     s->has_curr = 1;
 }
 
@@ -1022,10 +1022,10 @@ static rt_val gb_init(rt_val *a, int64_t n)
 
 static rt_val grouper_next(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_grouper)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &itc_grouper)) {
         rt_fail("TypeError", "descriptor '__next__' requires a 'itertools._grouper' object");
     }
-    rt_grouper_obj *g = (rt_grouper_obj *)a[0].v.o;
+    rt_grouper_obj *g = (rt_grouper_obj *)rt_val_obj_ptr(a[0]);
     rt_groupby_obj *p = g->parent;
     if (!p || p->id != g->id) itl_stop();
     if (!p->has_curr) {
@@ -1066,7 +1066,7 @@ static rt_val gb_next(rt_val *a, int64_t n)
     return rt_val_tuple(pair);
 }
 
-static rt_val itl_gb_defaults[1] = { { RT_T_NONE, { 0 } } };
+static rt_val itl_gb_defaults[1] = { RT_VAL_NONE_INIT };
 static const char *const itl_gb_names[3] = { "self", "iterable", "key" };
 ITL_FUNC_KW(itf_gb_init, gb_init, "groupby.__init__", 3, 1, itl_gb_defaults, itl_gb_names);
 ITL_FUNC(itf_gb_next, gb_next, "groupby.__next__");
@@ -1087,10 +1087,10 @@ static rt_class itc_batched;
 
 static rt_batched_obj *batched_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &itc_batched)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &itc_batched)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'itertools.batched' object", meth);
     }
-    return (rt_batched_obj *)a[0].v.o;
+    return (rt_batched_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val batched_init(rt_val *a, int64_t n)
@@ -1102,7 +1102,7 @@ static rt_val batched_init(rt_val *a, int64_t n)
     if (bsz < 1) rt_fail("ValueError", "n must be at least one");
     s->it = rt_val_iter(a[1]);
     s->batch_size = bsz;
-    s->strict = (a[3].tag != RT_T_DUMMY) ? (rt_val_truthy(a[3]) ? 1 : 0) : 0;
+    s->strict = (!rt_val_is_dummy(a[3])) ? (rt_val_truthy(a[3]) ? 1 : 0) : 0;
     s->done = 0;
     return rt_val_none();
 }

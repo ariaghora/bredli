@@ -247,11 +247,11 @@ static _Noreturn void tok_raise_syntax(rt_tok_iter *s, rt_class *cls, const char
         nargs = 2;
     }
     rt_val e = rt_exc_make(cls, nargs, args);
-    ntab_put((ntab **)&e.v.o->extra, rt_name_c("msg"), msg_v);
-    ntab_put((ntab **)&e.v.o->extra, rt_name_c("lineno"), rt_val_int(lineno));
-    ntab_put((ntab **)&e.v.o->extra, rt_name_c("offset"), rt_val_int(offset));
-    ntab_put((ntab **)&e.v.o->extra, rt_name_c("text"), text_v);
-    ntab_put((ntab **)&e.v.o->extra, rt_name_c("filename"), fn_v);
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("msg"), msg_v);
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("lineno"), rt_val_int(lineno));
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("offset"), rt_val_int(offset));
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("text"), text_v);
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("filename"), fn_v);
     rt_raise_val(e);
 }
 
@@ -398,22 +398,22 @@ static int tok_read_line(rt_tok_iter *s)
     }
     rt_str line;
     if (s->has_encoding) {
-        if (rv.tag != RT_T_BYTES) {
+        if (!rt_val_is_bytes(rv)) {
             rt_fail_fmt("TypeError", "readline() returned a non-bytes object: '%s'", tag_name(rv));
         }
-        if (rv.v.by->len == 0) {
+        if (rt_val_bytes_ptr(rv)->len == 0) {
             s->eof_reached = 1;
             s->has_line = 0;
             return 0;
         }
         rt_val darg = s->encoding_val;
         rt_val sv = rt_bytes_decode_val(rv, &darg, 1);
-        line = *sv.v.s;
+        line = *rt_val_str_ptr(sv);
     } else {
-        if (rv.tag != RT_T_STR) {
+        if (!rt_val_is_str(rv)) {
             rt_fail_fmt("TypeError", "readline() returned a non-str object: '%s'", tag_name(rv));
         }
-        line = *rv.v.s;
+        line = *rt_val_str_ptr(rv);
         if (line.len == 0) {
             s->eof_reached = 1;
             s->has_line = 0;
@@ -1702,10 +1702,10 @@ static rt_class tok_iter_class;
 
 static rt_tok_iter *tok_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &tok_iter_class)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &tok_iter_class)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_tokenize.TokenizerIter' object", meth);
     }
-    return (rt_tok_iter *)a[0].v.o;
+    return (rt_tok_iter *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val tok_init(rt_val *a, int64_t n)
@@ -1716,14 +1716,14 @@ static rt_val tok_init(rt_val *a, int64_t n)
     s->readline = a[1];
     s->has_encoding = 0;
     s->encoding_val = rt_val_none();
-    if (a[2].tag != RT_T_DUMMY && a[2].tag != RT_T_NONE) {
-        if (a[2].tag != RT_T_STR) {
+    if (!rt_val_is_dummy(a[2]) && !rt_val_is_none(a[2])) {
+        if (!rt_val_is_str(a[2])) {
             rt_fail_fmt("TypeError", "TokenizerIter() argument 'encoding' must be str or None, not %s", tag_name(a[2]));
         }
         s->has_encoding = 1;
         s->encoding_val = a[2];
     }
-    s->extra_tokens = (a[3].tag != RT_T_DUMMY) ? (rt_val_truthy(a[3]) ? 1 : 0) : 0;
+    s->extra_tokens = (!rt_val_is_dummy(a[3])) ? (rt_val_truthy(a[3]) ? 1 : 0) : 0;
     s->done = 0;
     s->eof_reached = 0;
     s->has_line = 0;
@@ -1773,7 +1773,7 @@ static rt_func tokf_init = {
 static rt_func tokf_iter = { .fn = tok_iter, .name = "TokenizerIter.__iter__", .nparams = -1 };
 static rt_func tokf_next = { .fn = tok_next, .name = "TokenizerIter.__next__", .nparams = -1 };
 
-#define TOK_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define TOK_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 static rt_slot tok_iter_slots[] = {
     TOK_SLOT("__init__", tokf_init),
     TOK_SLOT("__iter__", tokf_iter),

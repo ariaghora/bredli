@@ -304,17 +304,17 @@ static void sre_input_init(sre_input *in, const rt_sre_pattern *pat, rt_val str_
 {
     in->cps = NULL;
     in->offs = NULL;
-    if (str_val.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_obj(str_val) && rt_cls_ops) {
         rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_STR);
-        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTES);
-        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTEARRAY);
+        if (rt_val_is_obj(str_val)) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTES);
+        if (rt_val_is_obj(str_val)) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTEARRAY);
     }
-    if (str_val.tag == RT_T_STR) {
+    if (rt_val_is_str(str_val)) {
         if (pat->is_bytes == 1)
             rt_fail("TypeError", "cannot use a bytes pattern on a string-like object");
         in->is_bytes = 0;
-        in->raw = (const unsigned char *)str_val.v.s->p;
-        in->raw_len = str_val.v.s->len;
+        in->raw = (const unsigned char *)rt_val_str_ptr(str_val)->p;
+        in->raw_len = rt_val_str_ptr(str_val)->len;
         int ascii = 1;
         for (int64_t i = 0; i < in->raw_len; i++) {
             if (in->raw[i] >= 0x80u) { ascii = 0; break; }
@@ -361,14 +361,14 @@ static void sre_input_init(sre_input *in, const rt_sre_pattern *pat, rt_val str_
 
 static void sre_input_refresh_raw(sre_input *in, rt_val str_val)
 {
-    if (str_val.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_obj(str_val) && rt_cls_ops) {
         rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_STR);
-        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTES);
-        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTEARRAY);
+        if (rt_val_is_obj(str_val)) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTES);
+        if (rt_val_is_obj(str_val)) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTEARRAY);
     }
-    if (str_val.tag == RT_T_STR) {
-        in->raw = (const unsigned char *)str_val.v.s->p;
-        in->raw_len = str_val.v.s->len;
+    if (rt_val_is_str(str_val)) {
+        in->raw = (const unsigned char *)rt_val_str_ptr(str_val)->p;
+        in->raw_len = rt_val_str_ptr(str_val)->len;
     } else {
         const unsigned char *bp = NULL;
         int64_t blen = 0;
@@ -1639,41 +1639,41 @@ static rt_sre_match *sre_make_match(rt_sre_pattern *pat, rt_val str_val, const s
 
 static rt_sre_match *sre_match_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sre_match_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sre_match_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 're.Match' object", meth);
-    return (rt_sre_match *)a[0].v.o;
+    return (rt_sre_match *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_sre_pattern *sre_pat_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sre_pattern_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sre_pattern_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 're.Pattern' object", meth);
-    return (rt_sre_pattern *)a[0].v.o;
+    return (rt_sre_pattern *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_sre_scanner *sre_scan_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sre_scanner_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sre_scanner_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_sre.SRE_Scanner' object", meth);
-    return (rt_sre_scanner *)a[0].v.o;
+    return (rt_sre_scanner *)rt_val_obj_ptr(a[0]);
 }
 
 static int64_t sre_resolve_group(const rt_sre_match *m, rt_val key)
 {
     int64_t idx = -1;
-    if (key.tag == RT_T_INT || key.tag == RT_T_BOOL) {
-        idx = key.tag == RT_T_BOOL ? (key.v.b ? 1 : 0) : key.v.i;
-    } else if (key.tag == RT_T_STR) {
+    if (rt_val_is_int(key) || rt_val_is_bool(key)) {
+        idx = rt_val_is_bool(key) ? (rt_val_bval(key) ? 1 : 0) : rt_val_i48(key);
+    } else if (rt_val_is_str(key)) {
         rt_val out;
         if (m->pat->groupindex && rt_dict_lookup(m->pat->groupindex, key, &out)) {
-            idx = out.tag == RT_T_INT ? out.v.i : -1;
+            idx = rt_val_is_int(out) ? rt_val_i48(out) : -1;
         } else {
             rt_fail("IndexError", "no such group");
         }
-    } else if (key.tag == RT_T_OBJ) {
+    } else if (rt_val_is_obj(key)) {
         rt_val out;
-        if (obj_dunder(key, "__index__", NULL, 0, &out) && (out.tag == RT_T_INT || out.tag == RT_T_BOOL)) {
-            idx = out.tag == RT_T_BOOL ? (out.v.b ? 1 : 0) : out.v.i;
+        if (obj_dunder(key, "__index__", NULL, 0, &out) && (rt_val_is_int(out) || rt_val_is_bool(out))) {
+            idx = rt_val_is_bool(out) ? (rt_val_bval(out) ? 1 : 0) : rt_val_i48(out);
         } else {
             rt_fail("IndexError", "no such group");
         }
@@ -1693,9 +1693,9 @@ static rt_val sre_match_slice(const rt_sre_match *m, int64_t idx, rt_val def)
         const unsigned char *bp = NULL;
         int64_t blen = 0;
         rt_val raw = m->string;
-        if (raw.tag == RT_T_OBJ && rt_cls_ops) {
+        if (rt_val_is_obj(raw) && rt_cls_ops) {
             rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTES);
-            if (raw.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTEARRAY);
+            if (rt_val_is_obj(raw)) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTEARRAY);
         }
         if (!by_buf(raw, &bp, &blen)) return def;
         if (s > blen) s = blen;
@@ -1704,10 +1704,10 @@ static rt_val sre_match_slice(const rt_sre_match *m, int64_t idx, rt_val def)
         return by_new(RT_T_BYTES, bp + s, e - s);
     }
     rt_val raw = m->string;
-    if (raw.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_STR);
+    if (rt_val_is_obj(raw) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_STR);
     int64_t bs = m->bmark ? m->bmark[2 * idx] : s;
     int64_t be = m->bmark ? m->bmark[2 * idx + 1] : e;
-    return rt_val_str(make_str(raw.v.s->p + bs, (size_t)(be - bs)));
+    return rt_val_str(make_str(rt_val_str_ptr(raw)->p + bs, (size_t)(be - bs)));
 }
 
 /* ---------- replacement template parsing & expansion (CPython 3.15.3 compatible) ---------- */
@@ -1794,10 +1794,10 @@ static void sre_tmpl_parse(sre_parsed_tmpl *t, const rt_sre_pattern *pat, rt_val
         if (!by_buf(repl, &p, &n))
             rt_fail_fmt("TypeError", "sequence item 0: expected a bytes-like object, %s found", tag_name(repl));
     } else {
-        if (repl.tag != RT_T_STR)
+        if (!rt_val_is_str(repl))
             rt_fail_fmt("TypeError", "sequence item 0: expected str instance, %s found", tag_name(repl));
-        p = (const unsigned char *)repl.v.s->p;
-        n = repl.v.s->len;
+        p = (const unsigned char *)rt_val_str_ptr(repl)->p;
+        n = rt_val_str_ptr(repl)->len;
     }
 
     int has_bs = 0;
@@ -1886,11 +1886,11 @@ static void sre_tmpl_parse(sre_parsed_tmpl *t, const rt_sre_pattern *pat, rt_val
                 }
                 rt_val kstr = rt_val_str(make_str((const char *)(p + name_start), (size_t)name_len));
                 rt_val found;
-                if (!pat->groupindex || !rt_dict_lookup(pat->groupindex, kstr, &found) || found.tag != RT_T_INT) {
+                if (!pat->groupindex || !rt_dict_lookup(pat->groupindex, kstr, &found) || !rt_val_is_int(found)) {
                     sre_tmpl_free(t);
                     rt_fail_fmt("IndexError", "unknown group name '%.*s'", (int)name_len, (const char *)(p + name_start));
                 }
-                gidx = found.v.i;
+                gidx = rt_val_i48(found);
             }
             if (t->lit_len > cur_off) {
                 sre_tmpl_push_part(t, 0, 0, cur_off, t->lit_len - cur_off);
@@ -1997,7 +1997,7 @@ static void sre_tmpl_expand_into(const sre_parsed_tmpl *t, const rt_sre_match *m
             by_buf(t->orig, &bp, &blen);
             sre_buf_put(out, bp, (size_t)blen);
         } else {
-            sre_buf_put(out, (const unsigned char *)t->orig.v.s->p, (size_t)t->orig.v.s->len);
+            sre_buf_put(out, (const unsigned char *)rt_val_str_ptr(t->orig)->p, (size_t)rt_val_str_ptr(t->orig)->len);
         }
         return;
     }
@@ -2014,19 +2014,19 @@ static void sre_tmpl_expand_into(const sre_parsed_tmpl *t, const rt_sre_match *m
                 const unsigned char *bp = NULL;
                 int64_t blen = 0;
                 rt_val raw = m->string;
-                if (raw.tag == RT_T_OBJ && rt_cls_ops) {
+                if (rt_val_is_obj(raw) && rt_cls_ops) {
                     rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTES);
-                    if (raw.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTEARRAY);
+                    if (rt_val_is_obj(raw)) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTEARRAY);
                 }
                 if (by_buf(raw, &bp, &blen) && s <= blen && e <= blen && e > s) {
                     sre_buf_put(out, bp + s, (size_t)(e - s));
                 }
             } else {
                 rt_val raw = m->string;
-                if (raw.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_STR);
+                if (rt_val_is_obj(raw) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_STR);
                 int64_t bs = m->bmark ? m->bmark[2 * g] : s;
                 int64_t be = m->bmark ? m->bmark[2 * g + 1] : e;
-                if (be > bs) sre_buf_put(out, (const unsigned char *)(raw.v.s->p + bs), (size_t)(be - bs));
+                if (be > bs) sre_buf_put(out, (const unsigned char *)(rt_val_str_ptr(raw)->p + bs), (size_t)(be - bs));
             }
         }
     }
@@ -2106,9 +2106,9 @@ static rt_val sre_m_groupdict(rt_val *a, int64_t n)
     rt_dict *gi = m->pat->groupindex;
     if (gi) {
         for (int64_t i = 0; i < gi->nent; i++) {
-            if (gi->ent[i].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(gi->ent[i].key)) continue;
             rt_val iv = gi->ent[i].value;
-            int64_t gidx = iv.tag == RT_T_INT ? iv.v.i : -1;
+            int64_t gidx = rt_val_is_int(iv) ? rt_val_i48(iv) : -1;
             rt_val gval = (gidx >= 0 && gidx <= m->groups) ? sre_match_slice(m, gidx, def) : def;
             rt_dict_set(res, gi->ent[i].key, gval);
         }
@@ -2345,7 +2345,7 @@ static rt_val sre_pat_do_subn(rt_sre_pattern *pat, rt_val repl, rt_val str_val, 
     sre_input in;
     sre_input_init(&in, pat, str_val);
 
-    int is_callable = rt_f3_callable(&repl, 1).v.b ? 1 : 0;
+    int is_callable = rt_val_bval(rt_f3_callable(&repl, 1)) ? 1 : 0;
     sre_parsed_tmpl tmpl;
     memset(&tmpl, 0, sizeof tmpl);
     if (!is_callable) {
@@ -2404,7 +2404,7 @@ static rt_val sre_pat_do_subn(rt_sre_pattern *pat, rt_val repl, rt_val str_val, 
                                 (long long)pieces->len, tag_name(rep));
                 rt_list_append(pieces, by_new(RT_T_BYTES, bp, blen));
             } else {
-                if (rep.tag != RT_T_STR)
+                if (!rt_val_is_str(rep))
                     rt_fail_fmt("TypeError", "sequence item %lld: expected str instance, %s found",
                                 (long long)pieces->len, tag_name(rep));
                 rt_list_append(pieces, rep);
@@ -2443,7 +2443,7 @@ static rt_val sre_pat_do_subn(rt_sre_pattern *pat, rt_val repl, rt_val str_val, 
                 by_buf(it, &bp, &blen);
                 total += (size_t)blen;
             } else {
-                total += (size_t)it.v.s->len;
+                total += (size_t)rt_val_str_ptr(it)->len;
             }
         }
         if (in.is_bytes) {
@@ -2455,12 +2455,12 @@ static rt_val sre_pat_do_subn(rt_sre_pattern *pat, rt_val repl, rt_val str_val, 
                 by_buf(rt_list_item(pieces, i), &bp, &blen);
                 if (blen > 0) { memcpy(b->p + off, bp, (size_t)blen); off += (size_t)blen; }
             }
-            res_val = (rt_val){ RT_T_BYTES, { .by = b } };
+            res_val = rt_val_bytes_val(b);
         } else {
             char *buf = (char *)arena_alloc(total + 1);
             size_t off = 0;
             for (int64_t i = 0; i < pieces->len; i++) {
-                rt_str s = *rt_list_item(pieces, i).v.s;
+                rt_str s = *rt_val_str_ptr(rt_list_item(pieces, i));
                 if (s.len > 0) { memcpy(buf + off, s.p, (size_t)s.len); off += (size_t)s.len; }
             }
             buf[off] = '\0';
@@ -2516,16 +2516,16 @@ static rt_val sre_p_finditer(rt_val *a, int64_t n)
 
 static rt_val sre_fi_iter(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sre_finditer_class))
+    if (n != 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sre_finditer_class))
         rt_fail("TypeError", "descriptor '__iter__' requires a 'callable_iterator' object");
     return a[0];
 }
 
 static rt_val sre_fi_next(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sre_finditer_class))
+    if (n != 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sre_finditer_class))
         rt_fail("TypeError", "descriptor '__next__' requires a 'callable_iterator' object");
-    rt_sre_finditer *it = (rt_sre_finditer *)a[0].v.o;
+    rt_sre_finditer *it = (rt_sre_finditer *)rt_val_obj_ptr(a[0]);
     if (it->done || it->pos > it->endpos) {
         it->done = 1;
         rt_fail("StopIteration", "");
@@ -2642,7 +2642,7 @@ static rt_val sre_p_repr(rt_val *a, int64_t n)
     rt_sre_pattern *pat = sre_pat_self(a, n, "__repr__");
     rt_str pr = rt_val_repr(pat->pattern);
     int64_t show_bytes = pr.len;
-    if (pat->pattern.tag != RT_T_NONE) {
+    if (!rt_val_is_none(pat->pattern)) {
         int64_t cp_cnt = 0;
         for (int64_t i = 0; i < pr.len; ) {
             if (cp_cnt == 200) { show_bytes = i; break; }
@@ -2695,9 +2695,9 @@ static rt_val sre_p_eq(rt_val *a, int64_t n)
 {
     rt_sre_pattern *p1 = sre_pat_self(a, n, "__eq__");
     if (n != 2) rt_fail_fmt("TypeError", "__eq__() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &sre_pattern_class))
+    if (!rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &sre_pattern_class))
         return rt_not_implemented();
-    rt_sre_pattern *p2 = (rt_sre_pattern *)a[1].v.o;
+    rt_sre_pattern *p2 = (rt_sre_pattern *)rt_val_obj_ptr(a[1]);
     if (p1 == p2) return rt_val_bool(1);
     if (p1->flags != p2->flags || p1->is_bytes != p2->is_bytes) return rt_val_bool(0);
     if (p1->code_len != p2->code_len) return rt_val_bool(0);
@@ -2708,7 +2708,7 @@ static rt_val sre_p_eq(rt_val *a, int64_t n)
 static rt_val sre_p_ne(rt_val *a, int64_t n)
 {
     rt_val r = sre_p_eq(a, n);
-    if (r.tag == RT_T_BOOL) return rt_val_bool(!r.v.b);
+    if (rt_val_is_bool(r)) return rt_val_bool(!rt_val_bval(r));
     return r;
 }
 
@@ -2784,16 +2784,16 @@ static rt_val sre_fn_compile(rt_val *a, int64_t n)
     rt_val ig_val = a[5];
 
     int is_bytes = -1;
-    if (pat_val.tag == RT_T_NONE) {
+    if (rt_val_is_none(pat_val)) {
         is_bytes = -1;
-    } else if (pat_val.tag == RT_T_STR) {
+    } else if (rt_val_is_str(pat_val)) {
         is_bytes = 0;
     } else {
         const unsigned char *bp = NULL;
         int64_t blen = 0;
         if (by_buf(pat_val, &bp, &blen)) {
             is_bytes = 1;
-            if (pat_val.tag != RT_T_BYTES) pat_val = by_new(RT_T_BYTES, bp, blen);
+            if (!rt_val_is_bytes(pat_val)) pat_val = by_new(RT_T_BYTES, bp, blen);
         } else {
             rt_fail("TypeError", "first argument must be string or compiled pattern");
         }
@@ -2802,18 +2802,18 @@ static rt_val sre_fn_compile(rt_val *a, int64_t n)
     if (groups < 0 || groups > (int64_t)SRE_MAXGROUPS)
         rt_fail("ValueError", "invalid groups count");
 
-    if (gi_val.tag != RT_T_DICT)
+    if (!rt_val_is_dict(gi_val))
         rt_fail_fmt("TypeError", "compile() argument 'groupindex' must be dict, not %s",
-                    gi_val.tag == RT_T_NONE ? "None" : tag_name(gi_val));
-    if (ig_val.tag != RT_T_TUPLE)
+                    rt_val_is_none(gi_val) ? "None" : tag_name(gi_val));
+    if (!rt_val_is_tuple(ig_val))
         rt_fail_fmt("TypeError", "compile() argument 'indexgroup' must be tuple, not %s",
-                    ig_val.tag == RT_T_NONE ? "None" : tag_name(ig_val));
+                    rt_val_is_none(ig_val) ? "None" : tag_name(ig_val));
 
     /* Copy code sequence into GC-allocated uint32_t array */
     int64_t clen = 0;
     uint32_t *cbuf = NULL;
-    if (code_val.tag == RT_T_LIST) {
-        rt_list *cl = code_val.v.l;
+    if (rt_val_is_list(code_val)) {
+        rt_list *cl = rt_val_list_ptr(code_val);
         clen = cl->len;
         cbuf = (uint32_t *)rt_alloc_atomic((size_t)(clen > 0 ? clen : 1) * sizeof(uint32_t));
         for (int64_t i = 0; i < clen; i++) {
@@ -2821,8 +2821,8 @@ static rt_val sre_fn_compile(rt_val *a, int64_t n)
             if (v < 0 || v > (int64_t)SRE_MAXREPEAT) rt_fail("OverflowError", "SRE code value out of range");
             cbuf[i] = (uint32_t)v;
         }
-    } else if (code_val.tag == RT_T_TUPLE) {
-        rt_tuple *ct = code_val.v.t;
+    } else if (rt_val_is_tuple(code_val)) {
+        rt_tuple *ct = rt_val_tuple_ptr(code_val);
         clen = ct->len;
         cbuf = (uint32_t *)rt_alloc_atomic((size_t)(clen > 0 ? clen : 1) * sizeof(uint32_t));
         for (int64_t i = 0; i < clen; i++) {
@@ -2847,9 +2847,9 @@ static rt_val sre_fn_compile(rt_val *a, int64_t n)
 
     /* Make read-only mappingproxy copy of groupindex */
     rt_dict *gi_copy = rt_dict_new();
-    rt_dict *src_gi = gi_val.v.d;
+    rt_dict *src_gi = rt_val_dict_ptr(gi_val);
     for (int64_t i = 0; i < src_gi->nent; i++) {
-        if (src_gi->ent[i].key.tag == RT_T_DUMMY) continue;
+        if (rt_val_is_dummy(src_gi->ent[i].key)) continue;
         rt_dict_set(gi_copy, src_gi->ent[i].key, src_gi->ent[i].value);
     }
     gi_copy->proxy = 1;
@@ -2860,7 +2860,7 @@ static rt_val sre_fn_compile(rt_val *a, int64_t n)
     pat->groups = groups;
     pat->is_bytes = is_bytes;
     pat->groupindex = gi_copy;
-    pat->indexgroup = ig_val.v.t;
+    pat->indexgroup = rt_val_tuple_ptr(ig_val);
     pat->code = cbuf;
     pat->code_len = (size_t)clen;
     return rt_val_obj(&pat->hdr);
@@ -2869,10 +2869,10 @@ static rt_val sre_fn_compile(rt_val *a, int64_t n)
 static rt_val sre_fn_template(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "template() takes exactly 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sre_pattern_class))
+    if (!rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sre_pattern_class))
         rt_fail("TypeError", "first argument must be a compiled pattern");
     rt_sre_template *t = (rt_sre_template *)rt_obj_new(&sre_template_class, sizeof(rt_sre_template));
-    t->pat = (rt_sre_pattern *)a[0].v.o;
+    t->pat = (rt_sre_pattern *)rt_val_obj_ptr(a[0]);
     t->items = a[1];
     return rt_val_obj(&t->hdr);
 }
@@ -3037,6 +3037,7 @@ static void sre_init_classes(void)
 
     sre_match_defaults[0] = rt_val_int(0);
     sre_match_defaults[1] = rt_val_int(INT64_MAX);
+    rt_gc_add_root(sre_match_defaults, sizeof sre_match_defaults);
     sre_zero_default[0] = rt_val_int(0);
     sre_none_default[0] = rt_val_none();
 

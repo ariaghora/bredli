@@ -14,18 +14,18 @@ static _Noreturn void psub_raise_oserror(int e)
 static char *psub_extract_cstr(rt_val v, const char *what)
 {
     rt_val s = v;
-    if (s.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(s)) {
         rt_val f = rt_val_getattr_default(s, rt_name_c("__fspath__"), rt_val_none());
-        if (f.tag != RT_T_NONE) s = rt_val_call(f, NULL, 0);
+        if (!rt_val_is_none(f)) s = rt_val_call(f, NULL, 0);
     }
     const char *src = NULL;
     int64_t len = 0;
-    if (s.tag == RT_T_STR) {
-        src = s.v.s->p ? s.v.s->p : "";
-        len = s.v.s->len;
+    if (rt_val_is_str(s)) {
+        src = rt_val_str_ptr(s)->p ? rt_val_str_ptr(s)->p : "";
+        len = rt_val_str_ptr(s)->len;
     } else if (RT_BYTES_P(s)) {
-        src = (const char *)s.v.by->p;
-        len = s.v.by->len;
+        src = (const char *)rt_val_bytes_ptr(s)->p;
+        len = rt_val_bytes_ptr(s)->len;
     } else {
         rt_fail_fmt("TypeError", "%s must be str, bytes, or os.PathLike, not %s", what, tag_name(v));
     }
@@ -152,7 +152,7 @@ static rt_val psub_fork_exec(rt_val *a, int64_t n)
     }
 
     char **argv = NULL;
-    if (a[0].tag != RT_T_NONE) {
+    if (!rt_val_is_none(a[0])) {
         argv = psub_extract_str_seq(a[0], "args", NULL);
     } else {
         argv = (char **)rt_alloc(sizeof(char *));
@@ -178,8 +178,8 @@ static rt_val psub_fork_exec(rt_val *a, int64_t n)
         fds_to_keep[i] = (int)fd;
     }
 
-    char *cwd = (a[4].tag != RT_T_NONE) ? psub_extract_cstr(a[4], "cwd") : NULL;
-    char **envp = (a[5].tag != RT_T_NONE) ? psub_extract_str_seq(a[5], "env", NULL) : NULL;
+    char *cwd = (!rt_val_is_none(a[4])) ? psub_extract_cstr(a[4], "cwd") : NULL;
+    char **envp = (!rt_val_is_none(a[5])) ? psub_extract_str_seq(a[5], "env", NULL) : NULL;
 
     int p2cread       = (int)tm_int_arg(a[6]);
     int p2cwrite      = (int)tm_int_arg(a[7]);
@@ -193,10 +193,10 @@ static rt_val psub_fork_exec(rt_val *a, int64_t n)
     int call_setsid   = rt_val_truthy(a[15]);
     int pgid_to_set   = (int)tm_int_arg(a[16]);
 
-    int has_gid = (a[17].tag != RT_T_NONE);
+    int has_gid = (!rt_val_is_none(a[17]));
     gid_t gid_val = has_gid ? (gid_t)tm_int_arg(a[17]) : 0;
 
-    int has_uid = (a[19].tag != RT_T_NONE);
+    int has_uid = (!rt_val_is_none(a[19]));
     uid_t uid_val = has_uid ? (uid_t)tm_int_arg(a[19]) : 0;
 
     int child_umask = (int)tm_int_arg(a[20]);
@@ -302,7 +302,7 @@ static rt_val psub_fork_exec(rt_val *a, int64_t n)
         }
     }
 
-    if (preexec_fn.tag != RT_T_NONE) {
+    if (!rt_val_is_none(preexec_fn)) {
         rt_try t;
         rt_try_push(&t);
         if (RT_SETJMP(t.jb) == 0) {

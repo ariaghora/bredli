@@ -86,15 +86,15 @@ static int arr_find_tc(const char *s, int64_t len)
 
 static rt_array_obj *arr_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &arr_class)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &arr_class)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires an 'array.array' object", meth);
     }
-    return (rt_array_obj *)a[0].v.o;
+    return (rt_array_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static bool arr_is_array(rt_val v)
 {
-    return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &arr_class);
+    return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &arr_class);
 }
 
 static rt_array_obj *arr_alloc_new(int tc, int64_t cap)
@@ -267,8 +267,8 @@ static int64_t arr_utf8_cp_len(const char *s, int64_t byte_len)
 
 static rt_val arr_to_intlike(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG) return v;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v)) return v;
+    if (rt_val_is_obj(v)) {
         if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT)) return v;
         rt_val out;
         if (rt_obj_special(v, "__index__", NULL, 0, &out)) {
@@ -282,33 +282,35 @@ static rt_val arr_to_intlike(rt_val v)
 static int64_t arr_as_index(rt_val v)
 {
     v = arr_to_intlike(v);
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
-    return v.v.i;
+    rt_int out;
+    if (rt_big_to_i64(v, &out)) return out;
+    rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
 }
 
 static int64_t arr_as_signed(rt_val v, int64_t lo, int64_t hi, const char *tname)
 {
     v = arr_to_intlike(v);
-    if (v.tag == RT_T_BIG) {
-        if (v.v.bg->neg) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
+    rt_int x;
+    if (!rt_big_to_i64(v, &x)) {
+        if (rt_val_big_ptr(v)->neg) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
         rt_fail_fmt("OverflowError", "%s is greater than maximum", tname);
     }
-    if (v.v.i < lo) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
-    if (v.v.i > hi) rt_fail_fmt("OverflowError", "%s is greater than maximum", tname);
-    return v.v.i;
+    if (x < lo) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
+    if (x > hi) rt_fail_fmt("OverflowError", "%s is greater than maximum", tname);
+    return x;
 }
 
 static uint64_t arr_as_unsigned(rt_val v, uint64_t hi, const char *tname)
 {
     v = arr_to_intlike(v);
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        if (v.v.i < 0) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
-        if ((uint64_t)v.v.i > hi) rt_fail_fmt("OverflowError", "%s is greater than maximum", tname);
-        return (uint64_t)v.v.i;
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        if (rt_val_i48(v) < 0) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
+        if ((uint64_t)rt_val_i48(v) > hi) rt_fail_fmt("OverflowError", "%s is greater than maximum", tname);
+        return (uint64_t)rt_val_i48(v);
     }
-    if (v.v.bg->neg) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
-    if (v.v.bg->n <= 2) {
-        uint64_t u = (uint64_t)v.v.bg->d[0] | (v.v.bg->n == 2 ? ((uint64_t)v.v.bg->d[1] << 32) : UINT64_C(0));
+    if (rt_val_big_ptr(v)->neg) rt_fail_fmt("OverflowError", "%s is less than minimum", tname);
+    if (rt_val_big_ptr(v)->n <= 2) {
+        uint64_t u = (uint64_t)rt_val_big_ptr(v)->d[0] | (rt_val_big_ptr(v)->n == 2 ? ((uint64_t)rt_val_big_ptr(v)->d[1] << 32) : UINT64_C(0));
         if (u <= hi) return u;
     }
     rt_fail_fmt("OverflowError", "%s is greater than maximum", tname);
@@ -316,16 +318,16 @@ static uint64_t arr_as_unsigned(rt_val v, uint64_t hi, const char *tname)
 
 static double arr_as_double(rt_val v)
 {
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (double)v.v.i;
-    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
-    if (v.tag == RT_T_OBJ) {
-        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_FLOAT)) return v.v.f;
-        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT)) return v.tag == RT_T_BIG ? rt_big_to_double(v) : (double)v.v.i;
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (double)rt_val_i48(v);
+    if (rt_val_is_big(v)) return rt_big_to_double(v);
+    if (rt_val_is_obj(v)) {
+        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_FLOAT)) return rt_val_flt(v);
+        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT)) return rt_val_is_big(v) ? rt_big_to_double(v) : (double)rt_val_i48(v);
         rt_val out;
-        if (rt_obj_special(v, "__float__", NULL, 0, &out) && out.tag == RT_T_FLOAT) return out.v.f;
+        if (rt_obj_special(v, "__float__", NULL, 0, &out) && rt_val_is_float(out)) return rt_val_flt(out);
         if (rt_obj_special(v, "__index__", NULL, 0, &out) && IS_INTLIKE(out)) {
-            return out.tag == RT_T_BIG ? rt_big_to_double(out) : (double)out.v.i;
+            return rt_val_is_big(out) ? rt_big_to_double(out) : (double)rt_val_i48(out);
         }
     }
     rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(v));
@@ -333,21 +335,21 @@ static double arr_as_double(rt_val v)
 
 static void arr_as_complex(rt_val v, double *re, double *im)
 {
-    if (v.tag == RT_T_COMPLEX) {
-        *re = v.v.cx->re;
-        *im = v.v.cx->im;
+    if (rt_val_is_complex(v)) {
+        *re = rt_val_complex_ptr(v)->re;
+        *im = rt_val_complex_ptr(v)->im;
         return;
     }
-    if (v.tag == RT_T_FLOAT || v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG) {
+    if (rt_val_is_float(v) || rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v)) {
         *re = arr_as_double(v);
         *im = 0.0;
         return;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val out;
-        if (rt_obj_special(v, "__complex__", NULL, 0, &out) && out.tag == RT_T_COMPLEX) {
-            *re = out.v.cx->re;
-            *im = out.v.cx->im;
+        if (rt_obj_special(v, "__complex__", NULL, 0, &out) && rt_val_is_complex(out)) {
+            *re = rt_val_complex_ptr(out)->re;
+            *im = rt_val_complex_ptr(out)->im;
             return;
         }
         *re = arr_as_double(v);
@@ -359,15 +361,15 @@ static void arr_as_complex(rt_val v, double *re, double *im)
 
 static uint32_t arr_as_unicode_cp(rt_val v)
 {
-    if (v.tag != RT_T_STR) {
+    if (!rt_val_is_str(v)) {
         rt_fail_fmt("TypeError", "array item must be a unicode character, not %s", tag_name(v));
     }
-    int64_t cplen = arr_utf8_cp_len(v.v.s->p ? v.v.s->p : "", v.v.s->len);
+    int64_t cplen = arr_utf8_cp_len(rt_val_str_ptr(v)->p ? rt_val_str_ptr(v)->p : "", rt_val_str_ptr(v)->len);
     if (cplen != 1) {
         rt_fail_fmt("TypeError", "array item must be a unicode character, not a string of length %lld", (long long)cplen);
     }
     int64_t used = 0;
-    return arr_utf8_decode_one((const unsigned char *)v.v.s->p, v.v.s->len, &used);
+    return arr_utf8_decode_one((const unsigned char *)rt_val_str_ptr(v)->p, rt_val_str_ptr(v)->len, &used);
 }
 
 static void arr_store_elem(rt_array_obj *a, int64_t idx, rt_val v)
@@ -514,7 +516,7 @@ static void arr_append_bytes(rt_array_obj *a, rt_val buf)
     if (!RT_BYTESLIKE_P(buf)) {
         rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(buf));
     }
-    int64_t blen = buf.v.by->len;
+    int64_t blen = rt_val_bytes_ptr(buf)->len;
     int64_t isz = arr_tcs[a->tc].itemsize;
     if (blen % isz != 0) {
         rt_fail("ValueError", "bytes length not a multiple of item size");
@@ -525,10 +527,10 @@ static void arr_append_bytes(rt_array_obj *a, rt_val buf)
     unsigned char *dst = a->data + a->len * isz;
     if (by_strided(buf)) {
         for (int64_t i = 0; i < blen; i++) {
-            dst[i] = buf.v.by->p[i * buf.v.by->stride];
+            dst[i] = rt_val_bytes_ptr(buf)->p[i * rt_val_bytes_ptr(buf)->stride];
         }
     } else {
-        memcpy(dst, buf.v.by->p, (size_t)blen);
+        memcpy(dst, rt_val_bytes_ptr(buf)->p, (size_t)blen);
     }
     a->len += add_items;
 }
@@ -538,11 +540,11 @@ static void arr_append_unicode(rt_array_obj *a, rt_val s)
     if (!arr_tcs[a->tc].is_unicode) {
         rt_fail("ValueError", "fromunicode() may only be called on unicode type arrays");
     }
-    if (s.tag != RT_T_STR) {
+    if (!rt_val_is_str(s)) {
         rt_fail_fmt("TypeError", "fromunicode() argument must be str, not %s", tag_name(s));
     }
-    const unsigned char *p = (const unsigned char *)(s.v.s->p ? s.v.s->p : "");
-    int64_t blen = s.v.s->len;
+    const unsigned char *p = (const unsigned char *)(rt_val_str_ptr(s)->p ? rt_val_str_ptr(s)->p : "");
+    int64_t blen = rt_val_str_ptr(s)->len;
     int64_t add = arr_utf8_cp_len((const char *)p, blen);
     if (add == 0) return;
     arr_reserve(a, a->len + add);
@@ -575,14 +577,14 @@ static void arr_slice_indices(rt_val s0, rt_val s1, rt_val s2, int64_t len,
                               int64_t *out_start, int64_t *out_stop, int64_t *out_step, int64_t *out_slicelen)
 {
     int64_t step = 1;
-    if (s2.tag != RT_T_NONE) {
+    if (!rt_val_is_none(s2)) {
         step = arr_as_index(s2);
         if (step == 0) rt_fail("ValueError", "slice step cannot be zero");
     }
     int64_t def_start = step < 0 ? len - 1 : 0;
     int64_t def_stop = step < 0 ? -1 : len;
     int64_t start, stop;
-    if (s0.tag == RT_T_NONE) {
+    if (rt_val_is_none(s0)) {
         start = def_start;
     } else {
         start = arr_as_index(s0);
@@ -593,7 +595,7 @@ static void arr_slice_indices(rt_val s0, rt_val s1, rt_val s2, int64_t len,
             start = step < 0 ? len - 1 : len;
         }
     }
-    if (s1.tag == RT_T_NONE) {
+    if (rt_val_is_none(s1)) {
         stop = def_stop;
     } else {
         stop = arr_as_index(s1);
@@ -623,17 +625,17 @@ static rt_val arr_construct(rt_val *a, int64_t n)
     if (n < 1 || n > 2) {
         rt_fail_fmt("TypeError", "array() takes at least 1 argument (%lld given)", (long long)n);
     }
-    if (a[0].tag != RT_T_STR) {
+    if (!rt_val_is_str(a[0])) {
         rt_fail_fmt("TypeError", "array() argument 1 must be str, not %s", tag_name(a[0]));
     }
-    int tc = arr_find_tc(a[0].v.s->p ? a[0].v.s->p : "", a[0].v.s->len);
+    int tc = arr_find_tc(rt_val_str_ptr(a[0])->p ? rt_val_str_ptr(a[0])->p : "", rt_val_str_ptr(a[0])->len);
     if (tc < 0) {
         rt_fail("ValueError", "bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, e, f, d, Zf or Zd)");
     }
     rt_array_obj *arr = arr_alloc_new(tc, 0);
     if (n == 2) {
         rt_val init = a[1];
-        if (init.tag == RT_T_STR) {
+        if (rt_val_is_str(init)) {
             if (!arr_tcs[tc].is_unicode) {
                 rt_fail_fmt("TypeError", "cannot use a str to initialize an array with typecode '%s'", arr_tcs[tc].code);
             }
@@ -641,7 +643,7 @@ static rt_val arr_construct(rt_val *a, int64_t n)
         } else if (RT_BYTESLIKE_P(init)) {
             arr_append_bytes(arr, init);
         } else if (arr_is_array(init)) {
-            rt_array_obj *src = (rt_array_obj *)init.v.o;
+            rt_array_obj *src = (rt_array_obj *)rt_val_obj_ptr(init);
             if (src->tc == tc) {
                 if (src->len > 0) {
                     arr_reserve(arr, src->len);
@@ -671,10 +673,10 @@ static rt_val arr_iter_iter(rt_val *a, int64_t n)
 
 static rt_val arr_iter_next(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &arr_iter_class) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &arr_iter_class) {
         rt_fail("TypeError", "expected arrayiterator");
     }
-    rt_arr_iter *it = (rt_arr_iter *)a[0].v.o;
+    rt_arr_iter *it = (rt_arr_iter *)rt_val_obj_ptr(a[0]);
     if (!it->arr || it->index >= it->arr->len) {
         it->arr = NULL;
         rt_fail("StopIteration", "");
@@ -684,10 +686,10 @@ static rt_val arr_iter_next(rt_val *a, int64_t n)
 
 static rt_val arr_iter_len_hint(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &arr_iter_class) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &arr_iter_class) {
         rt_fail("TypeError", "expected arrayiterator");
     }
-    rt_arr_iter *it = (rt_arr_iter *)a[0].v.o;
+    rt_arr_iter *it = (rt_arr_iter *)rt_val_obj_ptr(a[0]);
     if (!it->arr || it->index >= it->arr->len) return rt_val_int(0);
     return rt_val_int(it->arr->len - it->index);
 }
@@ -761,7 +763,7 @@ static rt_val arr_setitem(rt_val *a, int64_t n)
         if (!arr_is_array(a[2])) {
             rt_fail_fmt("TypeError", "can only assign array (not \"%s\") to array slice", tag_name(a[2]));
         }
-        rt_array_obj *src = (rt_array_obj *)a[2].v.o;
+        rt_array_obj *src = (rt_array_obj *)rt_val_obj_ptr(a[2]);
         if (src->tc != arr->tc) {
             rt_fail("TypeError", "bad argument type for built-in operation");
         }
@@ -868,7 +870,7 @@ static rt_val arr_cmp(rt_val *a, int64_t n, int op)
 {
     rt_array_obj *lhs = arr_self(a, n, "cmp");
     if (n != 2 || !arr_is_array(a[1])) return rt_not_implemented();
-    rt_array_obj *rhs = (rt_array_obj *)a[1].v.o;
+    rt_array_obj *rhs = (rt_array_obj *)rt_val_obj_ptr(a[1]);
     if (op == 0 || op == 1) {
         if (lhs->len != rhs->len) return rt_val_bool(op == 1);
         for (int64_t i = 0; i < lhs->len; i++) {
@@ -915,7 +917,7 @@ static rt_val arr_add(rt_val *a, int64_t n)
     if (!arr_is_array(a[1])) {
         rt_fail_fmt("TypeError", "can only append array (not \"%s\") to array", tag_name(a[1]));
     }
-    rt_array_obj *rhs = (rt_array_obj *)a[1].v.o;
+    rt_array_obj *rhs = (rt_array_obj *)rt_val_obj_ptr(a[1]);
     if (lhs->tc != rhs->tc) {
         rt_fail("TypeError", "bad argument type for built-in operation");
     }
@@ -934,7 +936,7 @@ static rt_val arr_iadd(rt_val *a, int64_t n)
     if (!arr_is_array(a[1])) {
         rt_fail_fmt("TypeError", "can only extend array with array (not \"%s\")", tag_name(a[1]));
     }
-    rt_array_obj *rhs = (rt_array_obj *)a[1].v.o;
+    rt_array_obj *rhs = (rt_array_obj *)rt_val_obj_ptr(a[1]);
     if (lhs->tc != rhs->tc) {
         rt_fail("TypeError", "can only extend with array of same kind");
     }
@@ -1005,7 +1007,7 @@ static rt_val arr_extend(rt_val *a, int64_t n)
     rt_array_obj *arr = arr_self(a, n, "extend");
     if (n != 2) rt_fail_fmt("TypeError", "array.extend() takes exactly one argument (%lld given)", (long long)(n - 1));
     if (arr_is_array(a[1])) {
-        rt_array_obj *src = (rt_array_obj *)a[1].v.o;
+        rt_array_obj *src = (rt_array_obj *)rt_val_obj_ptr(a[1]);
         if (src->tc != arr->tc) rt_fail("TypeError", "can only extend with array of same kind");
         int64_t isz = arr_tcs[arr->tc].itemsize;
         int64_t slen = src->len;
@@ -1184,8 +1186,8 @@ static rt_val arr_fromlist(rt_val *a, int64_t n)
 {
     rt_array_obj *arr = arr_self(a, n, "fromlist");
     if (n != 2) rt_fail_fmt("TypeError", "array.fromlist() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (a[1].tag != RT_T_LIST) rt_fail("TypeError", "arg must be list");
-    rt_list *lst = a[1].v.l;
+    if (!rt_val_is_list(a[1])) rt_fail("TypeError", "arg must be list");
+    rt_list *lst = rt_val_list_ptr(a[1]);
     int64_t old_len = arr->len;
     rt_try t;
     rt_try_push(&t);
@@ -1243,11 +1245,11 @@ static rt_val arr_fromfile(rt_val *a, int64_t n)
     rt_val nbytes_v = rt_val_int(count * isz);
     rt_val data = rt_val_call(read_fn, &nbytes_v, 1);
     if (!RT_BYTESLIKE_P(data)) rt_fail("TypeError", "read() didn't return bytes");
-    int64_t got = data.v.by->len;
+    int64_t got = rt_val_bytes_ptr(data)->len;
     int64_t full = got / isz;
     if (full > 0) {
         arr_reserve(arr, arr->len + full);
-        memcpy(arr->data + arr->len * isz, data.v.by->p, (size_t)(full * isz));
+        memcpy(arr->data + arr->len * isz, rt_val_bytes_ptr(data)->p, (size_t)(full * isz));
         arr->len += full;
     }
     if (full < count) {

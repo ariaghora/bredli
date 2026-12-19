@@ -25,8 +25,8 @@ bool by_flat(rt_val v, const unsigned char **p, int64_t *n)
         }
         return false;
     }
-    const rt_bytes *b = v.v.by;
-    int isz = (v.tag == RT_T_MEMVIEW && b->itemsize) ? b->itemsize : 1;
+    const rt_bytes *b = rt_val_bytes_ptr(v);
+    int isz = (rt_val_is_memview(v) && b->itemsize) ? b->itemsize : 1;
     int64_t nbytes = b->len * isz;
     if (!by_strided(v)) { *p = b->p; *n = nbytes; return true; }
     unsigned char *c = rt_alloc_atomic((size_t)nbytes + 1);
@@ -129,16 +129,16 @@ bool by_buf(rt_val v, const unsigned char **p, int64_t *n)
         return false;
     }
     if (by_strided(v)) return false;
-    *p = v.v.by->p;
-    *n = v.v.by->len;
+    *p = rt_val_bytes_ptr(v)->p;
+    *n = rt_val_bytes_ptr(v)->len;
     return true;
 }
 /* o.__bytes__() of a program-class instance (CPython's bytes(o) and the bytes % operator's %s / %b): true when the class has it; *out is
  * its result, which must be a bytes (a bytearray is refused too) */
 bool by_dunder_bytes(rt_val o, rt_val *out)
 {
-    if (o.tag != RT_T_OBJ || !rt_obj_special_nm(o, rt_wk(RT_WK_BYTES), NULL, 0, out)) return false;
-    if (out->tag != RT_T_BYTES) rt_fail_fmt("TypeError", "%s.__bytes__() must return a bytes, not %s", tag_name(o), tag_name(*out));
+    if (!rt_val_is_obj(o) || !rt_obj_special_nm(o, rt_wk(RT_WK_BYTES), NULL, 0, out)) return false;
+    if (!rt_val_is_bytes(*out)) rt_fail_fmt("TypeError", "%s.__bytes__() must return a bytes, not %s", tag_name(o), tag_name(*out));
     return true;
 }
 
@@ -151,10 +151,12 @@ static void by_need(rt_val v, const unsigned char **p, int64_t *n)
 
 static int64_t by_int(rt_val v)
 {
-    if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+    if (rt_val_is_obj(v) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "cannot fit 'int' into an index-sized integer");
     if (!BY_ISINT(v)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
-    return v.v.i;
+    return rt_val_i48(v);
 }
 
 static unsigned char by_byte(rt_val v)
@@ -206,11 +208,11 @@ static void by_repr_raw(const unsigned char *p, int64_t n)
 
 void rt_bytes_repr_sb(rt_val v)
 {
-    if (v.tag == RT_T_BYTES) by_repr_raw(v.v.by->p, v.v.by->len);
-    else if (v.tag == RT_T_BYTEARRAY) { sb_puts("bytearray("); by_repr_raw(v.v.by->p, v.v.by->len); sb_putc(')'); }
+    if (rt_val_is_bytes(v)) by_repr_raw(rt_val_bytes_ptr(v)->p, rt_val_bytes_ptr(v)->len);
+    else if (rt_val_is_bytearray(v)) { sb_puts("bytearray("); by_repr_raw(rt_val_bytes_ptr(v)->p, rt_val_bytes_ptr(v)->len); sb_putc(')'); }
     else {
         char tmp[40];
-        snprintf(tmp, sizeof tmp, "<memory at 0x%llx>", (unsigned long long)(uintptr_t)v.v.by);
+        snprintf(tmp, sizeof tmp, "<memory at 0x%llx>", (unsigned long long)(uintptr_t)rt_val_bytes_ptr(v));
         sb_puts(tmp);
     }
 }
@@ -227,8 +229,8 @@ rt_bool rt_bytes_eq(rt_val a, rt_val b)
 
 int rt_bytes_cmp(rt_val a, rt_val b)
 {
-    int64_t nx = a.v.by->len, ny = b.v.by->len, m = nx < ny ? nx : ny;
-    int c = m ? memcmp(a.v.by->p, b.v.by->p, (size_t)m) : 0;
+    int64_t nx = rt_val_bytes_ptr(a)->len, ny = rt_val_bytes_ptr(b)->len, m = nx < ny ? nx : ny;
+    int c = m ? memcmp(rt_val_bytes_ptr(a)->p, rt_val_bytes_ptr(b)->p, (size_t)m) : 0;
     if (c) return c < 0 ? -1 : 1;
     return nx < ny ? -1 : nx > ny ? 1 : 0;
 }
@@ -260,11 +262,11 @@ rt_val rt_bytes_add(rt_val a, rt_val b)
 
 rt_val rt_bytes_mul(rt_val a, rt_int n)
 {
-    int64_t len = a.v.by->len;
+    int64_t len = rt_val_bytes_ptr(a)->len;
     if (n <= 0 || len == 0) return by_empty(by_rtag(a));
     if (n > BY_MAX / len) rt_fail("MemoryError", "");
     rt_bytes *r = by_alloc(len * n, len * n);
-    for (int64_t k = 0; k < n; k++) memcpy(r->p + k * len, a.v.by->p, (size_t)len);
+    for (int64_t k = 0; k < n; k++) memcpy(r->p + k * len, rt_val_bytes_ptr(a)->p, (size_t)len);
     return by_val(by_rtag(a), r);
 }
 
@@ -294,15 +296,15 @@ rt_val rt_bytearray_iadd(rt_val a, rt_val b)
     const unsigned char *y;
     int64_t ny;
     if (!by_buf(b, &y, &ny)) rt_fail_fmt("TypeError", "can't concat %s to bytearray", tag_name(b));
-    ba_put(a.v.by, y, ny);
+    ba_put(rt_val_bytes_ptr(a), y, ny);
     return a;
 }
 
 static _Noreturn void by_index_fail(rt_val x, rt_val i)
 {
-    if (i.tag == RT_T_BIG) rt_fail("IndexError", "cannot fit 'int' into an index-sized integer");
-    if (x.tag == RT_T_MEMVIEW) rt_fail("TypeError", "memoryview: invalid slice key");
-    rt_fail_fmt("TypeError", "%s indices must be integers or slices, not %s", x.tag == RT_T_BYTES ? "byte" : "bytearray", tag_name(i));
+    if (rt_val_is_big(i)) rt_fail("IndexError", "cannot fit 'int' into an index-sized integer");
+    if (rt_val_is_memview(x)) rt_fail("TypeError", "memoryview: invalid slice key");
+    rt_fail_fmt("TypeError", "%s indices must be integers or slices, not %s", rt_val_is_bytes(x) ? "byte" : "bytearray", tag_name(i));
 }
 
 static rt_val mv_read_elem(const rt_bytes *mv, int64_t idx)
@@ -340,36 +342,36 @@ static int mv_fmt_itemsize(char fc)
 rt_val rt_bytes_getitem(rt_val x, rt_val i)
 {
     if (!BY_ISINT(i)) by_index_fail(x, i);
-    int64_t k = i.v.i;
-    if (!index_ok(&k, x.v.by->len)) {
-        rt_fail("IndexError", x.tag == RT_T_BYTES ? "index out of range" : x.tag == RT_T_BYTEARRAY ? "bytearray index out of range" : "index out of bounds on dimension 1");
+    int64_t k = rt_val_i48(i);
+    if (!index_ok(&k, rt_val_bytes_ptr(x)->len)) {
+        rt_fail("IndexError", rt_val_is_bytes(x) ? "index out of range" : rt_val_is_bytearray(x) ? "bytearray index out of range" : "index out of bounds on dimension 1");
     }
-    if (x.tag == RT_T_MEMVIEW) return mv_read_elem(x.v.by, k);
-    return rt_val_int(x.v.by->p[k]);
+    if (rt_val_is_memview(x)) return mv_read_elem(rt_val_bytes_ptr(x), k);
+    return rt_val_int(rt_val_bytes_ptr(x)->p[k]);
 }
 
 void rt_bytes_setitem(rt_val x, rt_val i, rt_val v)
 {
-    if (x.tag == RT_T_BYTES) rt_fail("TypeError", "'bytes' object does not support item assignment");
-    if (x.tag == RT_T_MEMVIEW && x.v.by->ro) rt_fail("TypeError", "cannot modify read-only memory");
+    if (rt_val_is_bytes(x)) rt_fail("TypeError", "'bytes' object does not support item assignment");
+    if (rt_val_is_memview(x) && rt_val_bytes_ptr(x)->ro) rt_fail("TypeError", "cannot modify read-only memory");
     if (!BY_ISINT(i)) by_index_fail(x, i);
-    int64_t k = i.v.i;
-    if (!index_ok(&k, x.v.by->len)) rt_fail("IndexError", x.tag == RT_T_BYTEARRAY ? "bytearray index out of range" : "index out of bounds on dimension 1");
-    if (x.tag == RT_T_MEMVIEW) {
-        if (!BY_ISINT(v) && v.tag != RT_T_BIG) rt_fail("TypeError", "memoryview: invalid type for format 'B'");
-        if (v.tag == RT_T_BIG || v.v.i < 0 || v.v.i > 255) rt_fail("ValueError", "memoryview: invalid value for format 'B'");
-        x.v.by->p[k * x.v.by->stride] = (unsigned char)v.v.i;
+    int64_t k = rt_val_i48(i);
+    if (!index_ok(&k, rt_val_bytes_ptr(x)->len)) rt_fail("IndexError", rt_val_is_bytearray(x) ? "bytearray index out of range" : "index out of bounds on dimension 1");
+    if (rt_val_is_memview(x)) {
+        if (!BY_ISINT(v) && !rt_val_is_big(v)) rt_fail("TypeError", "memoryview: invalid type for format 'B'");
+        if (rt_val_is_big(v) || rt_val_i48(v) < 0 || rt_val_i48(v) > 255) rt_fail("ValueError", "memoryview: invalid value for format 'B'");
+        rt_val_bytes_ptr(x)->p[k * rt_val_bytes_ptr(x)->stride] = (unsigned char)rt_val_i48(v);
         return;
     }
-    x.v.by->p[k] = by_byte(v);
+    rt_val_bytes_ptr(x)->p[k] = by_byte(v);
 }
 
 void rt_bytes_delitem(rt_val x, rt_val i)
 {
-    if (x.tag != RT_T_BYTEARRAY) rt_fail_fmt("TypeError", "'%s' object %s support item deletion", tag_name(x), BY_ISINT(i) ? "doesn't" : "does not");
+    if (!rt_val_is_bytearray(x)) rt_fail_fmt("TypeError", "'%s' object %s support item deletion", tag_name(x), BY_ISINT(i) ? "doesn't" : "does not");
     if (!BY_ISINT(i)) by_index_fail(x, i);
-    rt_bytes *b = x.v.by;
-    int64_t k = i.v.i;
+    rt_bytes *b = rt_val_bytes_ptr(x);
+    int64_t k = rt_val_i48(i);
     if (!index_ok(&k, b->len)) rt_fail("IndexError", "bytearray index out of range");
     memmove(b->p + k, b->p + k + 1, (size_t)(b->len - k - 1));
     b->len--;
@@ -379,8 +381,8 @@ void rt_bytes_delitem(rt_val x, rt_val i)
  * `b[1:3] = b` is safe. A bytearray grows or shrinks for a step of 1; an extended slice needs the same size (or an empty v, which deletes). */
 void rt_bytes_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v, bool del)
 {
-    rt_bytes *s = x.v.by;
-    if (x.tag == RT_T_MEMVIEW) {
+    rt_bytes *s = rt_val_bytes_ptr(x);
+    if (rt_val_is_memview(x)) {
         if (s->ro) rt_fail("TypeError", "cannot modify read-only memory");
         if (del) rt_fail("TypeError", "cannot delete memory");
     }
@@ -395,14 +397,14 @@ void rt_bytes_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v, bool de
     int64_t ns = 0;
     if (!del) {
         const unsigned char *sp;
-        if (x.tag == RT_T_MEMVIEW ? by_flat(v, &sp, &ns) : by_buf(v, &sp, &ns)) {
+        if (rt_val_is_memview(x) ? by_flat(v, &sp, &ns) : by_buf(v, &sp, &ns)) {
             src = rt_alloc_atomic((size_t)ns + 1);
             if (ns) memcpy(src, sp, (size_t)ns);
         } else {
-            if (x.tag == RT_T_MEMVIEW) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(v));
+            if (rt_val_is_memview(x)) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(v));
 
-            if (IS_NUM(v) || v.tag == RT_T_STR) rt_fail("TypeError", "can assign only bytes, buffers, or iterables of ints in range(0, 256)");
-            if (v.tag == RT_T_NONE) rt_fail("TypeError", "cannot convert 'NoneType' object to bytearray");
+            if (IS_NUM(v) || rt_val_is_str(v)) rt_fail("TypeError", "can assign only bytes, buffers, or iterables of ints in range(0, 256)");
+            if (rt_val_is_none(v)) rt_fail("TypeError", "cannot convert 'NoneType' object to bytearray");
             rt_list *l = rt_list_new();
             rt_list_extend(l, v);
             ns = l->len;
@@ -410,7 +412,7 @@ void rt_bytes_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v, bool de
             for (int64_t k = 0; k < ns; k++) src[k] = by_byte(rt_list_item(l, k));
         }
     }
-    if (x.tag == RT_T_MEMVIEW) {
+    if (rt_val_is_memview(x)) {
         if (ns != cnt) rt_fail("ValueError", "memoryview assignment: lvalue and rvalue have different structures");
         for (int64_t k = 0; k < cnt; k++) s->p[(start + k * step) * s->stride] = src[k];
         return;
@@ -446,11 +448,11 @@ void rt_bytes_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v, bool de
 
 rt_val rt_bytes_slice(rt_val x, rt_bool ha, rt_int a, rt_bool hb, rt_int b, rt_bool hc, rt_int c)
 {
-    const rt_bytes *s = x.v.by;
+    const rt_bytes *s = rt_val_bytes_ptr(x);
     int64_t start, step;
     int64_t cnt = slice_adjust(s->len, ha, a, hb, b, hc, c, &start, &step);
     if (cnt < 0) cnt = 0;
-    if (x.tag == RT_T_MEMVIEW) {
+    if (rt_val_is_memview(x)) {
 
         rt_bytes *v = rt_alloc_kind(sizeof *v, RT_GCK_BYTES);
         v->len = cnt;
@@ -486,10 +488,10 @@ static int64_t by_search(const unsigned char *h, int64_t start, int64_t end, con
 
 static void by_needle(rt_val v, unsigned char *one, const unsigned char **p, int64_t *n)
 {
-    if (v.tag == RT_T_BIG) rt_fail("ValueError", "byte must be in range(0, 256)");
+    if (rt_val_is_big(v)) rt_fail("ValueError", "byte must be in range(0, 256)");
     if (BY_ISINT(v)) {
-        if (v.v.i < 0 || v.v.i > 255) rt_fail("ValueError", "byte must be in range(0, 256)");
-        *one = (unsigned char)v.v.i;
+        if (rt_val_i48(v) < 0 || rt_val_i48(v) > 255) rt_fail("ValueError", "byte must be in range(0, 256)");
+        *one = (unsigned char)rt_val_i48(v);
         *p = one;
         *n = 1;
         return;
@@ -499,22 +501,22 @@ static void by_needle(rt_val v, unsigned char *one, const unsigned char **p, int
 
 rt_bool rt_bytes_contains(rt_val c, rt_val item)
 {
-    if (c.tag == RT_T_MEMVIEW) {                    /* CPython compares the item with each element: no substring search and no range error */
-        for (int64_t i = 0; i < c.v.by->len; i++) if (rt_val_eq(rt_val_int(c.v.by->p[i * c.v.by->stride]), item)) return true;
+    if (rt_val_is_memview(c)) {                    /* CPython compares the item with each element: no substring search and no range error */
+        for (int64_t i = 0; i < rt_val_bytes_ptr(c)->len; i++) if (rt_val_eq(rt_val_int(rt_val_bytes_ptr(c)->p[i * rt_val_bytes_ptr(c)->stride]), item)) return true;
         return false;
     }
     unsigned char one;
     const unsigned char *s;
     int64_t sn;
     by_needle(item, &one, &s, &sn);
-    return by_search(c.v.by->p, 0, c.v.by->len, s, sn, false) >= 0;
+    return by_search(rt_val_bytes_ptr(c)->p, 0, rt_val_bytes_ptr(c)->len, s, sn, false) >= 0;
 }
 
 rt_iter rt_bytes_iter(rt_val x)
 {
     rt_iter it = iter_blank(RT_IT_BYTES);
-    it.u.by = x.v.by;
-    it.step = x.tag == RT_T_MEMVIEW ? x.v.by->stride : 1;
+    it.u.by = rt_val_bytes_ptr(x);
+    it.step = rt_val_is_memview(x) ? rt_val_bytes_ptr(x)->stride : 1;
     return it;
 }
 
@@ -607,9 +609,9 @@ static bool by_norm(rt_str s, char *out, size_t cap)
 
 int by_codec(rt_val enc, const char *who, const char **canon)
 {
-    if (enc.tag == RT_T_NONE) { *canon = "utf-8"; return CK_UTF8; }
-    if (enc.tag != RT_T_STR) rt_fail_fmt("TypeError", "%s() argument 'encoding' must be str, not %s", who, tag_name(enc));
-    rt_str s = *enc.v.s;
+    if (rt_val_is_none(enc)) { *canon = "utf-8"; return CK_UTF8; }
+    if (!rt_val_is_str(enc)) rt_fail_fmt("TypeError", "%s() argument 'encoding' must be str, not %s", who, tag_name(enc));
+    rt_str s = *rt_val_str_ptr(enc);
     char norm[64];
     int ckind = 0, carg = 0;
     const char *cname = NULL;
@@ -631,9 +633,9 @@ int by_codec(rt_val enc, const char *who, const char **canon)
 
 int by_handler(rt_val e, const char *who)
 {
-    if (e.tag == RT_T_NONE) return EH_STRICT;
-    if (e.tag != RT_T_STR) rt_fail_fmt("TypeError", "%s() argument 'errors' must be str, not %s", who, tag_name(e));
-    rt_str s = *e.v.s;
+    if (rt_val_is_none(e)) return EH_STRICT;
+    if (!rt_val_is_str(e)) rt_fail_fmt("TypeError", "%s() argument 'errors' must be str, not %s", who, tag_name(e));
+    rt_str s = *rt_val_str_ptr(e);
     static const struct { const char *name; int kind; } tab[] = {
         { "strict", EH_STRICT }, { "ignore", EH_IGNORE }, { "replace", EH_REPLACE }, { "backslashreplace", EH_BACKSLASH },
         { "xmlcharrefreplace", EH_XML }, { "surrogateescape", EH_SURROGATEESCAPE }, { "surrogatepass", EH_SURROGATEPASS },
@@ -645,7 +647,7 @@ int by_handler(rt_val e, const char *who)
 
 _Noreturn void by_unknown_handler(rt_val e)
 {
-    rt_fail_fmt("LookupError", "unknown error handler name '%.*s'", (int)e.v.s->len, e.v.s->p);
+    rt_fail_fmt("LookupError", "unknown error handler name '%.*s'", (int)rt_val_str_ptr(e)->len, rt_val_str_ptr(e)->p);
 }
 
 static void by_cp_escape(char *buf, uint32_t cp)       /* buf: at least 16 bytes */
@@ -1068,13 +1070,13 @@ static unsigned char by_upper(unsigned char c) { return by_islower(c) ? (unsigne
 static void by_range(rt_val *args, int64_t nargs, int64_t first, int64_t len, int64_t *start, int64_t *end)
 {
     int64_t s = 0, e = len;
-    if (nargs > first && args[first].tag != RT_T_NONE) {
-        if (!BY_ISINT(args[first]) && args[first].tag != RT_T_BIG) rt_fail("TypeError", "slice indices must be integers or None or have an __index__ method");
-        s = args[first].tag == RT_T_BIG ? (rt_big_cmp(args[first], rt_val_int(0)) < 0 ? INT64_MIN / 2 : INT64_MAX / 2) : args[first].v.i;
+    if (nargs > first && !rt_val_is_none(args[first])) {
+        if (!BY_ISINT(args[first]) && !rt_val_is_big(args[first])) rt_fail("TypeError", "slice indices must be integers or None or have an __index__ method");
+        s = rt_val_is_big(args[first]) ? (rt_big_cmp(args[first], rt_val_int(0)) < 0 ? INT64_MIN / 2 : INT64_MAX / 2) : rt_val_i48(args[first]);
     }
-    if (nargs > first + 1 && args[first + 1].tag != RT_T_NONE) {
-        if (!BY_ISINT(args[first + 1]) && args[first + 1].tag != RT_T_BIG) rt_fail("TypeError", "slice indices must be integers or None or have an __index__ method");
-        e = args[first + 1].tag == RT_T_BIG ? (rt_big_cmp(args[first + 1], rt_val_int(0)) < 0 ? INT64_MIN / 2 : INT64_MAX / 2) : args[first + 1].v.i;
+    if (nargs > first + 1 && !rt_val_is_none(args[first + 1])) {
+        if (!BY_ISINT(args[first + 1]) && !rt_val_is_big(args[first + 1])) rt_fail("TypeError", "slice indices must be integers or None or have an __index__ method");
+        e = rt_val_is_big(args[first + 1]) ? (rt_big_cmp(args[first + 1], rt_val_int(0)) < 0 ? INT64_MIN / 2 : INT64_MAX / 2) : rt_val_i48(args[first + 1]);
     }
     if (e > len) e = len;
     else if (e < 0) { e += len; if (e < 0) e = 0; }
@@ -1090,11 +1092,11 @@ static rt_val by_find_family(rt_val recv, const char *name, rt_val *args, int64_
     unsigned char one;
     const unsigned char *s;
     int64_t sn, st, en;
-    if (args[0].tag != RT_T_BIG && !BY_ISINT(args[0]) && !RT_BYTESLIKE_P(args[0])) {
+    if (!rt_val_is_big(args[0]) && !BY_ISINT(args[0]) && !RT_BYTESLIKE_P(args[0])) {
         rt_fail_fmt("TypeError", "argument should be integer or bytes-like object, not '%s'", tag_name(args[0]));
     }
     by_needle(args[0], &one, &s, &sn);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     by_range(args, nargs, 1, b->len, &st, &en);
     if (mode == 4) {
         if (en - st < sn) return rt_val_int(0);
@@ -1123,14 +1125,14 @@ static bool by_tail(const rt_bytes *b, rt_val pre, int64_t st, int64_t en, bool 
 static rt_val by_startswith(rt_val recv, const char *name, rt_val *args, int64_t nargs, bool at_end)
 {
     by_argc(name, nargs, 1, 3);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     int64_t st, en;
     by_range(args, nargs, 1, b->len, &st, &en);
-    if (args[0].tag == RT_T_TUPLE) {
-        for (int64_t k = 0; k < args[0].v.t->len; k++) {
+    if (rt_val_is_tuple(args[0])) {
+        for (int64_t k = 0; k < rt_val_tuple_ptr(args[0])->len; k++) {
             const unsigned char *ps;
             int64_t pn;
-            rt_val item = args[0].v.t->items[k];
+            rt_val item = rt_val_tuple_ptr(args[0])->items[k];
             if (!by_strided(item) && !by_buf(item, &ps, &pn)) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(item));
             if (by_tail(b, item, st, en, at_end, name)) return rt_val_bool(1);
         }
@@ -1142,13 +1144,13 @@ static rt_val by_startswith(rt_val recv, const char *name, rt_val *args, int64_t
 static rt_val by_split(rt_val recv, const char *name, rt_val *args, int64_t nargs, bool rev)
 {
     by_argc(name, nargs, 0, 2);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     int tag = by_rtag(recv);
-    int64_t maxcount = nargs > 1 && args[1].tag != RT_T_NONE ? by_int(args[1]) : -1;
+    int64_t maxcount = nargs > 1 && !rt_val_is_none(args[1]) ? by_int(args[1]) : -1;
     if (maxcount < 0) maxcount = INT64_MAX;
     const unsigned char *s = NULL;
     int64_t sn = 0, n = b->len;
-    bool ws = nargs == 0 || args[0].tag == RT_T_NONE;
+    bool ws = nargs == 0 || rt_val_is_none(args[0]);
     if (!ws) {
         by_need(args[0], &s, &sn);
         if (sn == 0) rt_fail("ValueError", "empty separator");
@@ -1210,8 +1212,8 @@ static rt_val by_split(rt_val recv, const char *name, rt_val *args, int64_t narg
 static rt_val by_splitlines(rt_val recv, rt_val *args, int64_t nargs)
 {
     by_argc("splitlines", nargs, 0, 1);
-    bool keep = nargs > 0 && args[0].tag != RT_T_NONE && rt_val_truthy(args[0]);
-    const rt_bytes *b = recv.v.by;
+    bool keep = nargs > 0 && !rt_val_is_none(args[0]) && rt_val_truthy(args[0]);
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     int tag = by_rtag(recv);
     rt_list *l = rt_list_new();
     int64_t n = b->len, i = 0;
@@ -1232,10 +1234,10 @@ static rt_val by_splitlines(rt_val recv, rt_val *args, int64_t nargs)
 static rt_val by_strip(rt_val recv, const char *name, rt_val *args, int64_t nargs, int mode)   /* mode bit 1: left, bit 2: right */
 {
     by_argc(name, nargs, 0, 1);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     const unsigned char *cs = NULL;
     int64_t cn = 0;
-    bool ws = nargs == 0 || args[0].tag == RT_T_NONE;
+    bool ws = nargs == 0 || rt_val_is_none(args[0]);
     if (!ws) by_need(args[0], &cs, &cn);
     int64_t i = 0, j = b->len;
     if (mode & 1) while (i < j && (ws ? by_isspace(b->p[i]) : (cn > 0 && memchr(cs, b->p[i], (size_t)cn) != NULL))) i++;
@@ -1246,9 +1248,9 @@ static rt_val by_strip(rt_val recv, const char *name, rt_val *args, int64_t narg
 static rt_val by_join(rt_val recv, rt_val *args, int64_t nargs)
 {
     by_argc("join", nargs, 1, 1);
-    if (IS_NUM(args[0]) || args[0].tag == RT_T_NONE) rt_fail("TypeError", "can only join an iterable");
-    rt_list *l = rt_val_to_list(args[0]).v.l;
-    const rt_bytes *sep = recv.v.by;
+    if (IS_NUM(args[0]) || rt_val_is_none(args[0])) rt_fail("TypeError", "can only join an iterable");
+    rt_list *l = rt_val_list_ptr(rt_val_to_list(args[0]));
+    const rt_bytes *sep = rt_val_bytes_ptr(recv);
     int64_t total = 0;
     for (int64_t k = 0; k < l->len; k++) {
         const unsigned char *p;
@@ -1264,7 +1266,7 @@ static rt_val by_join(rt_val recv, rt_val *args, int64_t nargs)
     int64_t o = 0;
     for (int64_t k = 0; k < l->len; k++) {
         if (k > 0 && sep->len) { memcpy(r->p + o, sep->p, (size_t)sep->len); o += sep->len; }
-        const rt_bytes *it = rt_list_item(l, k).v.by;
+        const rt_bytes *it = rt_val_bytes_ptr(rt_list_item(l, k));
         if (it->len) { memcpy(r->p + o, it->p, (size_t)it->len); o += it->len; }
     }
     return by_val(by_rtag(recv), r);
@@ -1277,7 +1279,7 @@ static rt_val by_partition(rt_val recv, const char *name, rt_val *args, int64_t 
     int64_t sn;
     by_need(args[0], &s, &sn);
     if (sn == 0) rt_fail("ValueError", "empty separator");
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     int tag = by_rtag(recv);
     int64_t k = by_search(b->p, 0, b->len, s, sn, rev);
     rt_tuple *t = rt_tuple_new(3);
@@ -1301,7 +1303,7 @@ static rt_val by_replace(rt_val recv, rt_val *args, int64_t nargs)
     by_need(args[0], &o, &on);
     by_need(args[1], &nw, &nn);
     int64_t count = nargs > 2 ? by_int(args[2]) : -1, done = 0, i = 0;
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     size_t mark = g_sb.len;
     if (on == 0) {
         for (i = 0; i <= b->len; i++) {
@@ -1323,14 +1325,14 @@ static rt_val by_replace(rt_val recv, rt_val *args, int64_t nargs)
 static rt_val by_translate(rt_val recv, rt_val *args, int64_t nargs)
 {
     by_argc("translate", nargs, 1, 2);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     const unsigned char *tab = NULL, *del = NULL;
     int64_t tn = 0, dn = 0;
-    if (args[0].tag != RT_T_NONE) {
+    if (!rt_val_is_none(args[0])) {
         by_need(args[0], &tab, &tn);
         if (tn != 256) rt_fail("ValueError", "translation table must be 256 characters long");
     }
-    if (nargs > 1 && args[1].tag != RT_T_NONE) by_need(args[1], &del, &dn);
+    if (nargs > 1 && !rt_val_is_none(args[1])) by_need(args[1], &del, &dn);
     size_t mark = g_sb.len;
     for (int64_t i = 0; i < b->len; i++) {
         unsigned char c = b->p[i];
@@ -1345,10 +1347,10 @@ static rt_val by_hex_m(const unsigned char *p, int64_t n, rt_val *args, int64_t 
     by_argc("hex", nargs, 0, 2);
     char sepc = 0;
     int64_t bps = 1;
-    if (nargs > 0 && args[0].tag != RT_T_NONE) {
+    if (nargs > 0 && !rt_val_is_none(args[0])) {
         const unsigned char *sp;
         int64_t sl;
-        if (args[0].tag == RT_T_STR) { sp = (const unsigned char *)args[0].v.s->p; sl = args[0].v.s->len; }
+        if (rt_val_is_str(args[0])) { sp = (const unsigned char *)rt_val_str_ptr(args[0])->p; sl = rt_val_str_ptr(args[0])->len; }
         else if (!by_buf(args[0], &sp, &sl)) rt_fail("TypeError", "sep must be str or bytes.");
         if (sl != 1) rt_fail("ValueError", "sep must be length 1.");
         if (sp[0] > 127) rt_fail("ValueError", "sep must be ASCII.");
@@ -1366,7 +1368,7 @@ static rt_val by_hex_m(const unsigned char *p, int64_t n, rt_val *args, int64_t 
 static rt_val by_map(rt_val recv, const char *name, int64_t nargs, int mode)      /* 0 lower 1 upper 2 swapcase 3 capitalize 4 title */
 {
     by_argc(name, nargs, 0, 0);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     rt_bytes *r = by_alloc(b->len, b->len);
     bool prev = false;
     for (int64_t i = 0; i < b->len; i++) {
@@ -1390,7 +1392,7 @@ static rt_val by_map(rt_val recv, const char *name, int64_t nargs, int mode)    
 static rt_val by_is(rt_val recv, const char *name, int64_t nargs, int mode)
 {
     by_argc(name, nargs, 0, 0);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     if (mode == 2) {
         for (int64_t i = 0; i < b->len; i++) if (b->p[i] >= 0x80) return rt_val_bool(0);
         return rt_val_bool(1);
@@ -1427,7 +1429,7 @@ static rt_val by_pad(rt_val recv, const char *name, rt_val *args, int64_t nargs,
         if (!RT_BYTES_P(args[1]) || !by_buf(args[1], &p, &n) || n != 1) rt_fail_fmt("TypeError", "%s() argument 2 must be a byte string of length 1, not %s", name, tag_name(args[1]));
         fill = p[0];
     }
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     if (w <= b->len) return by_new(by_rtag(recv), b->p, b->len);
     if (w > BY_MAX) rt_fail("MemoryError", "");
     int64_t marg = w - b->len, left = mode == 0 ? 0 : mode == 1 ? marg : marg / 2 + (marg & w & 1);
@@ -1441,7 +1443,7 @@ static rt_val by_zfill(rt_val recv, rt_val *args, int64_t nargs)
 {
     by_argc("zfill", nargs, 1, 1);
     int64_t w = by_int(args[0]);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     if (w <= b->len) return by_new(by_rtag(recv), b->p, b->len);
     if (w > BY_MAX) rt_fail("MemoryError", "");
     int64_t fill = w - b->len;
@@ -1456,8 +1458,8 @@ static rt_val by_zfill(rt_val recv, rt_val *args, int64_t nargs)
 static rt_val by_expandtabs(rt_val recv, rt_val *args, int64_t nargs)
 {
     by_argc("expandtabs", nargs, 0, 1);
-    int64_t tab = nargs > 0 && args[0].tag != RT_T_NONE ? by_int(args[0]) : 8, col = 0;
-    const rt_bytes *b = recv.v.by;
+    int64_t tab = nargs > 0 && !rt_val_is_none(args[0]) ? by_int(args[0]) : 8, col = 0;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     size_t mark = g_sb.len;
     for (int64_t i = 0; i < b->len; i++) {
         unsigned char c = b->p[i];
@@ -1483,7 +1485,7 @@ static rt_val by_affix(rt_val recv, const char *name, rt_val *args, int64_t narg
     const unsigned char *s;
     int64_t sn;
     by_need(args[0], &s, &sn);
-    const rt_bytes *b = recv.v.by;
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
     int64_t from = 0, to = b->len;
     if (sn <= b->len && sn > 0) {
         if (!suffix && memcmp(b->p, s, (size_t)sn) == 0) from = sn;
@@ -1503,9 +1505,9 @@ static int by_hexval(unsigned char c)
 static rt_val by_fromhex(int tag, rt_val *args, int64_t nargs)
 {
     by_argc("fromhex", nargs, 1, 1);
-    if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "fromhex() argument must be str, not %s", tag_name(args[0]));
-    const unsigned char *p = (const unsigned char *)args[0].v.s->p;
-    int64_t n = args[0].v.s->len, i = 0;
+    if (!rt_val_is_str(args[0])) rt_fail_fmt("TypeError", "fromhex() argument must be str, not %s", tag_name(args[0]));
+    const unsigned char *p = (const unsigned char *)rt_val_str_ptr(args[0])->p;
+    int64_t n = rt_val_str_ptr(args[0])->len, i = 0;
     size_t mark = g_sb.len;
     while (i < n) {
         unsigned char c = p[i];
@@ -1538,7 +1540,7 @@ static rt_val by_maketrans(rt_val *args, int64_t nargs)
 
 static rt_val ba_method(rt_val recv, const char *name, rt_val *args, int64_t nargs, bool *found)
 {
-    rt_bytes *b = recv.v.by;
+    rt_bytes *b = rt_val_bytes_ptr(recv);
     *found = true;
     if (BYM("append")) {
         by_argc(name, nargs, 1, 1);
@@ -1554,7 +1556,7 @@ static rt_val ba_method(rt_val recv, const char *name, rt_val *args, int64_t nar
         int64_t n;
         if (by_buf(args[0], &p, &n)) { ba_put(b, p, n); return rt_val_none(); }
         if (by_strided(args[0])) rt_fail("TypeError", "can't set bytearray slice from memoryview");     /* CPython's text, odd as it is */
-        switch (args[0].tag) {
+        switch (rt_val_tag(args[0])) {
         case RT_T_LIST: case RT_T_TUPLE: case RT_T_STR: case RT_T_DICT: case RT_T_VIEW: case RT_T_SET: case RT_T_RANGE: case RT_T_OBJ: break;
         default: rt_fail_fmt("TypeError", "can't extend bytearray with %s", tag_name(args[0]));
         }
@@ -1612,19 +1614,19 @@ static rt_val ba_method(rt_val recv, const char *name, rt_val *args, int64_t nar
     if (BYM("take_bytes")) {
         by_argc(name, nargs, 0, 1);
         int64_t k = b->len;
-        if (nargs == 1 && args[0].tag != RT_T_NONE) {
+        if (nargs == 1 && !rt_val_is_none(args[0])) {
             rt_val nv = args[0];
-            if (nv.tag == RT_T_OBJ) {
+            if (rt_val_is_obj(nv)) {
                 rt_val idx;
-                if (obj_dunder(nv, "__index__", NULL, 0, &idx) && (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL || idx.tag == RT_T_BIG)) nv = idx;
+                if (obj_dunder(nv, "__index__", NULL, 0, &idx) && (rt_val_is_int(idx) || rt_val_is_bool(idx) || rt_val_is_big(idx))) nv = idx;
                 else if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&nv, RT_T_INT)) { /* int subclass */ }
             }
-            if (nv.tag == RT_T_BIG) {
+            if (rt_val_is_big(nv)) {
                 rt_str ns = rt_val_to_str(nv);
                 rt_fail_fmt("IndexError", "can't take %.*s bytes outside size %lld", (int)ns.len, ns.p, (long long)b->len);
             }
             if (!BY_ISINT(nv)) rt_fail("TypeError", "n must be an integer or None");
-            int64_t req = nv.tag == RT_T_BOOL ? (nv.v.b ? 1 : 0) : nv.v.i;
+            int64_t req = rt_val_is_bool(nv) ? (rt_val_bval(nv) ? 1 : 0) : rt_val_i48(nv);
             k = req < 0 ? b->len + req : req;
         }
         if (k < 0 || k > b->len) {
@@ -1648,8 +1650,8 @@ static rt_val ba_method(rt_val recv, const char *name, rt_val *args, int64_t nar
 
 rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t nargs)
 {
-    const rt_bytes *b = recv.v.by;
-    if (recv.tag == RT_T_MEMVIEW) {
+    const rt_bytes *b = rt_val_bytes_ptr(recv);
+    if (rt_val_is_memview(recv)) {
         const unsigned char *fp;
         int64_t fn;
         by_flat(recv, &fp, &fn);
@@ -1657,9 +1659,9 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
         if (BYM("hex")) return by_hex_m(fp, fn, args, nargs);
         if (BYM("release")) {
             by_argc(name, nargs, 0, 0);
-            if (recv.v.by->owner) {
-                recv.v.by->owner->exports--;
-                recv.v.by->owner = NULL;
+            if (rt_val_bytes_ptr(recv)->owner) {
+                rt_val_bytes_ptr(recv)->owner->exports--;
+                rt_val_bytes_ptr(recv)->owner = NULL;
             }
             return rt_val_none();
         }
@@ -1671,10 +1673,10 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
         }
         if (BYM("cast")) {
             by_argc(name, nargs, 1, 2);
-            if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "cast() argument 'format' must be str, not %s", tag_name(args[0]));
+            if (!rt_val_is_str(args[0])) rt_fail_fmt("TypeError", "cast() argument 'format' must be str, not %s", tag_name(args[0]));
             if (by_strided(recv)) rt_fail("TypeError", "memoryview: casts are restricted to C-contiguous views");
-            const char *fmt = args[0].v.s->p;
-            int64_t flen = args[0].v.s->len;
+            const char *fmt = rt_val_str_ptr(args[0])->p;
+            int64_t flen = rt_val_str_ptr(args[0])->len;
             if (flen == 2 && fmt[0] == '@') { fmt++; flen = 1; }
             int nsz = flen == 1 ? mv_fmt_itemsize(fmt[0]) : 0;
             if (nsz == 0)
@@ -1683,7 +1685,7 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
             int64_t total_bytes = b->len * osz;
             if (total_bytes % nsz != 0) rt_fail("TypeError", "memoryview: length is not a multiple of itemsize");
             rt_bytes *v = rt_alloc(sizeof *v);
-            *v = *recv.v.by;
+            *v = *rt_val_bytes_ptr(recv);
             v->len = total_bytes / nsz;
             v->cap = total_bytes;
             v->stride = nsz;
@@ -1757,7 +1759,7 @@ rt_val rt_bytes_call_method(rt_val recv, const char *name, rt_val *args, int64_t
     }
     if (BYM("fromhex")) return by_fromhex(by_rtag(recv), args, nargs);
     if (BYM("maketrans")) return by_maketrans(args, nargs);
-    if (recv.tag == RT_T_BYTEARRAY) {
+    if (rt_val_is_bytearray(recv)) {
         bool found;
         rt_val r = ba_method(recv, name, args, nargs, &found);
         if (found) return r;
@@ -1775,12 +1777,12 @@ rt_val rt_bytes_new_call(int tag, rt_val *a, int64_t n)
     if (n == 0) return by_empty(tag);
     rt_val x = a[0];
     if (n >= 2) {
-        if (x.tag != RT_T_STR) rt_fail("TypeError", "encoding without a string argument");
-        rt_val r = rt_str_encode(*x.v.s, a + 1, n - 1);
-        r.tag = (uint8_t)tag;
+        if (!rt_val_is_str(x)) rt_fail("TypeError", "encoding without a string argument");
+        rt_val r = rt_str_encode(*rt_val_str_ptr(x), a + 1, n - 1);
+        r = rt_val_bytes_tagged(tag, rt_val_bytes_ptr(r));
         return r;
     }
-    if (x.tag == RT_T_STR) rt_fail("TypeError", "string argument without an encoding");
+    if (rt_val_is_str(x)) rt_fail("TypeError", "string argument without an encoding");
     if (tag == RT_T_BYTES) {                                   /* bytes(o): the __bytes__ of a program class comes first; bytearray(o) never calls it */
         rt_val dv;
         if (by_dunder_bytes(x, &dv)) return dv;
@@ -1791,28 +1793,29 @@ rt_val rt_bytes_new_call(int tag, rt_val *a, int64_t n)
         int cro = 0;
         if (rt_ctypes_get_buf(x, &cp, &clen, &cro)) return by_new(tag, cp, clen);
     }
-    if (x.tag == RT_T_OBJ) {                                   /* __index__ gives a count like an int; an object that cannot be iterated cannot be converted */
+    if (rt_val_is_obj(x)) {                                   /* __index__ gives a count like an int; an object that cannot be iterated cannot be converted */
         rt_val xi;
         rt_val itfn;
         if (rt_obj_special(x, "__index__", NULL, 0, &xi)) {
-            if (xi.tag != RT_T_INT && xi.tag != RT_T_BOOL && xi.tag != RT_T_BIG) rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(xi));
+            if (!rt_val_is_int(xi) && !rt_val_is_bool(xi) && !rt_val_is_big(xi)) rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(xi));
             x = xi;
-        } else if (!mro_method(x.v.o->cls, rt_name_c("__iter__"), &itfn)) {
+        } else if (!mro_method(rt_val_obj_ptr(x)->cls, rt_name_c("__iter__"), &itfn)) {
             rt_fail_fmt("TypeError", "cannot convert '%s' object to %s", tag_name(x), who);
         }
     }
-    if (x.tag == RT_T_BIG) rt_fail("OverflowError", "cannot fit 'int' into an index-sized integer");
-    if (BY_ISINT(x)) {
-        if (x.v.i < 0) rt_fail("ValueError", "negative count");
-        if (x.v.i > BY_MAX) rt_fail("MemoryError", "");
-        rt_bytes *r = by_alloc(x.v.i, x.v.i);
-        memset(r->p, 0, (size_t)x.v.i);
+    if (BY_ISINT(x) || rt_val_is_big(x)) {
+        rt_int cnt;
+        if (!rt_big_to_i64(x, &cnt)) rt_fail("OverflowError", "cannot fit 'int' into an index-sized integer");
+        if (cnt < 0) rt_fail("ValueError", "negative count");
+        if (cnt > BY_MAX) rt_fail("MemoryError", "");
+        rt_bytes *r = by_alloc(cnt, cnt);
+        memset(r->p, 0, (size_t)cnt);
         return by_val(tag, r);
     }
     const unsigned char *p;
     int64_t len;
     if (by_flat(x, &p, &len)) return by_new(tag, p, len);
-    switch (x.tag) {
+    switch (rt_val_tag(x)) {
     case RT_T_LIST: case RT_T_TUPLE: case RT_T_DICT: case RT_T_VIEW: case RT_T_SET: case RT_T_RANGE: case RT_T_OBJ: break;
     default: rt_fail_fmt("TypeError", "cannot convert '%s' object to %s", tag_name(x), who);
     }
@@ -1820,20 +1823,20 @@ rt_val rt_bytes_new_call(int tag, rt_val *a, int64_t n)
     rt_val v;
     size_t mark = g_sb.len;
     while (rt_iter_next(&it, &v)) {
-        if (v.tag == RT_T_BIG) rt_fail("ValueError", tag == RT_T_BYTES ? "bytes must be in range(0, 256)" : "byte must be in range(0, 256)");
+        if (rt_val_is_big(v)) rt_fail("ValueError", tag == RT_T_BYTES ? "bytes must be in range(0, 256)" : "byte must be in range(0, 256)");
         if (!BY_ISINT(v)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
-        if (v.v.i < 0 || v.v.i > 255) rt_fail("ValueError", tag == RT_T_BYTES ? "bytes must be in range(0, 256)" : "byte must be in range(0, 256)");
-        sb_putc((char)v.v.i);
+        if (rt_val_i48(v) < 0 || rt_val_i48(v) > 255) rt_fail("ValueError", tag == RT_T_BYTES ? "bytes must be in range(0, 256)" : "byte must be in range(0, 256)");
+        sb_putc((char)rt_val_i48(v));
     }
     return by_take(tag, mark);
 }
 /* ord() of a Value: a str, bytes or bytearray of length 1 (a memoryview is not accepted, as in CPython) */
 rt_int rt_ord_val(rt_val v)
 {
-    if (v.tag == RT_T_STR) return rt_ord(*v.v.s);
-    if (v.tag == RT_T_BYTES || v.tag == RT_T_BYTEARRAY) {
-        if (v.v.by->len != 1) rt_fail_fmt("TypeError", "ord() expected a character, but string of length %lld found", (long long)v.v.by->len);
-        return v.v.by->p[0];
+    if (rt_val_is_str(v)) return rt_ord(*rt_val_str_ptr(v));
+    if (rt_val_is_bytes(v) || rt_val_is_bytearray(v)) {
+        if (rt_val_bytes_ptr(v)->len != 1) rt_fail_fmt("TypeError", "ord() expected a character, but string of length %lld found", (long long)rt_val_bytes_ptr(v)->len);
+        return rt_val_bytes_ptr(v)->p[0];
     }
     rt_fail_fmt("TypeError", "ord() expected string of length 1, but %s found", tag_name(v));
 }
@@ -1864,15 +1867,15 @@ rt_val rt_memoryview_new(rt_val *a, int64_t n)
         rt_fail_fmt("TypeError", "memoryview: a bytes-like object is required, not '%s'", tag_name(a[0]));
     }
     rt_bytes *v = rt_alloc(sizeof *v);
-    *v = *a[0].v.by;
-    v->ro = a[0].tag == RT_T_BYTES || a[0].v.by->ro;
-    if (a[0].tag != RT_T_MEMVIEW) {
+    *v = *rt_val_bytes_ptr(a[0]);
+    v->ro = rt_val_is_bytes(a[0]) || rt_val_bytes_ptr(a[0])->ro;
+    if (!rt_val_is_memview(a[0])) {
         v->stride = 1;
         v->fmt = 'B';
         v->itemsize = 1;
     }
     v->exports = 0;
-    v->owner = (a[0].tag == RT_T_BYTEARRAY) ? a[0].v.by : (a[0].tag == RT_T_MEMVIEW ? a[0].v.by->owner : NULL);
+    v->owner = (rt_val_is_bytearray(a[0])) ? rt_val_bytes_ptr(a[0]) : (rt_val_is_memview(a[0]) ? rt_val_bytes_ptr(a[0])->owner : NULL);
     if (v->owner) v->owner->exports++;
     return by_val(RT_T_MEMVIEW, v);
 }
@@ -1889,10 +1892,10 @@ rt_class rt_type_memoryview = { .name = "memoryview", .construct = tc_memoryview
 
 static bool by_order(rt_val v)      /* byteorder: true for big */
 {
-    if (v.tag == RT_T_NONE) return true;
-    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", "to_bytes() argument 'byteorder' must be str, not %s", tag_name(v));
-    if (v.v.s->len == 3 && memcmp(v.v.s->p, "big", 3) == 0) return true;
-    if (v.v.s->len == 6 && memcmp(v.v.s->p, "little", 6) == 0) return false;
+    if (rt_val_is_none(v)) return true;
+    if (!rt_val_is_str(v)) rt_fail_fmt("TypeError", "to_bytes() argument 'byteorder' must be str, not %s", tag_name(v));
+    if (rt_val_str_ptr(v)->len == 3 && memcmp(rt_val_str_ptr(v)->p, "big", 3) == 0) return true;
+    if (rt_val_str_ptr(v)->len == 6 && memcmp(rt_val_str_ptr(v)->p, "little", 6) == 0) return false;
     rt_fail("ValueError", "byteorder must be either 'little' or 'big'");
 }
 
@@ -1900,7 +1903,7 @@ static bool by_order(rt_val v)      /* byteorder: true for big */
 rt_val rt_int_to_bytes(rt_val self, rt_val *args, int64_t nargs)
 {
     by_argc("to_bytes", nargs, 0, 3);
-    int64_t len = nargs > 0 && args[0].tag != RT_T_NONE ? by_int(args[0]) : 1;
+    int64_t len = nargs > 0 && !rt_val_is_none(args[0]) ? by_int(args[0]) : 1;
     bool big = nargs > 1 ? by_order(args[1]) : true;
     bool sgn = nargs > 2 && rt_val_truthy(args[2]);
     if (len < 0) rt_fail("ValueError", "length argument must be non-negative");
@@ -1910,15 +1913,15 @@ rt_val rt_int_to_bytes(rt_val self, rt_val *args, int64_t nargs)
     int64_t nb;
     unsigned char small[8];
     const unsigned char *mag = small;
-    if (self.tag == RT_T_BIG) {
-        const rt_big *bg = self.v.bg;
+    if (rt_val_is_big(self)) {
+        const rt_big *bg = rt_val_big_ptr(self);
         neg = bg->neg != 0;
         nb = bg->n * 4;
         unsigned char *m = rt_alloc((size_t)nb);
         for (int64_t k = 0; k < bg->n; k++) for (int j = 0; j < 4; j++) m[k * 4 + j] = (unsigned char)(bg->d[k] >> (8 * j));
         mag = m;
     } else {
-        int64_t v = self.v.i;
+        int64_t v = rt_val_i48(self);
         neg = v < 0;
         uint64_t u = neg ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
         nb = 8;
@@ -1951,8 +1954,8 @@ rt_val rt_int_from_bytes(rt_val *args, int64_t nargs)
     bool big = nargs > 1 ? by_order(args[1]) : true;
     bool sgn = nargs > 2 && rt_val_truthy(args[2]);
     if (by_strided(bv)) by_not_contiguous();
-    int64_t n = bv.v.by->len;
-    const unsigned char *src = bv.v.by->p;
+    int64_t n = rt_val_bytes_ptr(bv)->len;
+    const unsigned char *src = rt_val_bytes_ptr(bv)->p;
     unsigned char *p = rt_alloc((size_t)n + 1);                 /* the bytes in big-endian order */
     for (int64_t k = 0; k < n; k++) p[k] = big ? src[k] : src[n - 1 - k];
     bool neg = sgn && n > 0 && p[0] >= 0x80;
@@ -1971,7 +1974,7 @@ rt_val rt_int_from_bytes(rt_val *args, int64_t nargs)
         uint64_t chunk = 0;
         for (int64_t k = 0; k < m; k++) chunk = (chunk << 8) | p[i + k];
         i += m;
-        if (r.tag == RT_T_INT && r.v.i == 0) r = rt_big_from_u64(chunk, 0);
+        if (rt_val_is_int(r) && rt_val_i48(r) == 0) r = rt_big_from_u64(chunk, 0);
         else r = rt_iadd(rt_ishl(r, rt_val_int(8 * m)), rt_big_from_u64(chunk, 0));
     }
     return neg ? rt_ineg(r) : r;
@@ -1995,9 +1998,9 @@ static int flt_tolower(unsigned char c) { return (c >= 'A' && c <= 'Z') ? (c - '
 static rt_val f_float_fromhex(rt_val *args, int64_t nargs)
 {
     by_argc("fromhex", nargs, 1, 1);
-    if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "fromhex() argument must be str, not %s", tag_name(args[0]));
-    const unsigned char *p = (const unsigned char *)args[0].v.s->p;
-    int64_t n = args[0].v.s->len, i = 0;
+    if (!rt_val_is_str(args[0])) rt_fail_fmt("TypeError", "fromhex() argument must be str, not %s", tag_name(args[0]));
+    const unsigned char *p = (const unsigned char *)rt_val_str_ptr(args[0])->p;
+    int64_t n = rt_val_str_ptr(args[0])->len, i = 0;
     while (i < n && flt_isspace(p[i])) i++;
     while (n > i && flt_isspace(p[n - 1])) n--;
     if (i >= n) rt_fail("ValueError", "invalid hexadecimal floating-point string");

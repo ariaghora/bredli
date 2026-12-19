@@ -30,35 +30,35 @@ static void ga_put_c(ga_buf *b, const char *s) { ga_put(b, s, strlen(s)); }
 static void ga_repr_item(ga_buf *b, rt_val v)
 {
     extern int rt_class_is_builtin(rt_class *c);
-    if (v.tag == RT_T_CLASS) {                                  /* _Py_typing_type_repr: module.qualname, or the bare qualname for builtins */
+    if (rt_val_is_class(v)) {                                  /* _Py_typing_type_repr: module.qualname, or the bare qualname for builtins */
         rt_val qual = rt_val_getattr_default(v, ga_nm("__qualname__"), rt_val_getattr(v, ga_nm("__name__")));
         rt_val mod = rt_val_getattr_default(v, ga_nm("__module__"), rt_val_none());
-        if (mod.tag == RT_T_STR && !(mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
-            ga_put_str(b, *mod.v.s);
+        if (rt_val_is_str(mod) && !(rt_val_str_ptr(mod)->len == 8 && memcmp(rt_val_str_ptr(mod)->p, "builtins", 8) == 0)) {
+            ga_put_str(b, *rt_val_str_ptr(mod));
             ga_put_c(b, ".");
         }
-        ga_put_str(b, *qual.v.s);
+        ga_put_str(b, *rt_val_str_ptr(qual));
         return;
     }
-    if (v.tag == RT_T_OBJ && strcmp(v.v.o->cls->name, "TypeAliasType") == 0) {
+    if (rt_val_is_obj(v) && strcmp(rt_val_obj_ptr(v)->cls->name, "TypeAliasType") == 0) {
         rt_val qual = rt_val_getattr_default(v, ga_nm("__qualname__"), rt_val_getattr(v, ga_nm("__name__")));
         rt_val mod = rt_val_getattr_default(v, ga_nm("__module__"), rt_val_none());
-        if (mod.tag == RT_T_STR && !(mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
-            ga_put_str(b, *mod.v.s);
+        if (rt_val_is_str(mod) && !(rt_val_str_ptr(mod)->len == 8 && memcmp(rt_val_str_ptr(mod)->p, "builtins", 8) == 0)) {
+            ga_put_str(b, *rt_val_str_ptr(mod));
             ga_put_c(b, ".");
         }
-        if (qual.tag == RT_T_STR) ga_put_str(b, *qual.v.s);
+        if (rt_val_is_str(qual)) ga_put_str(b, *rt_val_str_ptr(qual));
         return;
     }
     if (rt_is_ellipsis(v)) {
         ga_put_c(b, "...");
         return;
     }
-    if (v.tag == RT_T_LIST) {
+    if (rt_val_is_list(v)) {
         ga_put_c(b, "[");
-        for (int64_t i = 0; i < v.v.l->len; i++) {
+        for (int64_t i = 0; i < rt_val_list_ptr(v)->len; i++) {
             if (i) ga_put_c(b, ", ");
-            ga_repr_item(b, rt_list_item(v.v.l, i));
+            ga_repr_item(b, rt_list_item(rt_val_list_ptr(v), i));
         }
         ga_put_c(b, "]");
         return;
@@ -68,14 +68,14 @@ static void ga_repr_item(ga_buf *b, rt_val v)
 
 static rt_val ga_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_type_generic_alias))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_type_generic_alias))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'types.GenericAlias' object", meth);
     return a[0];
 }
 
 static rt_val ga_make(rt_class *cls, rt_val origin, rt_val args)
 {
-    if (args.tag != RT_T_TUPLE) {
+    if (!rt_val_is_tuple(args)) {
         rt_tuple *t = rt_tuple_new(1);
         t->items[0] = args;
         args = rt_val_tuple(t);
@@ -89,10 +89,10 @@ static rt_val ga_make(rt_class *cls, rt_val origin, rt_val args)
 
 static rt_val ga_f_new(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "GenericAlias.__new__(X): X is not a type object");
+    if (n < 1 || !rt_val_is_class(a[0])) rt_fail("TypeError", "GenericAlias.__new__(X): X is not a type object");
     if (n != 3) rt_fail_fmt("TypeError", "GenericAlias expected 2 arguments, got %lld", (long long)(n - 1));
-    if (!rt_class_is_subclass(a[0].v.c, &rt_type_generic_alias)) rt_fail_fmt("TypeError", "GenericAlias.__new__(%s): %s is not a subtype of GenericAlias", a[0].v.c->name, a[0].v.c->name);
-    return ga_make(a[0].v.c, a[1], a[2]);
+    if (!rt_class_is_subclass(rt_val_class_ptr(a[0]), &rt_type_generic_alias)) rt_fail_fmt("TypeError", "GenericAlias.__new__(%s): %s is not a subtype of GenericAlias", rt_val_class_ptr(a[0])->name, rt_val_class_ptr(a[0])->name);
+    return ga_make(rt_val_class_ptr(a[0]), a[1], a[2]);
 }
 
 static rt_val ga_f_repr(rt_val *a, int64_t n)
@@ -103,11 +103,11 @@ static rt_val ga_f_repr(rt_val *a, int64_t n)
     ga_buf b = { NULL, 0, 0 };
     ga_repr_item(&b, origin);
     ga_put_c(&b, "[");
-    if (args.tag == RT_T_TUPLE && args.v.t->len == 0) ga_put_c(&b, "()");
-    else if (args.tag == RT_T_TUPLE)
-        for (int64_t i = 0; i < args.v.t->len; i++) {
+    if (rt_val_is_tuple(args) && rt_val_tuple_ptr(args)->len == 0) ga_put_c(&b, "()");
+    else if (rt_val_is_tuple(args))
+        for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) {
             if (i) ga_put_c(&b, ", ");
-            ga_repr_item(&b, args.v.t->items[i]);
+            ga_repr_item(&b, rt_val_tuple_ptr(args)->items[i]);
         }
     ga_put_c(&b, "]");
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
@@ -116,7 +116,7 @@ static rt_val ga_f_repr(rt_val *a, int64_t n)
 static rt_val ga_f_eq(rt_val *a, int64_t n)
 {
     rt_val self = ga_self(a, n, "__eq__");
-    if (n != 2 || a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &rt_type_generic_alias)) return rt_not_implemented();
+    if (n != 2 || !rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &rt_type_generic_alias)) return rt_not_implemented();
     return rt_val_bool(rt_val_eq(rt_val_getattr(self, ga_nm("__origin__")), rt_val_getattr(a[1], ga_nm("__origin__"))) &&
                        rt_val_eq(rt_val_getattr(self, ga_nm("__args__")), rt_val_getattr(a[1], ga_nm("__args__"))));
 }
@@ -150,7 +150,7 @@ static rt_val ga_f_getitem(rt_val *a, int64_t n)
     if (rt_typing_ops && n == 2) return rt_typing_ops->ga_getitem(self, a[1]);
     rt_val params = rt_val_getattr(self, ga_nm("__parameters__"));
     rt_str r = rt_val_repr(self);
-    if (params.tag == RT_T_TUPLE && params.v.t->len == 0) rt_fail_fmt("TypeError", "%.*s is not a generic class", (int)r.len, r.p);
+    if (rt_val_is_tuple(params) && rt_val_tuple_ptr(params)->len == 0) rt_fail_fmt("TypeError", "%.*s is not a generic class", (int)r.len, r.p);
     rt_fail("TypeError", "type variables cannot be substituted: canopy has no typing.TypeVar");
 }
 
@@ -177,7 +177,7 @@ GA_FUNC(ga_fn_getitem, ga_f_getitem, "GenericAlias.__getitem__");
 GA_FUNC(ga_fn_or, ga_f_or, "GenericAlias.__or__");
 GA_FUNC(ga_fn_ror, ga_f_ror, "GenericAlias.__ror__");
 
-#define GA_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define GA_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 static rt_slot ga_slots[] = {
     GA_SLOT("__new__", ga_fn_new),   GA_SLOT("__repr__", ga_fn_repr),         GA_SLOT("__eq__", ga_fn_eq),           GA_SLOT("__hash__", ga_fn_hash),
     GA_SLOT("__call__", ga_fn_call), GA_SLOT("__mro_entries__", ga_fn_mro), GA_SLOT("__getitem__", ga_fn_getitem),
@@ -189,13 +189,13 @@ rt_class rt_type_generic_alias = { .name = "GenericAlias", .qual = "types.Generi
 /* C[key] for a class value C (the subscript of rt_val_getitem) */
 rt_val rt_class_getitem(rt_val cls, rt_val key)
 {
-    rt_class *c = cls.v.c;
+    rt_class *c = rt_val_class_ptr(cls);
     class_ready(c);
     rt_val none_found;
     memset(&none_found, 0, sizeof none_found);
-    none_found.tag = RT_T_DUMMY;
+    none_found = rt_val_dummy();
     rt_val fn = rt_val_getattr_default(cls, ga_nm("__class_getitem__"), none_found);
-    if (fn.tag != RT_T_DUMMY) return rt_val_call(fn, &key, 1);
+    if (!rt_val_is_dummy(fn)) return rt_val_call(fn, &key, 1);
     if (rt_class_is_subclass(c, &rt_type_list) || rt_class_is_subclass(c, &rt_type_dict) || rt_class_is_subclass(c, &rt_type_tuple) ||
         rt_class_is_subclass(c, &rt_type_set) || rt_class_is_subclass(c, &rt_type_frozenset) || rt_class_is_subclass(c, &rt_type_type))
         return ga_make(&rt_type_generic_alias, cls, key);

@@ -15,19 +15,19 @@ static _Noreturn void sel_raise_oserror(int e)
 static int sel_extract_fd(rt_val v)
 {
     int64_t fd = -1;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        fd = v.v.i;
-    } else if (v.tag == RT_T_BIG) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        fd = rt_val_i48(v);
+    } else if (rt_val_is_big(v)) {
         rt_fail("OverflowError", "Python int too large to convert to C int");
     } else {
         rt_val fn = rt_val_getattr_default(v, rt_name_c("fileno"), rt_val_none());
-        if (fn.tag == RT_T_NONE) {
+        if (rt_val_is_none(fn)) {
             rt_fail_fmt("TypeError", "argument must be an int, or have a fileno() method.");
         }
         rt_val r = rt_val_call(fn, NULL, 0);
-        if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) {
-            fd = r.v.i;
-        } else if (r.tag == RT_T_BIG) {
+        if (rt_val_is_int(r) || rt_val_is_bool(r)) {
+            fd = rt_val_i48(r);
+        } else if (rt_val_is_big(r)) {
             rt_fail("OverflowError", "Python int too large to convert to C int");
         } else {
             rt_fail_fmt("TypeError", "fileno() returned a non-integer");
@@ -44,14 +44,14 @@ static int sel_extract_fd(rt_val v)
 
 static double sel_timeout_sec(rt_val v, int *has_timeout)
 {
-    if (v.tag == RT_T_NONE) {
+    if (rt_val_is_none(v)) {
         *has_timeout = 0;
         return 0.0;
     }
     double d = 0.0;
-    if (v.tag == RT_T_FLOAT) d = v.v.f;
-    else if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) d = (double)v.v.i;
-    else if (v.tag == RT_T_BIG) d = rt_big_to_double(v);
+    if (rt_val_is_float(v)) d = rt_val_flt(v);
+    else if (rt_val_is_int(v) || rt_val_is_bool(v)) d = (double)rt_val_i48(v);
+    else if (rt_val_is_big(v)) d = rt_big_to_double(v);
     else rt_fail("TypeError", "timeout must be a float or None");
     if (isnan(d)) rt_fail("ValueError", "timeout must not be NaN");
     *has_timeout = 1;
@@ -208,10 +208,10 @@ static int sel_classes_ready;
 
 static rt_sel_poll *sel_poll_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &sel_poll_class) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &sel_poll_class) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'select.poll' object", meth);
     }
-    return (rt_sel_poll *)a[0].v.o;
+    return (rt_sel_poll *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val sel_poll_register(rt_val *a, int64_t n)

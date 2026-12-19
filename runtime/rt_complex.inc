@@ -11,42 +11,39 @@ static inline rt_val cx_make(double re, double im)
     rt_complex *z = rt_alloc_atomic(sizeof *z);
     z->re = re;
     z->im = im;
-    rt_val v;
-    v.tag = RT_T_COMPLEX;
-    v.v.cx = z;
-    return v;
+    return rt_val_complex_val(z);
 }
 
 rt_val rt_val_complex(double re, double im) { return cx_make(re, im); }
 
 static inline rt_complex cx_as(rt_val v)
 {
-    if (v.tag == RT_T_COMPLEX) return *v.v.cx;
-    if (v.tag == RT_T_FLOAT) return (rt_complex){ v.v.f, 0.0 };
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (rt_complex){ (double)v.v.i, 0.0 };
+    if (rt_val_is_complex(v)) return *rt_val_complex_ptr(v);
+    if (rt_val_is_float(v)) return (rt_complex){ rt_val_flt(v), 0.0 };
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (rt_complex){ (double)rt_val_i48(v), 0.0 };
     return (rt_complex){ rt_big_to_double(v), 0.0 };
 }
 
 rt_float rt_complex_real(rt_val v)
 {
-    if (v.tag == RT_T_COMPLEX) return v.v.cx->re;
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (rt_float)v.v.i;
-    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
-    if (v.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_complex(v)) return rt_val_complex_ptr(v)->re;
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (rt_float)rt_val_i48(v);
+    if (rt_val_is_big(v)) return rt_big_to_double(v);
+    if (rt_val_is_obj(v) && rt_cls_ops) {
         rt_val p = rt_cls_ops->pl_self(v);
-        if (p.tag == RT_T_COMPLEX) return p.v.cx->re;
+        if (rt_val_is_complex(p)) return rt_val_complex_ptr(p)->re;
     }
     rt_fail_fmt("TypeError", "expected complex, got %s", tag_name(v));
 }
 
 rt_float rt_complex_imag(rt_val v)
 {
-    if (v.tag == RT_T_COMPLEX) return v.v.cx->im;
-    if (v.tag == RT_T_FLOAT || v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG) return 0.0;
-    if (v.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_complex(v)) return rt_val_complex_ptr(v)->im;
+    if (rt_val_is_float(v) || rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v)) return 0.0;
+    if (rt_val_is_obj(v) && rt_cls_ops) {
         rt_val p = rt_cls_ops->pl_self(v);
-        if (p.tag == RT_T_COMPLEX) return p.v.cx->im;
+        if (rt_val_is_complex(p)) return rt_val_complex_ptr(p)->im;
     }
     rt_fail_fmt("TypeError", "expected complex, got %s", tag_name(v));
 }
@@ -62,15 +59,15 @@ static double cx_abs_impl(const rt_complex *z)
 
 rt_float rt_complex_abs(rt_val v)
 {
-    if (v.tag == RT_T_COMPLEX) return cx_abs_impl(v.v.cx);
-    if (v.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_complex(v)) return cx_abs_impl(rt_val_complex_ptr(v));
+    if (rt_val_is_obj(v) && rt_cls_ops) {
         rt_val p = rt_cls_ops->pl_self(v);
-        if (p.tag == RT_T_COMPLEX) return cx_abs_impl(p.v.cx);
+        if (rt_val_is_complex(p)) return cx_abs_impl(rt_val_complex_ptr(p));
     }
     rt_val r = rt_val_abs(v);
-    if (r.tag == RT_T_FLOAT) return r.v.f;
-    if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) return (rt_float)r.v.i;
-    if (r.tag == RT_T_BIG) return rt_big_to_double(r);
+    if (rt_val_is_float(r)) return rt_val_flt(r);
+    if (rt_val_is_int(r) || rt_val_is_bool(r)) return (rt_float)rt_val_i48(r);
+    if (rt_val_is_big(r)) return rt_big_to_double(r);
     rt_fail_fmt("TypeError", "expected number, got %s", tag_name(r));
 }
 
@@ -156,20 +153,20 @@ static rt_complex cx_pow_impl(rt_complex a, rt_complex b)
 
 static inline double cx_real_as_double(rt_val v)
 {
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (double)v.v.i;
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (double)rt_val_i48(v);
     return rt_big_to_double(v);
 }
 
 static rt_val cx_add(rt_val a, rt_val b)
 {
-    if (a.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(a)) {
         double r = cx_real_as_double(a);
-        return cx_make(r + b.v.cx->re, b.v.cx->im);
+        return cx_make(r + rt_val_complex_ptr(b)->re, rt_val_complex_ptr(b)->im);
     }
-    if (b.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(b)) {
         double r = cx_real_as_double(b);
-        return cx_make(a.v.cx->re + r, a.v.cx->im);
+        return cx_make(rt_val_complex_ptr(a)->re + r, rt_val_complex_ptr(a)->im);
     }
     rt_complex x = cx_as(a), y = cx_as(b);
     return cx_make(x.re + y.re, x.im + y.im);
@@ -177,13 +174,13 @@ static rt_val cx_add(rt_val a, rt_val b)
 
 static rt_val cx_sub(rt_val a, rt_val b)
 {
-    if (a.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(a)) {
         double r = cx_real_as_double(a);
-        return cx_make(r - b.v.cx->re, -b.v.cx->im);
+        return cx_make(r - rt_val_complex_ptr(b)->re, -rt_val_complex_ptr(b)->im);
     }
-    if (b.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(b)) {
         double r = cx_real_as_double(b);
-        return cx_make(a.v.cx->re - r, a.v.cx->im);
+        return cx_make(rt_val_complex_ptr(a)->re - r, rt_val_complex_ptr(a)->im);
     }
     rt_complex x = cx_as(a), y = cx_as(b);
     return cx_make(x.re - y.re, x.im - y.im);
@@ -191,13 +188,13 @@ static rt_val cx_sub(rt_val a, rt_val b)
 
 static rt_val cx_mul(rt_val a, rt_val b)
 {
-    if (a.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(a)) {
         double r = cx_real_as_double(a);
-        return cx_make(r * b.v.cx->re, r * b.v.cx->im);
+        return cx_make(r * rt_val_complex_ptr(b)->re, r * rt_val_complex_ptr(b)->im);
     }
-    if (b.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(b)) {
         double r = cx_real_as_double(b);
-        return cx_make(a.v.cx->re * r, a.v.cx->im * r);
+        return cx_make(rt_val_complex_ptr(a)->re * r, rt_val_complex_ptr(a)->im * r);
     }
     rt_complex r = cx_prod_impl(cx_as(a), cx_as(b));
     return cx_make(r.re, r.im);
@@ -205,10 +202,10 @@ static rt_val cx_mul(rt_val a, rt_val b)
 
 static rt_val cx_truediv(rt_val a, rt_val b)
 {
-    if (b.tag != RT_T_COMPLEX) {
+    if (!rt_val_is_complex(b)) {
         double r = cx_real_as_double(b);
         if (r == 0.0) rt_fail("ZeroDivisionError", "division by zero");
-        return cx_make(a.v.cx->re / r, a.v.cx->im / r);
+        return cx_make(rt_val_complex_ptr(a)->re / r, rt_val_complex_ptr(a)->im / r);
     }
     rt_complex r = cx_quot_impl(cx_as(a), cx_as(b));
     return cx_make(r.re, r.im);
@@ -228,11 +225,11 @@ static rt_val cx_abs_val(const rt_complex *z) { return rt_val_float(cx_abs_impl(
 
 static rt_bool cx_eq(rt_val a, rt_val b)
 {
-    if (a.tag == RT_T_COMPLEX && b.tag == RT_T_COMPLEX) {
-        return a.v.cx->re == b.v.cx->re && a.v.cx->im == b.v.cx->im;
+    if (rt_val_is_complex(a) && rt_val_is_complex(b)) {
+        return rt_val_complex_ptr(a)->re == rt_val_complex_ptr(b)->re && rt_val_complex_ptr(a)->im == rt_val_complex_ptr(b)->im;
     }
-    const rt_complex *z = a.tag == RT_T_COMPLEX ? a.v.cx : b.v.cx;
-    rt_val other = a.tag == RT_T_COMPLEX ? b : a;
+    const rt_complex *z = rt_val_is_complex(a) ? rt_val_complex_ptr(a) : rt_val_complex_ptr(b);
+    rt_val other = rt_val_is_complex(a) ? b : a;
     if (!(z->im == 0.0)) return false;
     return rt_num_cmp(rt_val_float(z->re), other) == 0;
 }
@@ -282,7 +279,7 @@ static rt_val cx_call_method(rt_val recv, const char *name, rt_val *args, int64_
     (void)args;
     if (strcmp(name, "conjugate") == 0) {
         if (nargs != 0) rt_fail_fmt("TypeError", "complex.conjugate() takes no arguments (%lld given)", (long long)nargs);
-        return cx_make(recv.v.cx->re, -recv.v.cx->im);
+        return cx_make(rt_val_complex_ptr(recv)->re, -rt_val_complex_ptr(recv)->im);
     }
     rt_fail_fmt("AttributeError", "'complex' object has no attribute '%s'", name);
 }
@@ -440,31 +437,31 @@ static rt_val cx_parse_str(rt_str orig)
 
 static bool cx_unwrap_complex_val(rt_val v, rt_complex *out)
 {
-    if (v.tag == RT_T_COMPLEX) { *out = *v.v.cx; return true; }
-    if (v.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_complex(v)) { *out = *rt_val_complex_ptr(v); return true; }
+    if (rt_val_is_obj(v) && rt_cls_ops) {
         rt_val p = rt_cls_ops->pl_self(v);
-        if (p.tag == RT_T_COMPLEX) { *out = *p.v.cx; return true; }
+        if (rt_val_is_complex(p)) { *out = *rt_val_complex_ptr(p); return true; }
     }
     return false;
 }
 
 static bool cx_to_double_dunder(rt_val v, double *out)
 {
-    if (v.tag == RT_T_FLOAT) { *out = v.v.f; return true; }
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) { *out = (double)v.v.i; return true; }
-    if (v.tag == RT_T_BIG) { *out = rt_big_to_double(v); return true; }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_float(v)) { *out = rt_val_flt(v); return true; }
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) { *out = (double)rt_val_i48(v); return true; }
+    if (rt_val_is_big(v)) { *out = rt_big_to_double(v); return true; }
+    if (rt_val_is_obj(v)) {
         rt_val r;
         if (rt_obj_special_nm(v, rt_wk(RT_WK_FLOAT), NULL, 0, &r)) {
-            if (r.tag == RT_T_FLOAT) { *out = r.v.f; return true; }
-            if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_FLOAT)) { *out = r.v.f; return true; }
+            if (rt_val_is_float(r)) { *out = rt_val_flt(r); return true; }
+            if (rt_val_is_obj(r) && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_FLOAT)) { *out = rt_val_flt(r); return true; }
             rt_fail_fmt("TypeError", "%s.__float__() must return a float, not %s", tag_name(v), tag_name(r));
         }
         if (rt_obj_special_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &r)) {
-            if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) { *out = (double)r.v.i; return true; }
-            if (r.tag == RT_T_BIG) { *out = rt_big_to_double(r); return true; }
-            if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_INT)) {
-                *out = r.tag == RT_T_BIG ? rt_big_to_double(r) : (double)r.v.i;
+            if (rt_val_is_int(r) || rt_val_is_bool(r)) { *out = (double)rt_val_i48(r); return true; }
+            if (rt_val_is_big(r)) { *out = rt_big_to_double(r); return true; }
+            if (rt_val_is_obj(r) && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_INT)) {
+                *out = rt_val_is_big(r) ? rt_big_to_double(r) : (double)rt_val_i48(r);
                 return true;
             }
             rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(r));
@@ -479,17 +476,17 @@ static rt_val cx_construct_impl(rt_val real_v, bool has_real, bool real_by_kw, r
 
     if (has_real) {
         rt_val rs = real_v;
-        bool is_str = rs.tag == RT_T_STR || (rs.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&rs, RT_T_STR));
+        bool is_str = rt_val_is_str(rs) || (rt_val_is_obj(rs) && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&rs, RT_T_STR));
         if (is_str) {
             if (has_imag || real_by_kw) {
                 rt_fail_fmt("TypeError", "complex() argument 'real' must be a real number, not %s", tag_name(real_v));
             }
-            return cx_parse_str(*rs.v.s);
+            return cx_parse_str(*rt_val_str_ptr(rs));
         }
     }
     if (has_imag) {
         rt_val is = imag_v;
-        if (is.tag == RT_T_STR || (is.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&is, RT_T_STR))) {
+        if (rt_val_is_str(is) || (rt_val_is_obj(is) && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&is, RT_T_STR))) {
             rt_fail_fmt("TypeError", "complex() argument 'imag' must be a real number, not %s", tag_name(imag_v));
         }
     }
@@ -503,7 +500,7 @@ static rt_val cx_construct_impl(rt_val real_v, bool has_real, bool real_by_kw, r
         if (cx_unwrap_complex_val(real_v, &rc)) {
             r = rc;
             r_was_complex = true;
-        } else if (real_v.tag == RT_T_OBJ && rt_obj_special(real_v, "__complex__", NULL, 0, &cr)) {
+        } else if (rt_val_is_obj(real_v) && rt_obj_special(real_v, "__complex__", NULL, 0, &cr)) {
             if (!cx_unwrap_complex_val(cr, &rc)) {
                 rt_fail_fmt("TypeError", "%s.__complex__() must return a complex, not %s", tag_name(real_v), tag_name(cr));
             }

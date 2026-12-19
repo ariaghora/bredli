@@ -20,9 +20,9 @@ static rt_obj *tm_module_obj;
 
 static double tm_float_arg(rt_val v, const char *who)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (double)v.v.i;
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (double)rt_val_i48(v);
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_big(v)) return rt_big_to_double(v);
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer or float in %s()", tag_name(v), who);
 }
 
@@ -133,8 +133,8 @@ static rt_val tm_clock_getres(rt_val *a, int64_t n)
 static rt_val tm_get_clock_info(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "get_clock_info() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "get_clock_info() argument must be str, not %s", tag_name(a[0]));
-    rt_str s = *a[0].v.s;
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "get_clock_info() argument must be str, not %s", tag_name(a[0]));
+    rt_str s = *rt_val_str_ptr(a[0]);
     clockid_t clk;
     const char *impl;
     int mono = 0, adj = 0;
@@ -183,9 +183,9 @@ static void tm_init_classes(void);
 
 static rt_struct_time_obj *st_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &tm_struct_time_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &tm_struct_time_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'time.struct_time' object", meth);
-    return (rt_struct_time_obj *)a[0].v.o;
+    return (rt_struct_time_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_tuple *st_as_tuple(const rt_struct_time_obj *o);
@@ -232,10 +232,10 @@ static rt_val st_init(rt_val *a, int64_t n)
     for (int i = 0; i < 9; i++) o->items[i] = tm_int_arg(vals[i]);
     o->tm_zone = cnt >= 10 ? vals[9] : rt_val_none();
     o->tm_gmtoff = cnt >= 11 ? vals[10] : rt_val_none();
-    if (n == 3 && a[2].tag == RT_T_DICT) {
+    if (n == 3 && rt_val_is_dict(a[2])) {
         rt_val kz = sys_cstr("tm_zone"), kg = sys_cstr("tm_gmtoff");
-        if (rt_dict_has(a[2].v.d, kz)) o->tm_zone = rt_dict_get(a[2].v.d, kz);
-        if (rt_dict_has(a[2].v.d, kg)) o->tm_gmtoff = rt_dict_get(a[2].v.d, kg);
+        if (rt_dict_has(rt_val_dict_ptr(a[2]), kz)) o->tm_zone = rt_dict_get(rt_val_dict_ptr(a[2]), kz);
+        if (rt_dict_has(rt_val_dict_ptr(a[2]), kg)) o->tm_gmtoff = rt_dict_get(rt_val_dict_ptr(a[2]), kg);
     }
     o->base.payload = rt_val_tuple(st_as_tuple(o));
     return rt_val_none();
@@ -272,17 +272,17 @@ static void tm_extract_tuple(rt_val v, struct tm *out, const char **zone_out, lo
     memset(out, 0, sizeof *out);
     if (zone_out) *zone_out = NULL;
     if (has_gmtoff) *has_gmtoff = 0;
-    if (v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &tm_struct_time_class)) {
-        rt_struct_time_obj *o = (rt_struct_time_obj *)v.v.o;
+    if (rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &tm_struct_time_class)) {
+        rt_struct_time_obj *o = (rt_struct_time_obj *)rt_val_obj_ptr(v);
         for (int i = 0; i < 9; i++) items[i] = o->items[i];
-        if (zone_out && o->tm_zone.tag == RT_T_STR) *zone_out = o->tm_zone.v.s->p;
-        if (has_gmtoff && gmtoff_out && (o->tm_gmtoff.tag == RT_T_INT || o->tm_gmtoff.tag == RT_T_BOOL)) {
-            *gmtoff_out = (long)o->tm_gmtoff.v.i;
+        if (zone_out && rt_val_is_str(o->tm_zone)) *zone_out = rt_val_str_ptr(o->tm_zone)->p;
+        if (has_gmtoff && gmtoff_out && (rt_val_is_int(o->tm_gmtoff) || rt_val_is_bool(o->tm_gmtoff))) {
+            *gmtoff_out = (long)rt_val_i48(o->tm_gmtoff);
             *has_gmtoff = 1;
         }
-    } else if (v.tag == RT_T_TUPLE) {
-        if (v.v.t->len != 9) rt_fail("TypeError", "Tuple or struct_time argument required");
-        for (int i = 0; i < 9; i++) items[i] = tm_int_arg(v.v.t->items[i]);
+    } else if (rt_val_is_tuple(v)) {
+        if (rt_val_tuple_ptr(v)->len != 9) rt_fail("TypeError", "Tuple or struct_time argument required");
+        for (int i = 0; i < 9; i++) items[i] = tm_int_arg(rt_val_tuple_ptr(v)->items[i]);
     } else {
         rt_fail("TypeError", "Tuple or struct_time argument required");
     }
@@ -311,7 +311,7 @@ static void tm_extract_tuple(rt_val v, struct tm *out, const char **zone_out, lo
 static time_t tm_opt_seconds(rt_val *a, int64_t n, const char *who)
 {
     if (n > 1) rt_fail_fmt("TypeError", "%s expected at most 1 argument, got %lld", who, (long long)n);
-    if (n == 0 || a[0].tag == RT_T_NONE) return time(NULL);
+    if (n == 0 || rt_val_is_none(a[0])) return time(NULL);
     double s = tm_float_arg(a[0], who);
     if (isnan(s) || isinf(s)) rt_fail("ValueError", "timestamp out of range");
     return (time_t)floor(s);
@@ -339,12 +339,12 @@ static rt_val tm_mktime(rt_val *a, int64_t n)
     struct tm tm;
     memset(&tm, 0, sizeof tm);
     int64_t items[9];
-    if (a[0].tag == RT_T_OBJ && rt_class_is_subclass(a[0].v.o->cls, &tm_struct_time_class)) {
-        rt_struct_time_obj *o = (rt_struct_time_obj *)a[0].v.o;
+    if (rt_val_is_obj(a[0]) && rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &tm_struct_time_class)) {
+        rt_struct_time_obj *o = (rt_struct_time_obj *)rt_val_obj_ptr(a[0]);
         for (int i = 0; i < 9; i++) items[i] = o->items[i];
-    } else if (a[0].tag == RT_T_TUPLE) {
-        if (a[0].v.t->len != 9) rt_fail("TypeError", "Tuple or struct_time argument required");
-        for (int i = 0; i < 9; i++) items[i] = tm_int_arg(a[0].v.t->items[i]);
+    } else if (rt_val_is_tuple(a[0])) {
+        if (rt_val_tuple_ptr(a[0])->len != 9) rt_fail("TypeError", "Tuple or struct_time argument required");
+        for (int i = 0; i < 9; i++) items[i] = tm_int_arg(rt_val_tuple_ptr(a[0])->items[i]);
     } else {
         rt_fail("TypeError", "Tuple or struct_time argument required");
     }
@@ -366,8 +366,8 @@ static rt_val tm_mktime(rt_val *a, int64_t n)
 static rt_val tm_strftime(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "strftime expected at most 2 arguments, got %lld", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "strftime() argument 1 must be str, not %s", tag_name(a[0]));
-    rt_str fmt = *a[0].v.s;
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "strftime() argument 1 must be str, not %s", tag_name(a[0]));
+    rt_str fmt = *rt_val_str_ptr(a[0]);
     if (memchr(fmt.p, 0, (size_t)fmt.len)) rt_fail("ValueError", "embedded null character");
     struct tm tm;
     const char *zone = NULL;
@@ -411,7 +411,7 @@ static rt_val tm_asctime(rt_val *a, int64_t n)
 {
     if (n > 1) rt_fail_fmt("TypeError", "asctime expected at most 1 argument, got %lld", (long long)n);
     struct tm tm;
-    if (n == 0 || a[0].tag == RT_T_NONE) {
+    if (n == 0 || rt_val_is_none(a[0])) {
         time_t now = time(NULL);
         localtime_r(&now, &tm);
     } else {
@@ -459,12 +459,12 @@ static int tm_ci_prefix(const char *s, int64_t len, int64_t pos, const char *wor
 static rt_val tm_strptime(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "strptime expected at most 2 arguments, got %lld", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "strptime() argument 1 must be str, not %s", tag_name(a[0]));
-    rt_str inp = *a[0].v.s;
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "strptime() argument 1 must be str, not %s", tag_name(a[0]));
+    rt_str inp = *rt_val_str_ptr(a[0]);
     rt_str fmt = RT_STR("%a %b %d %H:%M:%S %Y");
     if (n == 2) {
-        if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "strptime() argument 2 must be str, not %s", tag_name(a[1]));
-        fmt = *a[1].v.s;
+        if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "strptime() argument 2 must be str, not %s", tag_name(a[1]));
+        fmt = *rt_val_str_ptr(a[1]);
     }
     static const char *const wshort[7] = { "mon", "tue", "wed", "thu", "fri", "sat", "sun" };
     static const char *const wlong[7] = { "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday" };

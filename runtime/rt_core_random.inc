@@ -154,14 +154,14 @@ static void rand_seed_int(rt_mt_state *s, rt_val a)
  * C uint64_t that nothing can allocate (MemoryError), a larger one is an OverflowError. */
 static uint64_t rand_k_of(rt_val k)
 {
-    if (k.tag != RT_T_INT && k.tag != RT_T_BOOL && k.tag != RT_T_BIG) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(k));
-    if (k.tag == RT_T_BIG) {
-        if (k.v.bg->neg) rt_fail("ValueError", "Cannot convert negative int");
-        if (k.v.bg->n > 2) rt_fail("OverflowError", "Python int too large for C uint64_t");
+    if (!rt_val_is_int(k) && !rt_val_is_bool(k) && !rt_val_is_big(k)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(k));
+    if (rt_val_is_big(k)) {
+        if (rt_val_big_ptr(k)->neg) rt_fail("ValueError", "Cannot convert negative int");
+        if (rt_val_big_ptr(k)->n > 2) rt_fail("OverflowError", "Python int too large for C uint64_t");
         rt_fail("MemoryError", "");
     }
-    if (k.v.i < 0) rt_fail("ValueError", "Cannot convert negative int");
-    return (uint64_t)k.v.i;
+    if (rt_val_i48(k) < 0) rt_fail("ValueError", "Cannot convert negative int");
+    return (uint64_t)rt_val_i48(k);
 }
 
 /* INT HOOK 3 of 3: the value of the number held in `words` (little endian) as an int: a plain int when it fits int64, else a big int. */
@@ -173,15 +173,15 @@ static rt_val rand_words_int(const uint32_t *w, uint64_t nwords)
 static void rand_seed_val(rt_mt_state *s, rt_val arg)
 {
     uint32_t key[2];
-    if (arg.tag == RT_T_NONE) { mt_seed_entropy(s); return; }
-    if (arg.tag == RT_T_INT || arg.tag == RT_T_BOOL || arg.tag == RT_T_BIG) {
+    if (rt_val_is_none(arg)) { mt_seed_entropy(s); return; }
+    if (rt_val_is_int(arg) || rt_val_is_bool(arg) || rt_val_is_big(arg)) {
         rand_seed_int(s, arg);
         return;
     }
     /* not an int: CPython seeds with PyObject_Hash(arg) as an unsigned 64-bit number, which is what hash() gives (py_hash: str and bytes as under
      * PYTHONHASHSEED=0, the policy of rt_f3_hash); an unhashable argument is a TypeError */
     const char *bad = NULL;
-    int64_t hv = arg.tag == RT_T_FLOAT ? py_hash_double(arg.v.f) : py_hash(arg, &bad);
+    int64_t hv = rt_val_is_float(arg) ? py_hash_double(rt_val_flt(arg)) : py_hash(arg, &bad);
     if (bad) rt_fail_fmt("TypeError", "unhashable type: '%s'", bad);
     uint64_t h = (uint64_t)(hv == -1 ? -2 : hv);
     key[0] = (uint32_t)h;
@@ -191,9 +191,9 @@ static void rand_seed_val(rt_mt_state *s, rt_val arg)
 
 static rt_mt_state *rand_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_nc__random_Random))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_nc__random_Random))
         rt_fail_fmt("TypeError", "descriptor '%s' for '_random.Random' objects doesn't apply to a '%s' object", meth, n < 1 ? "NoneType" : tag_name(a[0]));
-    return &((rt_random_obj *)a[0].v.o)->mt;
+    return &((rt_random_obj *)rt_val_obj_ptr(a[0]))->mt;
 }
 
 static rt_val nr_random(rt_val *a, int64_t n)
@@ -251,12 +251,12 @@ static rt_val nr_setstate(rt_val *a, int64_t n)
 {
     rt_mt_state *s = rand_self(a, n, "setstate");
     if (n != 2) rt_fail_fmt("TypeError", "Random.setstate() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (a[1].tag != RT_T_TUPLE) rt_fail("TypeError", "state vector must be a tuple");
-    rt_tuple *t = a[1].v.t;
+    if (!rt_val_is_tuple(a[1])) rt_fail("TypeError", "state vector must be a tuple");
+    rt_tuple *t = rt_val_tuple_ptr(a[1]);
     if (t->len != MT_N + 1) rt_fail("ValueError", "state vector is the wrong size");
     for (int i = 0; i < MT_N; i++) {                        /* element by element, like CPython: an error leaves the earlier words stored */
         rt_val e = t->items[i];
-        if (e.tag != RT_T_INT && e.tag != RT_T_BOOL && e.tag != RT_T_BIG) rt_fail("TypeError", "an integer is required");
+        if (!rt_val_is_int(e) && !rt_val_is_bool(e) && !rt_val_is_big(e)) rt_fail("TypeError", "an integer is required");
         bview ev;
         bv_set(&ev, e);
         if (ev.neg) rt_fail("OverflowError", "can't convert negative value to unsigned int");
@@ -264,9 +264,9 @@ static rt_val nr_setstate(rt_val *a, int64_t n)
         s->state[i] = ev.n > 0 ? ev.d[0] : 0;                /* (uint32_t) of the unsigned long: the low word */
     }
     rt_val ix = t->items[MT_N];
-    if (ix.tag != RT_T_INT && ix.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(ix));
-    if (ix.v.i < 0 || ix.v.i > MT_N) rt_fail("ValueError", "invalid state");
-    s->index = (int)ix.v.i;
+    if (!rt_val_is_int(ix) && !rt_val_is_bool(ix)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(ix));
+    if (rt_val_i48(ix) < 0 || rt_val_i48(ix) > MT_N) rt_fail("ValueError", "invalid state");
+    s->index = (int)rt_val_i48(ix);
     return rt_val_none();
 }
 
@@ -279,7 +279,7 @@ NR_FUNC(nf_random_getstate, nr_getstate, "Random.getstate");
 NR_FUNC(nf_random_setstate, nr_setstate, "Random.setstate");
 NR_FUNC(nf_random_getrandbits, nr_getrandbits, "Random.getrandbits");
 
-#define NR_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define NR_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 static rt_slot random_slots[] = {
     NR_SLOT("__init__", nf_random_init),
     NR_SLOT("random", nf_random_random),

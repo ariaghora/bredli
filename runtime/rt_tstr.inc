@@ -57,16 +57,16 @@ static void tstr_init(void);
 
 static rt_val tstr_make_interp(rt_class *cls, rt_val value, rt_val expr, rt_val conv, rt_val spec)
 {
-    if (expr.tag != RT_T_STR) {
+    if (!rt_val_is_str(expr)) {
         rt_fail_fmt("TypeError", "Interpolation() argument 'expression' must be str, not %s", tag_name(expr));
     }
-    if (conv.tag != RT_T_NONE) {
-        if (conv.tag != RT_T_STR || conv.v.s->len != 1 ||
-            (conv.v.s->p[0] != 's' && conv.v.s->p[0] != 'r' && conv.v.s->p[0] != 'a')) {
+    if (!rt_val_is_none(conv)) {
+        if (!rt_val_is_str(conv) || rt_val_str_ptr(conv)->len != 1 ||
+            (rt_val_str_ptr(conv)->p[0] != 's' && rt_val_str_ptr(conv)->p[0] != 'r' && rt_val_str_ptr(conv)->p[0] != 'a')) {
             rt_fail("ValueError", "Interpolation() argument 'conversion' must be one of 's', 'a' or 'r'");
         }
     }
-    if (spec.tag != RT_T_STR) {
+    if (!rt_val_is_str(spec)) {
         rt_fail_fmt("TypeError", "Interpolation() argument 'format_spec' must be str, not %s", tag_name(spec));
     }
     rt_interp_obj *o = (rt_interp_obj *)rt_obj_new(cls, sizeof(rt_interp_obj));
@@ -89,10 +89,10 @@ static rt_val tstr_make_template(rt_class *cls, rt_val strings_tup, rt_val inter
 
 static rt_interp_obj *interp_self(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_type_interpolation)) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_type_interpolation)) {
         rt_fail("TypeError", "descriptor requires a 'string.templatelib.Interpolation' object");
     }
-    return (rt_interp_obj *)a[0].v.o;
+    return (rt_interp_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val interp_get_value(rt_val *a, int64_t n) { return interp_self(a, n)->value; }
@@ -103,10 +103,10 @@ static rt_val interp_get_spec(rt_val *a, int64_t n) { return interp_self(a, n)->
 static rt_val interp_new(rt_val *a, int64_t n)
 {
     tstr_init();
-    if (n < 2 || a[0].tag != RT_T_CLASS) {
+    if (n < 2 || !rt_val_is_class(a[0])) {
         rt_fail("TypeError", "Interpolation() missing required argument 'value' (pos 1)");
     }
-    rt_class *cls = a[0].v.c;
+    rt_class *cls = rt_val_class_ptr(a[0]);
     if (!rt_class_is_subclass(cls, &rt_type_interpolation)) {
         rt_fail_fmt("TypeError", "Interpolation.__new__(%s): %s is not a subtype of Interpolation", cls->name, cls->name);
     }
@@ -137,24 +137,24 @@ static rt_val interp_repr(rt_val *a, int64_t n)
 
 static rt_val tpl_iter_self(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "__iter__() takes no arguments");
+    if (n != 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "__iter__() takes no arguments");
     return a[0];
 }
 
 static rt_val tpl_iter_next(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_template_iter_class)) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_template_iter_class)) {
         rt_fail("TypeError", "descriptor '__next__' requires a 'TemplateIter' object");
     }
-    rt_template_iter_obj *it = (rt_template_iter_obj *)a[0].v.o;
-    rt_tuple *strs = it->strings.v.t;
-    rt_tuple *ips = it->interpolations.v.t;
+    rt_template_iter_obj *it = (rt_template_iter_obj *)rt_val_obj_ptr(a[0]);
+    rt_tuple *strs = rt_val_tuple_ptr(it->strings);
+    rt_tuple *ips = rt_val_tuple_ptr(it->interpolations);
     for (;;) {
         if (!it->want_interp) {
             if (it->idx >= strs->len) rt_fail("StopIteration", "");
             rt_val s = strs->items[it->idx];
             it->want_interp = 1;
-            if (s.tag == RT_T_STR && s.v.s->len > 0) return s;
+            if (rt_val_is_str(s) && rt_val_str_ptr(s)->len > 0) return s;
         } else {
             if (it->idx >= ips->len) rt_fail("StopIteration", "");
             rt_val ip = ips->items[it->idx];
@@ -169,10 +169,10 @@ static rt_val tpl_iter_next(rt_val *a, int64_t n)
 
 static rt_template_obj *tpl_self(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_type_template)) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_type_template)) {
         rt_fail("TypeError", "descriptor requires a 'string.templatelib.Template' object");
     }
-    return (rt_template_obj *)a[0].v.o;
+    return (rt_template_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val tpl_get_strings(rt_val *a, int64_t n) { return tpl_self(a, n)->strings; }
@@ -181,10 +181,10 @@ static rt_val tpl_get_interps(rt_val *a, int64_t n) { return tpl_self(a, n)->int
 static rt_val tpl_get_values(rt_val *a, int64_t n)
 {
     rt_template_obj *o = tpl_self(a, n);
-    rt_tuple *ips = o->interpolations.v.t;
+    rt_tuple *ips = rt_val_tuple_ptr(o->interpolations);
     rt_tuple *vals = rt_tuple_new(ips->len);
     for (int64_t i = 0; i < ips->len; i++) {
-        rt_interp_obj *ip = (rt_interp_obj *)ips->items[i].v.o;
+        rt_interp_obj *ip = (rt_interp_obj *)rt_val_obj_ptr(ips->items[i]);
         vals->items[i] = ip->value;
     }
     return rt_val_tuple(vals);
@@ -193,10 +193,10 @@ static rt_val tpl_get_values(rt_val *a, int64_t n)
 static rt_val tpl_new(rt_val *a, int64_t n)
 {
     tstr_init();
-    if (n < 1 || a[0].tag != RT_T_CLASS) {
+    if (n < 1 || !rt_val_is_class(a[0])) {
         rt_fail("TypeError", "Template.__new__(X): X is not a type object");
     }
-    rt_class *cls = a[0].v.c;
+    rt_class *cls = rt_val_class_ptr(a[0]);
     if (!rt_class_is_subclass(cls, &rt_type_template)) {
         rt_fail_fmt("TypeError", "Template.__new__(%s): %s is not a subtype of Template", cls->name, cls->name);
     }
@@ -205,9 +205,9 @@ static rt_val tpl_new(rt_val *a, int64_t n)
     rt_str cur = { "", 0 };
     for (int64_t i = 1; i < n; i++) {
         rt_val v = a[i];
-        if (v.tag == RT_T_STR) {
-            cur = cur.len == 0 ? *v.v.s : rt_str_concat(cur, *v.v.s);
-        } else if (v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &rt_type_interpolation)) {
+        if (rt_val_is_str(v)) {
+            cur = cur.len == 0 ? *rt_val_str_ptr(v) : rt_str_concat(cur, *rt_val_str_ptr(v));
+        } else if (rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &rt_type_interpolation)) {
             rt_list_append(strs, rt_val_str(cur));
             rt_list_append(ips, v);
             cur = (rt_str){ "", 0 };
@@ -236,23 +236,23 @@ static rt_val tpl_iter(rt_val *a, int64_t n)
 
 static rt_val tpl_add(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_type_template)) {
+    if (n != 2 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_type_template)) {
         rt_fail("TypeError", "descriptor '__add__' requires a 'string.templatelib.Template' object");
     }
-    if (a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &rt_type_template)) {
+    if (!rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &rt_type_template)) {
         return rt_not_implemented();
     }
-    rt_template_obj *lhs = (rt_template_obj *)a[0].v.o;
-    rt_template_obj *rhs = (rt_template_obj *)a[1].v.o;
-    rt_tuple *ls = lhs->strings.v.t;
-    rt_tuple *rs = rhs->strings.v.t;
-    rt_tuple *li = lhs->interpolations.v.t;
-    rt_tuple *ri = rhs->interpolations.v.t;
+    rt_template_obj *lhs = (rt_template_obj *)rt_val_obj_ptr(a[0]);
+    rt_template_obj *rhs = (rt_template_obj *)rt_val_obj_ptr(a[1]);
+    rt_tuple *ls = rt_val_tuple_ptr(lhs->strings);
+    rt_tuple *rs = rt_val_tuple_ptr(rhs->strings);
+    rt_tuple *li = rt_val_tuple_ptr(lhs->interpolations);
+    rt_tuple *ri = rt_val_tuple_ptr(rhs->interpolations);
     int64_t n_strs = ls->len + rs->len - 1;
     int64_t n_ips = li->len + ri->len;
     rt_tuple *ns = rt_tuple_new(n_strs);
     for (int64_t i = 0; i < ls->len - 1; i++) ns->items[i] = ls->items[i];
-    ns->items[ls->len - 1] = rt_val_str(rt_str_concat(*ls->items[ls->len - 1].v.s, *rs->items[0].v.s));
+    ns->items[ls->len - 1] = rt_val_str(rt_str_concat(*rt_val_str_ptr(ls->items[ls->len - 1]), *rt_val_str_ptr(rs->items[0])));
     for (int64_t i = 1; i < rs->len; i++) ns->items[ls->len - 1 + i] = rs->items[i];
     rt_tuple *ni = rt_tuple_new(n_ips);
     for (int64_t i = 0; i < li->len; i++) ni->items[i] = li->items[i];

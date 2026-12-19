@@ -51,10 +51,10 @@ static void wrn_dict_clear(rt_dict *d)
 
 static rt_val wrn_cv_get(rt_val *a, int64_t n)
 {
-    if (n < 1 || n > 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &wrn_ctxvar_class) {
+    if (n < 1 || n > 2 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &wrn_ctxvar_class) {
         rt_fail("TypeError", "ContextVar.get() invalid arguments");
     }
-    rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)a[0].v.o;
+    rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)rt_val_obj_ptr(a[0]);
     if (cv->has_value) return cv->value;
     if (n == 2) return a[1];
     rt_fail("LookupError", "_warnings_context");
@@ -62,10 +62,10 @@ static rt_val wrn_cv_get(rt_val *a, int64_t n)
 
 static rt_val wrn_cv_set(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &wrn_ctxvar_class) {
+    if (n != 2 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &wrn_ctxvar_class) {
         rt_fail("TypeError", "ContextVar.set() takes exactly one argument");
     }
-    rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)a[0].v.o;
+    rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)rt_val_obj_ptr(a[0]);
     rt_wrn_ctxtoken *tok = (rt_wrn_ctxtoken *)rt_obj_new(&wrn_ctxtoken_class, sizeof(rt_wrn_ctxtoken));
     tok->var = cv;
     tok->old_value = cv->value;
@@ -78,14 +78,14 @@ static rt_val wrn_cv_set(rt_val *a, int64_t n)
 
 static rt_val wrn_cv_reset(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &wrn_ctxvar_class) {
+    if (n != 2 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &wrn_ctxvar_class) {
         rt_fail("TypeError", "ContextVar.reset() takes exactly one argument");
     }
-    if (a[1].tag != RT_T_OBJ || a[1].v.o->cls != &wrn_ctxtoken_class) {
+    if (!rt_val_is_obj(a[1]) || rt_val_obj_ptr(a[1])->cls != &wrn_ctxtoken_class) {
         rt_fail("TypeError", "expected a Token");
     }
-    rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)a[0].v.o;
-    rt_wrn_ctxtoken *tok = (rt_wrn_ctxtoken *)a[1].v.o;
+    rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)rt_val_obj_ptr(a[0]);
+    rt_wrn_ctxtoken *tok = (rt_wrn_ctxtoken *)rt_val_obj_ptr(a[1]);
     if (tok->var != cv) rt_fail("ValueError", "Token was created by a different ContextVar");
     if (tok->used) rt_fail("RuntimeError", "Token has already been used once");
     tok->used = 1;
@@ -96,10 +96,10 @@ static rt_val wrn_cv_reset(rt_val *a, int64_t n)
 
 static rt_val wrn_cv_name_get(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &wrn_ctxvar_class) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &wrn_ctxvar_class) {
         rt_fail("TypeError", "expected ContextVar");
     }
-    return ((rt_wrn_ctxvar *)a[0].v.o)->name;
+    return ((rt_wrn_ctxvar *)rt_val_obj_ptr(a[0]))->name;
 }
 
 static rt_val wrn_cv_repr(rt_val *a, int64_t n)
@@ -178,7 +178,7 @@ static bool wrn_get_warnings_mod(rt_val *out)
 {
     rt_dict *mods = rt_sys_modules();
     rt_val key = sys_cstr("warnings");
-    if (rt_dict_lookup(mods, key, out) && out->tag == RT_T_OBJ) {
+    if (rt_dict_lookup(mods, key, out) && rt_val_is_obj(*out)) {
         return true;
     }
     return false;
@@ -187,7 +187,7 @@ static bool wrn_get_warnings_mod(rt_val *out)
 static rt_val wrn_get_attr_from_mod(rt_val mod, const char *attr, rt_val fallback)
 {
     rt_val v;
-    if (mod.tag == RT_T_OBJ && rt_obj_extra_get(mod.v.o, rt_name_c(attr), &v)) {
+    if (rt_val_is_obj(mod) && rt_obj_extra_get(rt_val_obj_ptr(mod), rt_name_c(attr), &v)) {
         return v;
     }
     return fallback;
@@ -195,17 +195,17 @@ static rt_val wrn_get_attr_from_mod(rt_val mod, const char *attr, rt_val fallbac
 
 static rt_val wrn_active_filters(void)
 {
-    if (wrn_ctxvar_val.tag == RT_T_OBJ) {
-        rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)wrn_ctxvar_val.v.o;
-        if (cv->has_value && cv->value.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(wrn_ctxvar_val)) {
+        rt_wrn_ctxvar *cv = (rt_wrn_ctxvar *)rt_val_obj_ptr(wrn_ctxvar_val);
+        if (cv->has_value && rt_val_is_obj(cv->value)) {
             rt_val flt = rt_val_getattr_default(cv->value, rt_name_c("_filters"), rt_val_none());
-            if (flt.tag == RT_T_LIST) return flt;
+            if (rt_val_is_list(flt)) return flt;
         }
     }
     rt_val wmod;
     if (wrn_get_warnings_mod(&wmod)) {
         rt_val flt = wrn_get_attr_from_mod(wmod, "filters", rt_val_none());
-        if (flt.tag == RT_T_LIST) return flt;
+        if (rt_val_is_list(flt)) return flt;
     }
     return wrn_get_attr_from_mod(wrn_mod_val, "filters", rt_val_none());
 }
@@ -215,7 +215,7 @@ static rt_val wrn_active_defaultaction(void)
     rt_val wmod;
     if (wrn_get_warnings_mod(&wmod)) {
         rt_val da = wrn_get_attr_from_mod(wmod, "defaultaction", rt_val_none());
-        if (da.tag == RT_T_STR) return da;
+        if (rt_val_is_str(da)) return da;
     }
     return wrn_get_attr_from_mod(wrn_mod_val, "_defaultaction", sys_cstr("default"));
 }
@@ -225,24 +225,24 @@ static rt_val wrn_active_onceregistry(void)
     rt_val wmod;
     if (wrn_get_warnings_mod(&wmod)) {
         rt_val reg = wrn_get_attr_from_mod(wmod, "onceregistry", rt_val_none());
-        if (reg.tag == RT_T_DICT) return reg;
+        if (rt_val_is_dict(reg)) return reg;
     }
     return wrn_get_attr_from_mod(wrn_mod_val, "_onceregistry", rt_val_none());
 }
 
 static bool wrn_match_pattern(rt_val pat, rt_val text_val, int exact_if_str)
 {
-    if (pat.tag == RT_T_NONE) return true;
-    if (pat.tag == RT_T_STR) {
-        if (text_val.tag != RT_T_STR) return false;
+    if (rt_val_is_none(pat)) return true;
+    if (rt_val_is_str(pat)) {
+        if (!rt_val_is_str(text_val)) return false;
         if (exact_if_str) {
-            return rt_str_eq(*pat.v.s, *text_val.v.s);
+            return rt_str_eq(*rt_val_str_ptr(pat), *rt_val_str_ptr(text_val));
         }
-        int64_t plen = pat.v.s->len;
-        if (text_val.v.s->len < plen) return false;
+        int64_t plen = rt_val_str_ptr(pat)->len;
+        if (rt_val_str_ptr(text_val)->len < plen) return false;
         for (int64_t i = 0; i < plen; i++) {
-            unsigned char a = (unsigned char)pat.v.s->p[i];
-            unsigned char b = (unsigned char)text_val.v.s->p[i];
+            unsigned char a = (unsigned char)rt_val_str_ptr(pat)->p[i];
+            unsigned char b = (unsigned char)rt_val_str_ptr(text_val)->p[i];
             if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
             if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
             if (a != b) return false;
@@ -250,30 +250,30 @@ static bool wrn_match_pattern(rt_val pat, rt_val text_val, int exact_if_str)
         return true;
     }
     rt_val match_fn = rt_val_getattr_default(pat, rt_name_c("match"), rt_val_none());
-    if (match_fn.tag != RT_T_NONE) {
+    if (!rt_val_is_none(match_fn)) {
         rt_val m = rt_val_call(match_fn, &text_val, 1);
-        return m.tag != RT_T_NONE && rt_val_truthy(m);
+        return !rt_val_is_none(m) && rt_val_truthy(m);
     }
     return false;
 }
 
 static bool wrn_is_warning_subclass(rt_val v)
 {
-    return v.tag == RT_T_CLASS && rt_class_is_subclass(v.v.c, &rt_exc_Warning);
+    return rt_val_is_class(v) && rt_class_is_subclass(rt_val_class_ptr(v), &rt_exc_Warning);
 }
 
 static bool wrn_is_warning_instance(rt_val v)
 {
-    return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &rt_exc_Warning);
+    return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &rt_exc_Warning);
 }
 
 static void wrn_emit_fallback(rt_val text_v, rt_val cat_v, rt_val filename_v, int64_t lineno)
 {
-    const char *fname = (filename_v.tag == RT_T_STR && filename_v.v.s->p) ? filename_v.v.s->p : "sys";
-    int64_t flen = (filename_v.tag == RT_T_STR) ? filename_v.v.s->len : 3;
-    const char *cname = (cat_v.tag == RT_T_CLASS && cat_v.v.c->name) ? cat_v.v.c->name : "Warning";
-    const char *tptr = (text_v.tag == RT_T_STR && text_v.v.s->p) ? text_v.v.s->p : "";
-    int64_t tlen = (text_v.tag == RT_T_STR) ? text_v.v.s->len : 0;
+    const char *fname = (rt_val_is_str(filename_v) && rt_val_str_ptr(filename_v)->p) ? rt_val_str_ptr(filename_v)->p : "sys";
+    int64_t flen = (rt_val_is_str(filename_v)) ? rt_val_str_ptr(filename_v)->len : 3;
+    const char *cname = (rt_val_is_class(cat_v) && rt_val_class_ptr(cat_v)->name) ? rt_val_class_ptr(cat_v)->name : "Warning";
+    const char *tptr = (rt_val_is_str(text_v) && rt_val_str_ptr(text_v)->p) ? rt_val_str_ptr(text_v)->p : "";
+    int64_t tlen = (rt_val_is_str(text_v)) ? rt_val_str_ptr(text_v)->len : 0;
 
     size_t mark = g_sb.len;
     sb_put(fname, (size_t)flen);
@@ -288,11 +288,11 @@ static void wrn_emit_fallback(rt_val text_v, rt_val cat_v, rt_val filename_v, in
 
     rt_dict *mods = rt_sys_modules();
     rt_val sys_mod;
-    if (rt_dict_lookup(mods, sys_cstr("sys"), &sys_mod) && sys_mod.tag == RT_T_OBJ) {
+    if (rt_dict_lookup(mods, sys_cstr("sys"), &sys_mod) && rt_val_is_obj(sys_mod)) {
         rt_val err_stream = rt_val_getattr_default(sys_mod, rt_name_c("stderr"), rt_val_none());
-        if (err_stream.tag != RT_T_NONE) {
+        if (!rt_val_is_none(err_stream)) {
             rt_val write_fn = rt_val_getattr_default(err_stream, rt_name_c("write"), rt_val_none());
-            if (write_fn.tag != RT_T_NONE) {
+            if (!rt_val_is_none(write_fn)) {
                 rt_val arg = rt_val_str(line);
                 rt_try t;
                 rt_try_push(&t);
@@ -317,20 +317,20 @@ static rt_val wrn_do_warn_explicit(rt_val message, rt_val category, rt_val filen
 {
     wrn_ensure_roots();
 
-    if (filename.tag != RT_T_STR) {
+    if (!rt_val_is_str(filename)) {
         filename = rt_val_str(rt_val_to_str(filename));
     }
 
-    if (module.tag == RT_T_NONE) {
-        if (module_globals.tag == RT_T_DICT) {
+    if (rt_val_is_none(module)) {
+        if (rt_val_is_dict(module_globals)) {
             rt_val gname;
-            if (rt_dict_lookup(module_globals.v.d, sys_cstr("__name__"), &gname) && gname.tag == RT_T_STR) {
+            if (rt_dict_lookup(rt_val_dict_ptr(module_globals), sys_cstr("__name__"), &gname) && rt_val_is_str(gname)) {
                 module = gname;
             }
         }
-        if (module.tag == RT_T_NONE) {
-            const char *fp = filename.v.s->p ? filename.v.s->p : "";
-            int64_t flen = filename.v.s->len;
+        if (rt_val_is_none(module)) {
+            const char *fp = rt_val_str_ptr(filename)->p ? rt_val_str_ptr(filename)->p : "";
+            int64_t flen = rt_val_str_ptr(filename)->len;
             if (flen == 0) {
                 module = sys_cstr("<unknown>");
             } else if (flen >= 3 && memcmp(fp + flen - 3, ".py", 3) == 0) {
@@ -339,22 +339,22 @@ static rt_val wrn_do_warn_explicit(rt_val message, rt_val category, rt_val filen
                 module = filename;
             }
         }
-    } else if (module.tag != RT_T_STR) {
+    } else if (!rt_val_is_str(module)) {
         module = rt_val_str(rt_val_to_str(module));
     }
 
-    if (registry.tag == RT_T_NONE && module_globals.tag == RT_T_DICT) {
+    if (rt_val_is_none(registry) && rt_val_is_dict(module_globals)) {
         rt_val reg_key = sys_cstr("__warningregistry__");
         rt_val existing;
-        if (rt_dict_lookup(module_globals.v.d, reg_key, &existing) && existing.tag == RT_T_DICT) {
+        if (rt_dict_lookup(rt_val_dict_ptr(module_globals), reg_key, &existing) && rt_val_is_dict(existing)) {
             registry = existing;
         } else {
             rt_dict *nd = rt_dict_new();
             registry = rt_val_dict(nd);
-            rt_dict_set(module_globals.v.d, reg_key, registry);
+            rt_dict_set(rt_val_dict_ptr(module_globals), reg_key, registry);
         }
     }
-    if (registry.tag != RT_T_DICT) {
+    if (!rt_val_is_dict(registry)) {
         registry = rt_val_dict(wrn_default_registry);
     }
 
@@ -362,10 +362,10 @@ static rt_val wrn_do_warn_explicit(rt_val message, rt_val category, rt_val filen
     rt_val text_v;
     if (wrn_is_warning_instance(message)) {
         msg_obj = message;
-        category = rt_val_class(message.v.o->cls);
+        category = rt_val_class(rt_val_obj_ptr(message)->cls);
         text_v = rt_val_str(rt_val_to_str(message));
     } else {
-        if (category.tag == RT_T_NONE) {
+        if (rt_val_is_none(category)) {
             category = rt_val_class(&rt_exc_UserWarning);
         }
         if (!wrn_is_warning_subclass(category)) {
@@ -377,48 +377,48 @@ static rt_val wrn_do_warn_explicit(rt_val message, rt_val category, rt_val filen
 
     rt_val ver_key = sys_cstr("version");
     rt_val cur_ver;
-    if (!rt_dict_lookup(registry.v.d, ver_key, &cur_ver) ||
-        cur_ver.tag != RT_T_INT || cur_ver.v.i != wrn_filters_version) {
-        wrn_dict_clear(registry.v.d);
-        rt_dict_set(registry.v.d, ver_key, rt_val_int(wrn_filters_version));
+    if (!rt_dict_lookup(rt_val_dict_ptr(registry), ver_key, &cur_ver) ||
+        !rt_val_is_int(cur_ver) || rt_val_i48(cur_ver) != wrn_filters_version) {
+        wrn_dict_clear(rt_val_dict_ptr(registry));
+        rt_dict_set(rt_val_dict_ptr(registry), ver_key, rt_val_int(wrn_filters_version));
     }
 
     rt_val key_items[3] = { text_v, category, rt_val_int(lineno) };
     rt_val key = rt_val_tuple(rt_tuple_from(3, key_items));
     rt_val dummy_out;
-    if (rt_dict_lookup(registry.v.d, key, &dummy_out)) {
+    if (rt_dict_lookup(rt_val_dict_ptr(registry), key, &dummy_out)) {
         return rt_val_none();
     }
 
     rt_val action = rt_val_none();
     rt_val flt_list = wrn_active_filters();
-    if (flt_list.tag == RT_T_LIST) {
-        rt_list *fl = flt_list.v.l;
+    if (rt_val_is_list(flt_list)) {
+        rt_list *fl = rt_val_list_ptr(flt_list);
         for (int64_t i = 0; i < fl->len; i++) {
             rt_val item = rt_list_get(fl, i);
-            if (item.tag != RT_T_TUPLE || item.v.t->len != 5) continue;
-            rt_val f_act = item.v.t->items[0];
-            rt_val f_msg = item.v.t->items[1];
-            rt_val f_cat = item.v.t->items[2];
-            rt_val f_mod = item.v.t->items[3];
-            rt_val f_ln  = item.v.t->items[4];
+            if (!rt_val_is_tuple(item) || rt_val_tuple_ptr(item)->len != 5) continue;
+            rt_val f_act = rt_val_tuple_ptr(item)->items[0];
+            rt_val f_msg = rt_val_tuple_ptr(item)->items[1];
+            rt_val f_cat = rt_val_tuple_ptr(item)->items[2];
+            rt_val f_mod = rt_val_tuple_ptr(item)->items[3];
+            rt_val f_ln  = rt_val_tuple_ptr(item)->items[4];
 
-            if (f_cat.tag == RT_T_CLASS) {
-                if (!rt_class_is_subclass(category.v.c, f_cat.v.c)) continue;
+            if (rt_val_is_class(f_cat)) {
+                if (!rt_class_is_subclass(rt_val_class_ptr(category), rt_val_class_ptr(f_cat))) continue;
             }
-            if (f_ln.tag == RT_T_INT && f_ln.v.i != 0 && f_ln.v.i != lineno) continue;
+            if (rt_val_is_int(f_ln) && rt_val_i48(f_ln) != 0 && rt_val_i48(f_ln) != lineno) continue;
             if (!wrn_match_pattern(f_msg, text_v, 0)) continue;
             if (!wrn_match_pattern(f_mod, module, 1)) continue;
             action = f_act;
             break;
         }
     }
-    if (action.tag != RT_T_STR) {
+    if (!rt_val_is_str(action)) {
         action = wrn_active_defaultaction();
     }
 
-    const char *act = (action.tag == RT_T_STR && action.v.s->p) ? action.v.s->p : "default";
-    int64_t alen = (action.tag == RT_T_STR) ? action.v.s->len : 7;
+    const char *act = (rt_val_is_str(action) && rt_val_str_ptr(action)->p) ? rt_val_str_ptr(action)->p : "default";
+    int64_t alen = (rt_val_is_str(action)) ? rt_val_str_ptr(action)->len : 7;
 
     if (alen == 6 && memcmp(act, "ignore", 6) == 0) {
         return rt_val_none();
@@ -429,22 +429,22 @@ static rt_val wrn_do_warn_explicit(rt_val message, rt_val category, rt_val filen
     if ((alen == 6 && memcmp(act, "always", 6) == 0) || (alen == 3 && memcmp(act, "all", 3) == 0)) {
         /* always show */
     } else if (alen == 4 && memcmp(act, "once", 4) == 0) {
-        rt_dict_set(registry.v.d, key, rt_val_int(1));
+        rt_dict_set(rt_val_dict_ptr(registry), key, rt_val_int(1));
         rt_val oreg = wrn_active_onceregistry();
-        if (oreg.tag == RT_T_DICT) {
+        if (rt_val_is_dict(oreg)) {
             rt_val oitems[2] = { text_v, category };
             rt_val okey = rt_val_tuple(rt_tuple_from(2, oitems));
-            if (rt_dict_lookup(oreg.v.d, okey, &dummy_out)) return rt_val_none();
-            rt_dict_set(oreg.v.d, okey, rt_val_int(1));
+            if (rt_dict_lookup(rt_val_dict_ptr(oreg), okey, &dummy_out)) return rt_val_none();
+            rt_dict_set(rt_val_dict_ptr(oreg), okey, rt_val_int(1));
         }
     } else if (alen == 6 && memcmp(act, "module", 6) == 0) {
-        rt_dict_set(registry.v.d, key, rt_val_int(1));
+        rt_dict_set(rt_val_dict_ptr(registry), key, rt_val_int(1));
         rt_val aitems[3] = { text_v, category, rt_val_int(0) };
         rt_val akey = rt_val_tuple(rt_tuple_from(3, aitems));
-        if (rt_dict_lookup(registry.v.d, akey, &dummy_out)) return rt_val_none();
-        rt_dict_set(registry.v.d, akey, rt_val_int(1));
+        if (rt_dict_lookup(rt_val_dict_ptr(registry), akey, &dummy_out)) return rt_val_none();
+        rt_dict_set(rt_val_dict_ptr(registry), akey, rt_val_int(1));
     } else if (alen == 7 && memcmp(act, "default", 7) == 0) {
-        rt_dict_set(registry.v.d, key, rt_val_int(1));
+        rt_dict_set(rt_val_dict_ptr(registry), key, rt_val_int(1));
     } else {
         rt_fail_fmt("RuntimeError", "Unrecognized action (%.*s) in warnings.filters", (int)alen, act);
     }
@@ -453,7 +453,7 @@ static rt_val wrn_do_warn_explicit(rt_val message, rt_val category, rt_val filen
     if (wrn_get_warnings_mod(&wmod)) {
         rt_val wm_cls = wrn_get_attr_from_mod(wmod, "WarningMessage", rt_val_none());
         rt_val show_fn = wrn_get_attr_from_mod(wmod, "_showwarnmsg", rt_val_none());
-        if (wm_cls.tag != RT_T_NONE && show_fn.tag != RT_T_NONE) {
+        if (!rt_val_is_none(wm_cls) && !rt_val_is_none(show_fn)) {
             rt_val wm_args[7] = { msg_obj, category, filename, rt_val_int(lineno), rt_val_none(), rt_val_none(), source };
             rt_val wm = rt_val_call(wm_cls, wm_args, 7);
             (void)rt_val_call(show_fn, &wm, 1);
@@ -475,14 +475,14 @@ static rt_val wrn_warn(rt_val *a, int64_t n)
     rt_val stacklevel = n >= 3 ? a[2] : rt_val_int(1);
     rt_val source = n >= 4 ? a[3] : rt_val_none();
     (void)stacklevel;
-    if (n >= 5 && a[4].tag != RT_T_DUMMY) {
-        if (a[4].tag != RT_T_TUPLE) {
+    if (n >= 5 && !rt_val_is_dummy(a[4])) {
+        if (!rt_val_is_tuple(a[4])) {
             rt_fail_fmt("TypeError", "skip_file_prefixes must be a tuple of strs, not %s", tag_name(a[4]));
         }
     }
     if (wrn_is_warning_instance(message)) {
-        category = rt_val_class(message.v.o->cls);
-    } else if (category.tag == RT_T_NONE) {
+        category = rt_val_class(rt_val_obj_ptr(message)->cls);
+    } else if (rt_val_is_none(category)) {
         category = rt_val_class(&rt_exc_UserWarning);
     } else if (!wrn_is_warning_subclass(category)) {
         rt_fail_fmt("TypeError", "category must be a Warning subclass, not '%s'", tag_name(category));
@@ -509,9 +509,9 @@ static rt_val wrn_warn_explicit(rt_val *a, int64_t n)
 
 static const char *const wrn_warn_pnames[] = { "message", "category", "stacklevel", "source", "skip_file_prefixes" };
 static rt_val wrn_warn_defaults[] = {
-    { RT_T_NONE, { 0 } },
-    { RT_T_INT, { .i = 1 } },
-    { RT_T_NONE, { 0 } },
+    RT_VAL_NONE_INIT,
+    RT_VAL_INT_INIT(1),
+    RT_VAL_NONE_INIT,
 };
 static const uint8_t wrn_warn_kwdef[] = { 1 };
 static const rt_sig wrn_warn_sig = { .nposonly = 0, .nkwonly = 1, .kwhasdef = wrn_warn_kwdef };
@@ -522,10 +522,10 @@ static rt_func wrnf_warn = {
 
 static const char *const wrn_we_pnames[] = { "message", "category", "filename", "lineno", "module", "registry", "module_globals", "source" };
 static rt_val wrn_we_defaults[] = {
-    { RT_T_NONE, { 0 } },
-    { RT_T_NONE, { 0 } },
-    { RT_T_NONE, { 0 } },
-    { RT_T_NONE, { 0 } },
+    RT_VAL_NONE_INIT,
+    RT_VAL_NONE_INIT,
+    RT_VAL_NONE_INIT,
+    RT_VAL_NONE_INIT,
 };
 static const rt_sig wrn_we_sig = { .nposonly = 0, .nkwonly = 0 };
 static rt_func wrnf_warn_explicit = {

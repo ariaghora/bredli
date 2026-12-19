@@ -33,8 +33,8 @@ rt_class rt_type_staticmethod = { .name = "staticmethod", .fields = staticmethod
 
 int descr_kind(rt_val v)      /* 0: not a descriptor, 1 property, 2 classmethod, 3 staticmethod; an instance of a subclass of one of them is the same kind */
 {
-    if (v.tag != RT_T_OBJ) return 0;
-    const rt_class *c = v.v.o->cls;
+    if (!rt_val_is_obj(v)) return 0;
+    const rt_class *c = rt_val_obj_ptr(v)->cls;
     if (c == &rt_type_property) return 1;
     if (c == &rt_type_classmethod) return 2;
     if (c == &rt_type_staticmethod) return 3;
@@ -46,14 +46,14 @@ int descr_kind(rt_val v)      /* 0: not a descriptor, 1 property, 2 classmethod,
     return 0;
 }
 
-static rt_val descr_static_fn(rt_val d) { return ((rt_fnwrap *)d.v.o)->fn; }
+static rt_val descr_static_fn(rt_val d) { return ((rt_fnwrap *)rt_val_obj_ptr(d))->fn; }
 
 static const rt_func *descr_prop_fget_info(rt_val d, uint8_t *out_kind)
 {
-    if (d.tag != RT_T_OBJ || d.v.o->cls != &rt_type_property) return NULL;
-    const rt_property *p = (const rt_property *)d.v.o;
-    if (p->fget.tag != RT_T_FUNC) return NULL;
-    const rt_func *fn = p->fget.v.fn;
+    if (!rt_val_is_obj(d) || rt_val_obj_ptr(d)->cls != &rt_type_property) return NULL;
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(d);
+    if (!rt_val_is_func(p->fget)) return NULL;
+    const rt_func *fn = rt_val_func_ptr(p->fget);
     if (!fn->sig && !(fn->co_flags & 0x100) && fn->nparams == 1) {
         *out_kind = (fn->has_env & 1) ? RT_AIC_PROPERTY_ENV : RT_AIC_PROPERTY;
         return fn;
@@ -64,11 +64,11 @@ static const rt_func *descr_prop_fget_info(rt_val d, uint8_t *out_kind)
 
 static const rt_func *descr_wrap_func(rt_val d, int kind)
 {
-    if (d.tag != RT_T_OBJ) return NULL;
+    if (!rt_val_is_obj(d)) return NULL;
     const rt_class *want = kind == 2 ? &rt_type_classmethod : &rt_type_staticmethod;
-    if (d.v.o->cls != want) return NULL;
-    rt_val wf = ((const rt_fnwrap *)d.v.o)->fn;
-    return wf.tag == RT_T_FUNC ? wf.v.fn : NULL;
+    if (rt_val_obj_ptr(d)->cls != want) return NULL;
+    rt_val wf = ((const rt_fnwrap *)rt_val_obj_ptr(d))->fn;
+    return rt_val_is_func(wf) ? rt_val_func_ptr(wf) : NULL;
 }
 
 /* `__isabstractmethod__` of a property (any of fget, fset, fdel has it), a classmethod or a staticmethod (the wrapped function has it): False
@@ -80,17 +80,17 @@ static bool descr_isabstract(rt_val d, rt_val *out)
     rt_val parts[3];
     int np = 0;
     if (k == 1) {
-        const rt_property *p = (const rt_property *)d.v.o;
+        const rt_property *p = (const rt_property *)rt_val_obj_ptr(d);
         parts[np++] = p->fget;
         parts[np++] = p->fset;
         parts[np++] = p->fdel;
     } else {
-        parts[np++] = ((const rt_fnwrap *)d.v.o)->fn;
+        parts[np++] = ((const rt_fnwrap *)rt_val_obj_ptr(d))->fn;
     }
     static const rt_name *nm;
     if (!nm) nm = rt_name_c("__isabstractmethod__");
     for (int i = 0; i < np; i++) {
-        if (parts[i].tag == RT_T_NONE) continue;
+        if (rt_val_is_none(parts[i])) continue;
         if (rt_val_truthy(rt_val_getattr_default(parts[i], nm, rt_val_bool(0)))) {
             *out = rt_val_bool(1);
             return true;
@@ -119,21 +119,21 @@ static rt_val property_copy(const rt_property *p, rt_val fget, rt_val fset, rt_v
 static rt_val property_getter(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "property.getter() takes exactly one argument (%lld given)", (long long)(n - 1));
-    const rt_property *p = (const rt_property *)a[0].v.o;
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(a[0]);
     return property_copy(p, a[1], p->fset, p->fdel);
 }
 
 static rt_val property_setter(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "property.setter() takes exactly one argument (%lld given)", (long long)(n - 1));
-    const rt_property *p = (const rt_property *)a[0].v.o;
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(a[0]);
     return property_copy(p, p->fget, a[1], p->fdel);
 }
 
 static rt_val property_deleter(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "property.deleter() takes exactly one argument (%lld given)", (long long)(n - 1));
-    const rt_property *p = (const rt_property *)a[0].v.o;
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(a[0]);
     return property_copy(p, p->fget, p->fset, a[1]);
 }
 
@@ -143,7 +143,7 @@ static rt_val property_init(rt_val *a, int64_t n)
 {
     if (n < 1 || descr_kind(a[0]) != 1) rt_fail("TypeError", "descriptor '__init__' requires a 'property' object");
     if (n > 5) rt_fail_fmt("TypeError", "property expected at most 4 arguments, got %lld", (long long)(n - 1));
-    rt_property *p = (rt_property *)a[0].v.o;
+    rt_property *p = (rt_property *)rt_val_obj_ptr(a[0]);
     p->fget = n > 1 ? a[1] : rt_val_none();
     p->fset = n > 2 ? a[2] : rt_val_none();
     p->fdel = n > 3 ? a[3] : rt_val_none();
@@ -156,7 +156,7 @@ static rt_val fnwrap_init(rt_val *a, int64_t n, int kind, const char *name)
 {
     if (n < 1 || descr_kind(a[0]) != kind) rt_fail_fmt("TypeError", "descriptor '__init__' requires a '%s' object", name);
     if (n != 2) rt_fail_fmt("TypeError", "%s expected 1 argument, got %lld", name, (long long)(n - 1));
-    ((rt_fnwrap *)a[0].v.o)->fn = a[1];
+    ((rt_fnwrap *)rt_val_obj_ptr(a[0]))->fn = a[1];
     descr_live++;
     return rt_val_none();
 }
@@ -166,15 +166,15 @@ static rt_val staticmethod_init(rt_val *a, int64_t n) { return fnwrap_init(a, n,
 static rt_val descr_dunder_get(rt_val *a, int64_t n)
 {
     if (n < 2 || n > 3) rt_fail("TypeError", "__get__ expected 1 or 2 arguments");
-    rt_class *owner = (n == 3 && a[2].tag == RT_T_CLASS) ? a[2].v.c : (a[1].tag == RT_T_OBJ ? a[1].v.o->cls : NULL);
-    return descr_get(a[0], a[1], a[1].tag != RT_T_NONE, owner);
+    rt_class *owner = (n == 3 && rt_val_is_class(a[2])) ? rt_val_class_ptr(a[2]) : (rt_val_is_obj(a[1]) ? rt_val_obj_ptr(a[1])->cls : NULL);
+    return descr_get(a[0], a[1], !rt_val_is_none(a[1]), owner);
 }
 
 static rt_val property_dunder_set(rt_val *a, int64_t n)
 {
     if (n != 3) rt_fail("TypeError", "property.__set__ expected 2 arguments");
-    const rt_property *p = (const rt_property *)a[0].v.o;
-    if (p->fset.tag == RT_T_NONE) rt_fail("AttributeError", "property has no setter");
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(a[0]);
+    if (rt_val_is_none(p->fset)) rt_fail("AttributeError", "property has no setter");
     rt_val args[2] = { a[1], a[2] };
     rt_val_call(p->fset, args, 2);
     return rt_val_none();
@@ -183,8 +183,8 @@ static rt_val property_dunder_set(rt_val *a, int64_t n)
 static rt_val property_dunder_delete(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail("TypeError", "property.__delete__ expected 1 argument");
-    const rt_property *p = (const rt_property *)a[0].v.o;
-    if (p->fdel.tag == RT_T_NONE) rt_fail("AttributeError", "property has no deleter");
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(a[0]);
+    if (rt_val_is_none(p->fdel)) rt_fail("AttributeError", "property has no deleter");
     rt_val_call(p->fdel, &a[1], 1);
     return rt_val_none();
 }
@@ -269,9 +269,9 @@ static _Noreturn void property_fail(const rt_property *p, const rt_class *cls, c
     if (!dunder_name) dunder_name = rt_name_c("__name__");
     rt_val fns[3] = { p->fget, p->fset, p->fdel };
     for (int k = 0; k < 3; k++) {
-        if (fns[k].tag == RT_T_NONE) continue;
+        if (rt_val_is_none(fns[k])) continue;
         rt_val nm = rt_val_getattr_default(fns[k], dunder_name, rt_val_none());
-        if (nm.tag == RT_T_STR) rt_fail_fmt("AttributeError", "property '%s' of '%s' object has no %s", nm.v.s->p, cls->name, what);
+        if (rt_val_is_str(nm)) rt_fail_fmt("AttributeError", "property '%s' of '%s' object has no %s", rt_val_str_ptr(nm)->p, cls->name, what);
     }
     rt_fail_fmt("AttributeError", "property of '%s' object has no %s", cls->name, what);
 }
@@ -282,12 +282,12 @@ rt_val descr_get(rt_val d, rt_val inst, bool has_inst, rt_class *owner)
     switch (descr_kind(d)) {
     case 1: {
         if (!has_inst) return d;
-        const rt_property *p = (const rt_property *)d.v.o;
-        if (p->fget.tag == RT_T_NONE) property_fail(p, inst.v.o->cls, "getter", NULL);
+        const rt_property *p = (const rt_property *)rt_val_obj_ptr(d);
+        if (rt_val_is_none(p->fget)) property_fail(p, rt_val_obj_ptr(inst)->cls, "getter", NULL);
         return rt_val_call(p->fget, &inst, 1);
     }
-    case 2: return rt_bound_new(rt_val_class(owner), ((const rt_fnwrap *)d.v.o)->fn);
-    case 3: return ((const rt_fnwrap *)d.v.o)->fn;
+    case 2: return rt_bound_new(rt_val_class(owner), ((const rt_fnwrap *)rt_val_obj_ptr(d))->fn);
+    case 3: return ((const rt_fnwrap *)rt_val_obj_ptr(d))->fn;
     default: return d;
     }
 }
@@ -297,8 +297,8 @@ static bool descr_set(rt_obj *o, const rt_name *name, rt_val v)
 {
     rt_val d;
     if (!class_find(o->cls, name, &d) || descr_kind(d) != 1) return false;
-    const rt_property *p = (const rt_property *)d.v.o;
-    if (p->fset.tag == RT_T_NONE) property_fail(p, o->cls, "setter", name);
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(d);
+    if (rt_val_is_none(p->fset)) property_fail(p, o->cls, "setter", name);
     rt_val args[2];
     args[0] = rt_val_obj(o);
     args[1] = v;
@@ -311,8 +311,8 @@ static bool descr_del(rt_obj *o, const rt_name *name)
 {
     rt_val d;
     if (!class_find(o->cls, name, &d) || descr_kind(d) != 1) return false;
-    const rt_property *p = (const rt_property *)d.v.o;
-    if (p->fdel.tag == RT_T_NONE) property_fail(p, o->cls, "deleter", name);
+    const rt_property *p = (const rt_property *)rt_val_obj_ptr(d);
+    if (rt_val_is_none(p->fdel)) property_fail(p, o->cls, "deleter", name);
     rt_val self = rt_val_obj(o);
     rt_val_call(p->fdel, &self, 1);
     return true;

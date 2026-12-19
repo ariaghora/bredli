@@ -84,23 +84,23 @@ static rt_val pl_default(int kind)
 /* the kind of the payload of v when v is an instance that has one */
 int pl_obj_kind(rt_val v)
 {
-    if (v.tag != RT_T_OBJ || !v.v.o || !v.v.o->cls) return PLK_NONE;
-    return pl_base_kind(v.v.o->cls);
+    if (!rt_val_is_obj(v) || !rt_val_obj_ptr(v) || !rt_val_obj_ptr(v)->cls) return PLK_NONE;
+    return pl_base_kind(rt_val_obj_ptr(v)->cls);
 }
 
 /* v itself, or its payload when v is an instance of a class that derives from a builtin type */
 rt_val pl_self(rt_val v)
 {
-    if (v.tag == RT_T_OBJ && cls_live && pl_obj_kind(v)) return ((rt_pobj *)v.v.o)->payload;
+    if (rt_val_is_obj(v) && cls_live && pl_obj_kind(v)) return ((rt_pobj *)rt_val_obj_ptr(v))->payload;
     return v;
 }
 
 /* `*v` becomes the payload when it is an instance whose payload has the tag (an int payload also counts for RT_T_INT) */
 bool pl_unwrap_tag(rt_val *v, int tag)
 {
-    if (v->tag != RT_T_OBJ || !cls_live || !pl_obj_kind(*v)) return false;
-    rt_val p = ((rt_pobj *)v->v.o)->payload;
-    if (p.tag != tag) return false;
+    if (!rt_val_is_obj(*v) || !cls_live || !pl_obj_kind(*v)) return false;
+    rt_val p = ((rt_pobj *)rt_val_obj_ptr(*v))->payload;
+    if (rt_val_tag(p) != tag) return false;
     *v = p;
     return true;
 }
@@ -109,9 +109,9 @@ bool pl_unwrap_tag(rt_val *v, int tag)
 bool pl_obj_is_kind(rt_val v, int tag)
 {
     if (!cls_live || !pl_obj_kind(v)) return false;
-    rt_val p = ((rt_pobj *)v.v.o)->payload;
-    if (tag == RT_T_INT) return p.tag == RT_T_INT || p.tag == RT_T_BIG;
-    return p.tag == tag;
+    rt_val p = ((rt_pobj *)rt_val_obj_ptr(v))->payload;
+    if (tag == RT_T_INT) return rt_val_is_int(p) || rt_val_is_big(p);
+    return rt_val_tag(p) == tag;
 }
 
 /* an instance of c: the payload is empty for a mutable kind, built by the builtin's __new__ from the arguments for an immutable one */
@@ -144,7 +144,7 @@ enum { PL_NAMES(PL_ENUM) PL_COUNT };
 static rt_val pl_dunder(int id, rt_val *a, int64_t n);
 #define PL_DEFINE(id)                                                                                                                                 \
     static rt_val pl_thunk_##id(rt_val *a, int64_t n) { return pl_dunder(PL_##id, a, n); }                                                              \
-    static rt_func pl_func_##id = { pl_thunk_##id, "__" #id "__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
+    static rt_func pl_func_##id = { pl_thunk_##id, "__" #id "__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
 PL_NAMES(PL_DEFINE)
 #define PL_FPTR(id) &pl_func_##id,
 static rt_func *const pl_funcs[PL_COUNT] = { PL_NAMES(PL_FPTR) };
@@ -234,7 +234,7 @@ static bool pl_has_method(int kind, const rt_name *n)
 static rt_val pl_meth_thunk(rt_val *a, int64_t n)
 {
     if (n < 2) rt_fail("TypeError", "descriptor needs an object");
-    return rt_val_call_method(pl_self(a[1]), a[0].v.s->p, a + 2, n - 2);
+    return rt_val_call_method(pl_self(a[1]), rt_val_str_ptr(a[0])->p, a + 2, n - 2);
 }
 
 static rt_val pl_method_func(const rt_name *n)
@@ -250,18 +250,18 @@ static rt_val pl_method_func(const rt_name *n)
 
 static rt_val cls_native_new(rt_val *a, int64_t n);
 static rt_func pl_new_funcs[PLK_BYTEARRAY + 1] = {
-    { NULL, NULL, -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "list.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "dict.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "set.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "frozenset.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "tuple.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "str.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "int.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "float.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "complex.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "bytes.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
-    { cls_native_new, "bytearray.__new__", -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 },
+    { NULL, NULL, -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "list.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "dict.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "set.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "frozenset.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "tuple.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "str.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "int.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "float.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "complex.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "bytes.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
+    { cls_native_new, "bytearray.__new__", -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 },
 };
 
 /* the attribute n of the builtin type m (a class of the mro that is one of them), as a function that takes the receiver first */
@@ -287,14 +287,14 @@ static bool pl_native_is(rt_class *c, int id)
     if (!pl_tab_ready) pl_tab_init();
     rt_val fn;
     if (!mro_method(c, pl_dunder_rt[id], &fn)) return false;
-    return fn.tag == RT_T_FUNC && fn.v.fn == pl_funcs[id];
+    return rt_val_is_func(fn) && rt_val_func_ptr(fn) == pl_funcs[id];
 }
 
 /* for x in instance: the payload is iterated itself when the class does not define __iter__ */
 static bool pl_iter(rt_val o, rt_iter *it)
 {
-    if (!pl_obj_kind(o) || !pl_native_is(o.v.o->cls, PL_iter)) return false;
-    *it = rt_val_iter(((rt_pobj *)o.v.o)->payload);
+    if (!pl_obj_kind(o) || !pl_native_is(rt_val_obj_ptr(o)->cls, PL_iter)) return false;
+    *it = rt_val_iter(((rt_pobj *)rt_val_obj_ptr(o))->payload);
     return true;
 }
 
@@ -302,33 +302,33 @@ static bool pl_iter(rt_val o, rt_iter *it)
 static int64_t pl_obj_hash(rt_val o, const char **bad)
 {
     rt_val fn;
-    rt_class *c = o.v.o->cls;
-    if (!mro_method(c, rt_wk(RT_WK_HASH), &fn)) return mix64((uint64_t)(uintptr_t)o.v.o);
-    if (fn.tag == RT_T_FUNC && fn.v.fn == pl_funcs[PL_hash]) {
-        int64_t h = py_hash(((rt_pobj *)o.v.o)->payload, bad);
+    rt_class *c = rt_val_obj_ptr(o)->cls;
+    if (!mro_method(c, rt_wk(RT_WK_HASH), &fn)) return mix64((uint64_t)(uintptr_t)rt_val_obj_ptr(o));
+    if (rt_val_is_func(fn) && rt_val_func_ptr(fn) == pl_funcs[PL_hash]) {
+        int64_t h = py_hash(((rt_pobj *)rt_val_obj_ptr(o))->payload, bad);
         if (*bad) *bad = c->name;
         return h;
     }
     rt_val r = call_self(fn, o, NULL, 0);
-    if (r.tag == RT_T_BIG) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
-    if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail("TypeError", "__hash__ method should return an integer");
-    return r.v.i == -1 ? -2 : r.v.i;
+    if (rt_val_is_big(r)) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
+    if (!rt_val_is_int(r) && !rt_val_is_bool(r)) rt_fail("TypeError", "__hash__ method should return an integer");
+    return rt_val_i48(r) == -1 ? -2 : rt_val_i48(r);
 }
 
 /* hash(x) of an instance that holds a builtin value and does not define __hash__: CPython's hash of the value */
 bool pl_obj_py_hash(rt_val o, const char **bad, int64_t *out)
 {
-    if (!cls_live || !pl_obj_kind(o) || !pl_native_is(o.v.o->cls, PL_hash)) return false;
-    *out = py_hash(((rt_pobj *)o.v.o)->payload, bad);
-    if (*bad) *bad = o.v.o->cls->name;
+    if (!cls_live || !pl_obj_kind(o) || !pl_native_is(rt_val_obj_ptr(o)->cls, PL_hash)) return false;
+    *out = py_hash(((rt_pobj *)rt_val_obj_ptr(o))->payload, bad);
+    if (*bad) *bad = rt_val_obj_ptr(o)->cls->name;
     return true;
 }
 
 /* x[a:b] of an instance that holds a list, tuple, str or bytes and does not define __getitem__: x becomes its payload */
 bool pl_slice_payload(rt_val *x)
 {
-    if (!cls_live || !pl_obj_kind(*x) || !pl_native_is(x->v.o->cls, PL_getitem)) return false;
-    *x = ((rt_pobj *)x->v.o)->payload;
+    if (!cls_live || !pl_obj_kind(*x) || !pl_native_is(rt_val_obj_ptr(*x)->cls, PL_getitem)) return false;
+    *x = ((rt_pobj *)rt_val_obj_ptr(*x))->payload;
     return true;
 }
 
@@ -346,7 +346,7 @@ static rt_str pl_set_repr(rt_val self, rt_val p)
     const char *end = s.p + s.len;
     if (brace && brace != s.p) end -= 1;                      /* frozenset repr wraps the braces in parentheses: drop the closing parenthesis too */
     size_t mark = g_sb.len;
-    sb_puts(self.v.o->cls->name);
+    sb_puts(rt_val_obj_ptr(self)->cls->name);
     sb_putc('(');
     if (brace) sb_put(brace, end - brace);
     sb_putc(')');
@@ -359,10 +359,10 @@ static rt_val pl_init(rt_val *a, int64_t n, int kind, rt_val p)
     const char *tn = kind == PLK_LIST ? "list" : kind == PLK_DICT ? "dict" : "set";
     if (n > 2) rt_fail_fmt("TypeError", "%s expected at most 1 argument, got %lld", tn, (long long)(n - 1));
     if (kind == PLK_LIST) {
-        p.v.l->len = 0;
-        if (n == 2) rt_list_extend(p.v.l, a[1]);
+        rt_val_list_ptr(p)->len = 0;
+        if (n == 2) rt_list_extend(rt_val_list_ptr(p), a[1]);
     } else if (kind == PLK_DICT) {
-        if (n == 2) dict_update_from(p.v.d, a[1]);
+        if (n == 2) dict_update_from(rt_val_dict_ptr(p), a[1]);
     } else if (kind == PLK_SET) {
         rt_val_call_method(p, "clear", NULL, 0);
         if (n == 2) rt_val_call_method(p, "update", a + 1, 1);
@@ -375,7 +375,7 @@ static rt_val pl_dunder(int id, rt_val *a, int64_t n)
     if (n < 1) rt_fail("TypeError", "descriptor needs an object");
     rt_val self = a[0];
     int kind = pl_obj_kind(self);
-    rt_val p = kind ? ((rt_pobj *)self.v.o)->payload : self;
+    rt_val p = kind ? ((rt_pobj *)rt_val_obj_ptr(self))->payload : self;
     rt_val o = n > 1 ? pl_self(a[1]) : p;
     switch (id) {
     case PL_len: PL_ARGC(0); return rt_val_int(rt_val_len(p));
@@ -383,8 +383,8 @@ static rt_val pl_dunder(int id, rt_val *a, int64_t n)
         PL_ARGC(1);
         if (kind == PLK_DICT) {                                 /* dict.__getitem__ calls __missing__ of the class for an absent key */
             rt_val r, fn;
-            if (rt_dict_lookup(p.v.d, a[1], &r)) return r;
-            if (mro_method(self.v.o->cls, rt_wk(RT_WK_MISSING), &fn)) return call_self(fn, self, &a[1], 1);
+            if (rt_dict_lookup(rt_val_dict_ptr(p), a[1], &r)) return r;
+            if (mro_method(rt_val_obj_ptr(self)->cls, rt_wk(RT_WK_MISSING), &fn)) return call_self(fn, self, &a[1], 1);
         }
         return rt_val_getitem(p, a[1]);
     case PL_setitem: PL_ARGC(2); rt_val_setitem(p, a[1], a[2]); return rt_val_none();
@@ -399,13 +399,13 @@ static rt_val pl_dunder(int id, rt_val *a, int64_t n)
     case PL_ge: PL_ARGC(1); return rt_val_bool(rt_val_ge(p, o));
     case PL_hash:
         PL_ARGC(0);
-        if (p.tag == RT_T_LIST || p.tag == RT_T_DICT || p.tag == RT_T_BYTEARRAY || (p.tag == RT_T_SET && !p.v.st->frozen)) rt_fail_fmt("TypeError", "unhashable type: '%s'", tag_name(self));
+        if (rt_val_is_list(p) || rt_val_is_dict(p) || rt_val_is_bytearray(p) || (rt_val_is_set(p) && !rt_val_set_ptr(p)->frozen)) rt_fail_fmt("TypeError", "unhashable type: '%s'", tag_name(self));
         return rt_f3_hash(&p, 1);
     case PL_repr:
         PL_ARGC(0);
-        if (kind && p.tag == RT_T_SET) return rt_val_str(pl_set_repr(self, p));
+        if (kind && rt_val_is_set(p)) return rt_val_str(pl_set_repr(self, p));
         return rt_val_str(rt_val_repr(p));
-    case PL_str: PL_ARGC(0); return p.tag == RT_T_STR ? p : rt_val_str(rt_val_to_str(p));
+    case PL_str: PL_ARGC(0); return rt_val_is_str(p) ? p : rt_val_str(rt_val_to_str(p));
     case PL_bool: PL_ARGC(0); return rt_val_bool(rt_val_truthy(p));
     case PL_add: PL_ARGC(1); return rt_val_add(p, o);
     case PL_radd: PL_ARGC(1); return rt_val_add(o, p);
@@ -440,27 +440,27 @@ static rt_val pl_dunder(int id, rt_val *a, int64_t n)
     case PL_index: PL_ARGC(0); return p;
     case PL_format:
         PL_ARGC(1);
-        if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "__format__() argument must be str, not %s", tag_name(a[1]));
-        return rt_val_str(rt_val_format(p, *a[1].v.s));
+        if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "__format__() argument must be str, not %s", tag_name(a[1]));
+        return rt_val_str(rt_val_format(p, *rt_val_str_ptr(a[1])));
     case PL_init:
         if (!kind) rt_fail_fmt("TypeError", "descriptor '__init__' requires a '%s' object", "builtin");
         return pl_init(a, n, kind, p);
     case PL_iadd:                                               /* list += any iterable: in place */
         PL_ARGC(1);
-        rt_list_extend(p.v.l, a[1]);
+        rt_list_extend(rt_val_list_ptr(p), a[1]);
         return self;
     case PL_imul: {                                             /* list *= n: in place */
         PL_ARGC(1);
-        rt_list *nl = rt_list_repeat(p.v.l, vcount(a[1]));
-        p.v.l->u = nl->u;
-        p.v.l->kind = nl->kind;
-        p.v.l->len = nl->len;
-        p.v.l->cap = nl->cap;
+        rt_list *nl = rt_list_repeat(rt_val_list_ptr(p), vcount(a[1]));
+        rt_val_list_ptr(p)->u = nl->u;
+        rt_val_list_ptr(p)->kind = nl->kind;
+        rt_val_list_ptr(p)->len = nl->len;
+        rt_val_list_ptr(p)->cap = nl->cap;
         return self;
     }
     case PL_ior:
         PL_ARGC(1);
-        if (p.tag == RT_T_DICT) rt_val_dict_ior(p, a[1]); else rt_val_ior(p, o);
+        if (rt_val_is_dict(p)) rt_val_dict_ior(p, a[1]); else rt_val_ior(p, o);
         return self;
     case PL_iand: PL_ARGC(1); rt_val_iand(p, o); return self;
     case PL_isub: PL_ARGC(1); rt_val_isub(p, o); return self;
@@ -475,10 +475,10 @@ static rt_val pl_dunder(int id, rt_val *a, int64_t n)
 static bool pl_native_kw(const rt_func *f, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
 {
     if (f != &pl_func_init || npos < 1 || pl_obj_kind(pos[0]) != PLK_DICT) return false;
-    rt_val p = ((rt_pobj *)pos[0].v.o)->payload;
+    rt_val p = ((rt_pobj *)rt_val_obj_ptr(pos[0]))->payload;
     if (npos > 2) rt_fail_fmt("TypeError", "dict expected at most 1 argument, got %lld", (long long)(npos - 1));
-    if (npos == 2) dict_update_from(p.v.d, pos[1]);
-    for (int64_t i = 0; i < nkw; i++) rt_dict_set(p.v.d, cstr_val(kn[i]), kv[i]);
+    if (npos == 2) dict_update_from(rt_val_dict_ptr(p), pos[1]);
+    for (int64_t i = 0; i < nkw; i++) rt_dict_set(rt_val_dict_ptr(p), cstr_val(kn[i]), kv[i]);
     *out = rt_val_none();
     return true;
 }

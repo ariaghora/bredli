@@ -27,7 +27,7 @@ static const char *const complex_impl[] = { "conjugate", NULL };
 /* every name CPython has on the type (no dunders) */
 const char *const *known_methods(rt_val v)
 {
-    switch (v.tag) {
+    switch (rt_val_tag(v)) {
     case RT_T_LIST: return list_methods;
     case RT_T_DICT: return dict_methods;
     case RT_T_STR: return str_methods;
@@ -101,8 +101,8 @@ static uint32_t bm_type_bit(int tag, int frozen)
 
 static inline uint32_t bm_val_bit(rt_val v)
 {
-    if (v.tag == RT_T_VIEW) return v.v.w->kind == RT_VIEW_VALUES ? BM_M_VAL_VIEW : BM_M_VIEW;
-    return bm_type_bit(v.tag, v.tag == RT_T_SET ? v.v.st->frozen : 0);
+    if (rt_val_is_view(v)) return rt_val_view_ptr(v)->kind == RT_VIEW_VALUES ? BM_M_VAL_VIEW : BM_M_VIEW;
+    return bm_type_bit(rt_val_tag(v), rt_val_is_set(v) ? rt_val_set_ptr(v)->frozen : 0);
 }
 
 #define IS(s) (strcmp(name, (s)) == 0)
@@ -110,9 +110,9 @@ static inline uint32_t bm_val_bit(rt_val v)
 /* a data attribute: real, imag, numerator, denominator of an int / bool / float */
 static bool builtin_data_attr_bm(rt_val recv, uint16_t bid, rt_val *out)
 {
-    switch (recv.tag) {
+    switch (rt_val_tag(recv)) {
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG:
-        if (bid == RT_BM_real || bid == RT_BM_numerator) { *out = recv.tag == RT_T_BIG ? recv : rt_val_int(recv.v.i); return true; }
+        if (bid == RT_BM_real || bid == RT_BM_numerator) { *out = rt_val_is_big(recv) ? recv : rt_val_int(rt_val_i48(recv)); return true; }
         if (bid == RT_BM_imag) { *out = rt_val_int(0); return true; }
         if (bid == RT_BM_denominator) { *out = rt_val_int(1); return true; }
         return false;
@@ -121,18 +121,18 @@ static bool builtin_data_attr_bm(rt_val recv, uint16_t bid, rt_val *out)
         if (bid == RT_BM_imag) { *out = rt_val_float(0.0); return true; }
         return false;
     case RT_T_COMPLEX:
-        if (bid == RT_BM_real) { *out = rt_val_float(recv.v.cx->re); return true; }
-        if (bid == RT_BM_imag) { *out = rt_val_float(recv.v.cx->im); return true; }
+        if (bid == RT_BM_real) { *out = rt_val_float(rt_val_complex_ptr(recv)->re); return true; }
+        if (bid == RT_BM_imag) { *out = rt_val_float(rt_val_complex_ptr(recv)->im); return true; }
         return false;
     case RT_T_RANGE: {                                     /* range.start, .stop, .step: an int of any size (a bound beyond int64 is in big[]) */
-        const rt_range *rg = recv.v.r;
+        const rt_range *rg = rt_val_range_ptr(recv);
         int k = bid == RT_BM_start ? 0 : bid == RT_BM_stop ? 1 : bid == RT_BM_step ? 2 : -1;
         if (k < 0) return false;
         *out = rg->big ? rg->big[k] : rt_val_int(k == 0 ? rg->start : k == 1 ? rg->stop : rg->step);
         return true;
     }
     case RT_T_MEMVIEW: {                                   /* the attributes of a one-dimensional memoryview of bytes */
-        const rt_bytes *mv = recv.v.by;
+        const rt_bytes *mv = rt_val_bytes_ptr(recv);
         int isz = mv->itemsize ? mv->itemsize : 1;
         char fc = mv->fmt ? mv->fmt : 'B';
         switch (bid) {
@@ -176,7 +176,7 @@ bool bm_tab_ready;
 
 #define BM_DEFINE(id) \
     static rt_val bm_##id##_thunk(rt_val *a, int64_t n) { if (n < 1) rt_fail("TypeError", "descriptor '" #id "' needs an argument"); return rt_val_call_method_nm(a[0], bm_names[RT_BM_##id], a + 1, n - 1); } \
-    static rt_func bm_##id##_func = { bm_##id##_thunk, #id, -1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
+    static rt_func bm_##id##_func = { bm_##id##_thunk, #id, -1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
 BM_NAMES(BM_DEFINE)
 
 static void bm_reg_named(uint16_t bid, const char *name, rt_func *fn)
@@ -335,32 +335,32 @@ static void need_args(const char *type, const char *name, int64_t n, int64_t lo,
 
 static int64_t arg_index(rt_val v)                                  /* an int or a bool (__index__) */
 {
-    if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
+    if (rt_val_is_obj(v) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
     if (!IS_INTLIKE(v)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
-    return v.v.i;
+    return rt_val_i48(v);
 }
 
 static bool arg_slice_index(rt_val v, int64_t *out)                 /* None: absent */
 {
-    if (v.tag == RT_T_NONE) return false;
+    if (rt_val_is_none(v)) return false;
     if (!IS_INTLIKE(v)) rt_fail("TypeError", "slice indices must be integers or have an __index__ method");
-    *out = v.v.i;
+    *out = rt_val_i48(v);
     return true;
 }
 
 /* the type name in the "argument 1 must be str, not X" texts of Argument Clinic: None is spelled "None" (not "NoneType") */
-static const char *arg_tname(rt_val v) { return v.tag == RT_T_NONE ? "None" : tag_name(v); }
+static const char *arg_tname(rt_val v) { return rt_val_is_none(v) ? "None" : tag_name(v); }
 
 static rt_str arg_str(rt_val v, const char *who)
 {
-    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", who, arg_tname(v));       /* who: a message with one %s for the type name */
-    return *v.v.s;
+    if (!rt_val_is_str(v)) rt_fail_fmt("TypeError", who, arg_tname(v));       /* who: a message with one %s for the type name */
+    return *rt_val_str_ptr(v);
 }
 
 static rt_str arg_str_sub(rt_val v, const char *name)                     /* the substring argument of count, find, index, ... */
 {
-    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", "%s() argument 1 must be str, not %s", name, arg_tname(v));
-    return *v.v.s;
+    if (!rt_val_is_str(v)) rt_fail_fmt("TypeError", "%s() argument 1 must be str, not %s", name, arg_tname(v));
+    return *rt_val_str_ptr(v);
 }
 
 static rt_val none_val(void) { return rt_val_none(); }
@@ -491,16 +491,16 @@ static bool tail_match(rt_str s, rt_str sub, rt_val *args, int64_t nargs, bool e
 static bool str_affix(rt_str s, rt_val *args, int64_t nargs, bool ends)
 {
     const char *who = ends ? "endswith" : "startswith";
-    if (args[0].tag == RT_T_TUPLE) {
-        rt_tuple *t = args[0].v.t;
+    if (rt_val_is_tuple(args[0])) {
+        rt_tuple *t = rt_val_tuple_ptr(args[0]);
         for (int64_t i = 0; i < t->len; i++) {
-            if (t->items[i].tag != RT_T_STR) rt_fail_fmt("TypeError", "tuple for %s must only contain str, not %s", who, tag_name(t->items[i]));
-            if (tail_match(s, *t->items[i].v.s, args, nargs, ends)) return true;
+            if (!rt_val_is_str(t->items[i])) rt_fail_fmt("TypeError", "tuple for %s must only contain str, not %s", who, tag_name(t->items[i]));
+            if (tail_match(s, *rt_val_str_ptr(t->items[i]), args, nargs, ends)) return true;
         }
         return false;
     }
-    if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "%s first arg must be str or a tuple of str, not %s", who, tag_name(args[0]));
-    return tail_match(s, *args[0].v.s, args, nargs, ends);
+    if (!rt_val_is_str(args[0])) rt_fail_fmt("TypeError", "%s first arg must be str or a tuple of str, not %s", who, tag_name(args[0]));
+    return tail_match(s, *rt_val_str_ptr(args[0]), args, nargs, ends);
 }
 
 static rt_str str_replace(rt_str s, rt_str old, rt_str nw, int64_t count)
@@ -535,19 +535,19 @@ static rt_str str_replace(rt_str s, rt_str old, rt_str nw, int64_t count)
 
 static rt_str str_join(rt_str sep, rt_val iterable)
 {
-    if (IS_INTLIKE(iterable) || iterable.tag == RT_T_FLOAT || iterable.tag == RT_T_NONE) rt_fail("TypeError", "can only join an iterable");
+    if (IS_INTLIKE(iterable) || rt_val_is_float(iterable) || rt_val_is_none(iterable)) rt_fail("TypeError", "can only join an iterable");
     rt_iter it = rt_val_iter(iterable);
     size_t mark = g_sb.len;
     rt_val v;
     int64_t i = 0;
     while (rt_iter_next(&it, &v)) {
-        if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_STR);      /* an instance of a str subclass joins as its value */
-        if (v.tag != RT_T_STR) {
+        if (rt_val_is_obj(v) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_STR);      /* an instance of a str subclass joins as its value */
+        if (!rt_val_is_str(v)) {
             g_sb.len = mark;
             rt_fail_fmt("TypeError", "sequence item %lld: expected str instance, %s found", (long long)i, tag_name(v));
         }
         if (i++ > 0) sb_put(sep.p, (size_t)sep.len);
-        sb_put(v.v.s->p, (size_t)v.v.s->len);
+        sb_put(rt_val_str_ptr(v)->p, (size_t)rt_val_str_ptr(v)->len);
     }
     return sb_take(mark);
 }
@@ -627,7 +627,7 @@ static bool in_chars(rt_str chars, uint32_t c)
 
 static rt_val str_strip(rt_str s, rt_val *args, int64_t nargs, bool left, bool right, const char *who)
 {
-    bool ws = nargs == 0 || args[0].tag == RT_T_NONE;
+    bool ws = nargs == 0 || rt_val_is_none(args[0]);
     rt_str chars = { "", 0 };
     if (!ws) chars = arg_str(args[0], who);
     int64_t i = 0, j = s.len, st;
@@ -851,7 +851,7 @@ static rt_val str_case_method(rt_str s, int kind)
 
 static bool str_tr_lookup(rt_val table, uint32_t cp, rt_val *out)
 {
-    if (table.tag == RT_T_DICT) return rt_dict_lookup(table.v.d, rt_val_int((rt_int)cp), out);
+    if (rt_val_is_dict(table)) return rt_dict_lookup(rt_val_dict_ptr(table), rt_val_int((rt_int)cp), out);
     rt_try frame;
     rt_try_push(&frame);
     if (setjmp(frame.jb) == 0) {
@@ -904,14 +904,14 @@ static rt_val str_translate(rt_str s, rt_val table)
             str_tr_append(&buf, &len, &cap, s.p + i, (size_t)w);
             continue;
         }
-        if (mapped.tag == RT_T_NONE) continue;
-        if (mapped.tag == RT_T_STR) {
-            str_tr_append(&buf, &len, &cap, mapped.v.s->p, (size_t)mapped.v.s->len);
-        } else if (mapped.tag == RT_T_INT || mapped.tag == RT_T_BOOL) {
-            int64_t mv = mapped.tag == RT_T_BOOL ? (int64_t)mapped.v.b : mapped.v.i;
+        if (rt_val_is_none(mapped)) continue;
+        if (rt_val_is_str(mapped)) {
+            str_tr_append(&buf, &len, &cap, rt_val_str_ptr(mapped)->p, (size_t)rt_val_str_ptr(mapped)->len);
+        } else if (rt_val_is_int(mapped) || rt_val_is_bool(mapped)) {
+            int64_t mv = rt_val_is_bool(mapped) ? (int64_t)rt_val_bval(mapped) : rt_val_i48(mapped);
             if (mv < 0 || mv > 0x10FFFF) rt_fail("ValueError", "character mapping must be in range(0x110000)");
             str_tr_cp(&buf, &len, &cap, (uint32_t)mv);
-        } else if (mapped.tag == RT_T_BIG) {
+        } else if (rt_val_is_big(mapped)) {
             rt_fail("ValueError", "character mapping must be in range(0x110000)");
         } else {
             rt_fail("TypeError", "character mapping must return integer, None or str");
@@ -926,20 +926,20 @@ rt_val rt_str_maketrans(rt_val *args, int64_t nargs)
     rt_dict *out = rt_dict_new();
     if (nargs == 1) {
         rt_val dval = args[0];
-        if (dval.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&dval, RT_T_DICT);
-        if (dval.tag != RT_T_DICT) rt_fail("TypeError", "if you give only one argument to maketrans it must be a dict");
-        rt_dict *d = dval.v.d;
+        if (rt_val_is_obj(dval) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&dval, RT_T_DICT);
+        if (!rt_val_is_dict(dval)) rt_fail("TypeError", "if you give only one argument to maketrans it must be a dict");
+        rt_dict *d = rt_val_dict_ptr(dval);
         for (int64_t i = 0; i < d->nent; i++) {
-            if (d->ent[i].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(d->ent[i].key)) continue;
             rt_val k = d->ent[i].key;
             rt_val v = d->ent[i].value;
-            if (k.tag == RT_T_STR) {
-                rt_str ks = *k.v.s;
+            if (rt_val_is_str(k)) {
+                rt_str ks = *rt_val_str_ptr(k);
                 int w = 0;
                 uint32_t cp = ks.len > 0 ? cp_at(ks, 0, &w) : 0;
                 if (ks.len == 0 || w != ks.len) rt_fail("ValueError", "string keys in translatetable must be of length 1");
                 rt_dict_set(out, rt_val_int((rt_int)cp), v);
-            } else if (k.tag == RT_T_INT || k.tag == RT_T_BOOL || k.tag == RT_T_BIG) {
+            } else if (rt_val_is_int(k) || rt_val_is_bool(k) || rt_val_is_big(k)) {
                 rt_dict_set(out, k, v);
             } else {
                 rt_fail("TypeError", "keys in translate table mustbe strings or integers");
@@ -947,11 +947,11 @@ rt_val rt_str_maketrans(rt_val *args, int64_t nargs)
         }
         return rt_val_dict(out);
     }
-    if (args[0].tag != RT_T_STR) rt_fail("TypeError", "first maketrans argument must be a string if there is a second argument");
-    if (args[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "maketrans() argument 2 must be str, not %s", arg_tname(args[1]));
-    if (nargs == 3 && args[2].tag != RT_T_STR) rt_fail_fmt("TypeError", "maketrans() argument 3 must be str, not %s", arg_tname(args[2]));
-    rt_str s1 = *args[0].v.s;
-    rt_str s2 = *args[1].v.s;
+    if (!rt_val_is_str(args[0])) rt_fail("TypeError", "first maketrans argument must be a string if there is a second argument");
+    if (!rt_val_is_str(args[1])) rt_fail_fmt("TypeError", "maketrans() argument 2 must be str, not %s", arg_tname(args[1]));
+    if (nargs == 3 && !rt_val_is_str(args[2])) rt_fail_fmt("TypeError", "maketrans() argument 3 must be str, not %s", arg_tname(args[2]));
+    rt_str s1 = *rt_val_str_ptr(args[0]);
+    rt_str s2 = *rt_val_str_ptr(args[1]);
     int64_t i1 = 0, i2 = 0;
     while (i1 < s1.len && i2 < s2.len) {
         int w1, w2;
@@ -963,7 +963,7 @@ rt_val rt_str_maketrans(rt_val *args, int64_t nargs)
     }
     if (i1 < s1.len || i2 < s2.len) rt_fail("ValueError", "the first two maketrans arguments must have equal length");
     if (nargs == 3) {
-        rt_str s3 = *args[2].v.s;
+        rt_str s3 = *rt_val_str_ptr(args[2]);
         int w3;
         for (int64_t i3 = 0; i3 < s3.len; i3 += w3) {
             uint32_t c3 = cp_at(s3, i3, &w3);
@@ -1001,7 +1001,7 @@ static rt_val str_method_bm(rt_str s, uint16_t bid, const char *name, rt_val *ar
         need_args("str", name, nargs, 0, 2);
         int64_t maxsplit = nargs > 1 ? arg_index(args[1]) : -1;
         bool rev = bid == RT_BM_rsplit;
-        if (nargs == 0 || args[0].tag == RT_T_NONE) return str_split_ws(s, maxsplit, rev);
+        if (nargs == 0 || rt_val_is_none(args[0])) return str_split_ws(s, maxsplit, rev);
         return str_split_sep(s, arg_str(args[0], "must be str or None, not %s"), maxsplit, rev);
     }
     case RT_BM_strip: need_args("str", name, nargs, 0, 1); return str_strip(s, args, nargs, true, true, "strip arg must be None or str");
@@ -1019,8 +1019,8 @@ static rt_val str_method_bm(rt_str s, uint16_t bid, const char *name, rt_val *ar
     }
     case RT_BM_removeprefix: case RT_BM_removesuffix: {
         need_args("str", name, nargs, 1, 1);
-        if (args[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "%s() argument must be str, not %s", name, tag_name(args[0]));
-        rt_str x = *args[0].v.s;
+        if (!rt_val_is_str(args[0])) rt_fail_fmt("TypeError", "%s() argument must be str, not %s", name, tag_name(args[0]));
+        rt_str x = *rt_val_str_ptr(args[0]);
         if (bid == RT_BM_removeprefix) { if (x.len > 0 && x.len <= s.len && memcmp(s.p, x.p, (size_t)x.len) == 0) return str_piece(s, x.len, s.len); }
         else if (x.len > 0 && x.len <= s.len && memcmp(s.p + s.len - x.len, x.p, (size_t)x.len) == 0) return str_piece(s, 0, s.len - x.len);
         return rt_val_str(s);
@@ -1067,7 +1067,7 @@ static rt_val str_method_bm(rt_str s, uint16_t bid, const char *name, rt_val *ar
 static void seq_range(int64_t len, rt_val *args, int64_t nargs, int64_t *st, int64_t *en)   /* index(x, start, stop) */
 {
     if ((nargs > 1 && !IS_INTLIKE(args[1])) || (nargs > 2 && !IS_INTLIKE(args[2]))) rt_fail("TypeError", "slice indices must be integers or have an __index__ method");
-    int64_t a = nargs > 1 ? args[1].v.i : 0, b = nargs > 2 ? args[2].v.i : INT64_MAX;
+    int64_t a = nargs > 1 ? rt_val_i48(args[1]) : 0, b = nargs > 2 ? rt_val_i48(args[2]) : INT64_MAX;
     if (a < 0) { a += len; if (a < 0) a = 0; }
     if (b < 0) { b += len; if (b < 0) b = 0; }
     if (b > len) b = len;
@@ -1079,7 +1079,7 @@ static void seq_range(int64_t len, rt_val *args, int64_t nargs, int64_t *st, int
 rt_val *sort_keys;                                           /* while an index array is sorted by list.sort(key=): the keys it indexes */
 rt_val *sort_keys_next;                                      /* handed to the next sort_values call */
 static bool sort_keys_rooted;
-static bool sort_lt(rt_val a, rt_val b) { return sort_keys ? rt_val_lt(sort_keys[a.v.i], sort_keys[b.v.i]) : rt_val_lt(a, b); }
+static bool sort_lt(rt_val a, rt_val b) { return sort_keys ? rt_val_lt(sort_keys[rt_val_i48(a)], sort_keys[rt_val_i48(b)]) : rt_val_lt(a, b); }
 
 static void sort_binary(rt_val *a, int64_t n, int64_t sorted_upto)
 {
@@ -1251,8 +1251,8 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
     case RT_BM_count: {
         need_args("list", name, nargs, 1, 1);
         int64_t c = 0;
-        if (l->kind == RT_LIST_INT && (args[0].tag == RT_T_INT || args[0].tag == RT_T_BOOL)) {
-            rt_int t = args[0].v.i;
+        if (l->kind == RT_LIST_INT && (rt_val_is_int(args[0]) || rt_val_is_bool(args[0]))) {
+            rt_int t = rt_val_i48(args[0]);
             for (int64_t i = 0; i < l->len; i++) if (l->u.i[i] == t) c++;
         } else {
             for (int64_t i = 0; i < l->len; i++) if (rt_val_eq(rt_list_item(l, i), args[0])) c++;
@@ -1264,8 +1264,8 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
         need_args("list", name, nargs, 1, 3);
         int64_t st, en;
         seq_range(l->len, args, nargs, &st, &en);
-        if (l->kind == RT_LIST_INT && (args[0].tag == RT_T_INT || args[0].tag == RT_T_BOOL)) {
-            rt_int t = args[0].v.i;
+        if (l->kind == RT_LIST_INT && (rt_val_is_int(args[0]) || rt_val_is_bool(args[0]))) {
+            rt_int t = rt_val_i48(args[0]);
             for (int64_t i = st; i < en && i < l->len; i++) if (l->u.i[i] == t) return rt_val_int(i);
         } else {
             for (int64_t i = st; i < en && i < l->len; i++) if (rt_val_eq(rt_list_item(l, i), args[0])) return rt_val_int(i);
@@ -1280,7 +1280,7 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
         rt_list_append(l, args[1]);
         if (l->kind == RT_LIST_INT) {
             if (l->len - 1 > i) memmove(l->u.i + i + 1, l->u.i + i, (size_t)(l->len - 1 - i) * sizeof(rt_int));
-            l->u.i[i] = args[1].v.i;
+            l->u.i[i] = rt_val_i48(args[1]);
         } else {
             if (l->len - 1 > i) memmove(l->u.v + i + 1, l->u.v + i, (size_t)(l->len - 1 - i) * sizeof(rt_val));
             l->u.v[i] = args[1];
@@ -1311,8 +1311,8 @@ static rt_val list_method_bm(rt_list *l, uint16_t bid, const char *name, rt_val 
     }
     case RT_BM_remove: {
         need_args("list", name, nargs, 1, 1);
-        if (l->kind == RT_LIST_INT && (args[0].tag == RT_T_INT || args[0].tag == RT_T_BOOL)) {
-            rt_int t = args[0].v.i;
+        if (l->kind == RT_LIST_INT && (rt_val_is_int(args[0]) || rt_val_is_bool(args[0]))) {
+            rt_int t = rt_val_i48(args[0]);
             for (int64_t i = 0; i < l->len; i++) {
                 if (l->u.i[i] != t) continue;
                 if (i + 1 < l->len) memmove(l->u.i + i, l->u.i + i + 1, (size_t)(l->len - i - 1) * sizeof(rt_int));
@@ -1357,7 +1357,7 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
     if (l->kind == RT_LIST_INT) {
         rt_int *items = l->u.i;
         l->u.i = NULL; l->len = 0; l->cap = 0; l->kind = RT_LIST_EMPTY;
-        if (key.tag == RT_T_NONE) {
+        if (rt_val_is_none(key)) {
             sort_i64_run(items, n);
             if (rev) sort_i64_reverse(items, n);
         } else if (n > 0) {
@@ -1373,7 +1373,7 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
                 for (int64_t i = 0; i < n; i++) idx[i] = rt_val_int(i);
                 sort_keys_next = keys;
                 sort_values(idx, n);
-                for (int64_t i = 0; i < n; i++) out[i] = items[idx[i].v.i];
+                for (int64_t i = 0; i < n; i++) out[i] = items[rt_val_i48(idx[i])];
                 memcpy(items, out, (size_t)n * sizeof(rt_int));
             }
             if (rev) sort_i64_reverse(items, n);
@@ -1387,7 +1387,7 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
     rt_val *items = l->u.v;
     l->u.v = NULL; l->len = 0; l->cap = 0; l->kind = RT_LIST_EMPTY;
     rt_val *keys = NULL;
-    if (key.tag != RT_T_NONE && n > 0) {
+    if (!rt_val_is_none(key) && n > 0) {
         keys = rt_alloc((size_t)n * sizeof(rt_val));
         for (int64_t i = 0; i < n; i++) {
             rt_val x = items[i];
@@ -1402,7 +1402,7 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
         for (int64_t i = 0; i < n; i++) idx[i] = rt_val_int(i);
         sort_keys_next = keys;
         sort_values(idx, n);
-        for (int64_t i = 0; i < n; i++) out[i] = items[idx[i].v.i];
+        for (int64_t i = 0; i < n; i++) out[i] = items[rt_val_i48(idx[i])];
         memcpy(items, out, (size_t)n * sizeof(rt_val));
     }
     if (rev) sort_reverse_run(items, n);
@@ -1414,8 +1414,8 @@ void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse)
 
 rt_val rt_val_sort_kw(rt_val recv, rt_val key, rt_val reverse)
 {
-    if (recv.tag != RT_T_LIST) return rt_val_call_method_nm(recv, rt_wk(RT_WK_SORT), NULL, 0);
-    rt_list_sort_kw(recv.v.l, key, reverse);
+    if (!rt_val_is_list(recv)) return rt_val_call_method_nm(recv, rt_wk(RT_WK_SORT), NULL, 0);
+    rt_list_sort_kw(rt_val_list_ptr(recv), key, reverse);
     return rt_val_none();
 }
 /* d.update(m, **kw) with a dict receiver: the positional argument (a mapping or an iterable of pairs) first, then the keywords */
@@ -1425,7 +1425,7 @@ void rt_dict_update_kw(rt_val d, rt_val *args, int64_t nargs, const char *const 
     if (nargs == 1) rt_val_call_method_nm(d, rt_wk(RT_WK_UPDATE), args, 1);
     for (int64_t i = 0; i < nkw; i++) {
         rt_str k = { kn[i], (int64_t)strlen(kn[i]) };
-        rt_dict_set(d.v.d, rt_val_str(k), kv[i]);
+        rt_dict_set(rt_val_dict_ptr(d), rt_val_str(k), kv[i]);
     }
 }
 static const char *const bm_kw_split[] = { "sep", "maxsplit", NULL };
@@ -1437,7 +1437,7 @@ static const char *const bm_kw_encdec[] = { "encoding", "errors", NULL };
 static bool bm_call_kw(rt_val recv, const char *name, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
 {
     const char *const *params = NULL;
-    if (recv.tag == RT_T_LIST && IS("sort")) {
+    if (rt_val_is_list(recv) && IS("sort")) {
         rt_val key = rt_val_none(), rev = rt_val_bool(0);
         if (nargs > 0) rt_fail("TypeError", "sort() takes no positional arguments");
         for (int64_t i = 0; i < nkw; i++) {
@@ -1448,21 +1448,21 @@ static bool bm_call_kw(rt_val recv, const char *name, rt_val *args, int64_t narg
         *out = rt_val_sort_kw(recv, key, rev);
         return true;
     }
-    if (recv.tag == RT_T_DICT && IS("update")) {
+    if (rt_val_is_dict(recv) && IS("update")) {
         rt_dict_update_kw(recv, args, nargs, kn, kv, nkw);
         *out = rt_val_none();
         return true;
     }
-    if (recv.tag == RT_T_STR) {
+    if (rt_val_is_str(recv)) {
         if (IS("format")) {
-            *out = rt_val_str(rt_str_fmt_method(*recv.v.s, args, nargs, kn, kv, nkw));
+            *out = rt_val_str(rt_str_fmt_method(*rt_val_str_ptr(recv), args, nargs, kn, kv, nkw));
             return true;
         }
         if (IS("encode")) params = bm_kw_encdec;
         else if (IS("split") || IS("rsplit")) params = bm_kw_split;
         else if (IS("splitlines")) params = bm_kw_keepends;
         else if (IS("expandtabs")) params = bm_kw_tabsize;
-    } else if (recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY) {
+    } else if (rt_val_is_bytes(recv) || rt_val_is_bytearray(recv)) {
         if (IS("decode")) params = bm_kw_encdec;
         else if (IS("split") || IS("rsplit")) params = bm_kw_split;
         else if (IS("splitlines")) params = bm_kw_keepends;
@@ -1490,8 +1490,8 @@ static bool bm_call_kw(rt_val recv, const char *name, rt_val *args, int64_t narg
 /* A call with keywords through the function value of a bound builtin method (`self.data.sort(*args, **kwds)`): true when handled. */
 bool bm_bound_call_kw(rt_val recv, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
 {
-    if (fn.tag != RT_T_FUNC || (recv.tag != RT_T_LIST && recv.tag != RT_T_STR && recv.tag != RT_T_DICT && recv.tag != RT_T_BYTES && recv.tag != RT_T_BYTEARRAY)) return false;
-    const rt_func *f = fn.v.fn;
+    if (!rt_val_is_func(fn) || (!rt_val_is_list(recv) && !rt_val_is_str(recv) && !rt_val_is_dict(recv) && !rt_val_is_bytes(recv) && !rt_val_is_bytearray(recv))) return false;
+    const rt_func *f = rt_val_func_ptr(fn);
     if (!f->name || bm_find(f->name) != f) return false;
     return bm_call_kw(recv, f->name, args, nargs, kn, kv, nkw, out);
 }
@@ -1527,7 +1527,7 @@ static rt_val range_method_bm(rt_val recv, uint16_t bid, const char *name, rt_va
     bool count = bid == RT_BM_count;
     if (count || bid == RT_BM_index) {
         if (nargs != 1) rt_fail_fmt("TypeError", "range.%s() takes exactly one argument (%lld given)", name, (long long)nargs);
-        if (count && args[0].tag == RT_T_OBJ) {                    /* its __eq__ may accept several items */
+        if (count && rt_val_is_obj(args[0])) {                    /* its __eq__ may accept several items */
             rt_iter it = rt_val_iter(recv);
             rt_val e;
             int64_t c = 0;
@@ -1535,10 +1535,10 @@ static rt_val range_method_bm(rt_val recv, uint16_t bid, const char *name, rt_va
             return rt_val_int(c);
         }
         rt_pint pos;
-        bool hit = range_search(recv.v.r, args[0], &pos);
+        bool hit = range_search(rt_val_range_ptr(recv), args[0], &pos);
         if (count) return rt_val_int(hit ? 1 : 0);
         if (hit) return pos;
-        bool exact = args[0].tag == RT_T_INT || args[0].tag == RT_T_BOOL || args[0].tag == RT_T_BIG;      /* CPython looks an exact int or bool up by arithmetic, anything else by iteration */
+        bool exact = rt_val_is_int(args[0]) || rt_val_is_bool(args[0]) || rt_val_is_big(args[0]);      /* CPython looks an exact int or bool up by arithmetic, anything else by iteration */
         rt_fail("ValueError", exact ? "range.index(x): x not in range" : "sequence.index(x): x not in sequence");
     }
     *found = false;
@@ -1563,17 +1563,17 @@ static bool dict_item_iter(rt_val item, rt_iter *out)
 
 void dict_update_from(rt_dict *d, rt_val src)
 {
-    if (src.tag == RT_T_DICT) {
-        rt_dict *o = src.v.d;
+    if (rt_val_is_dict(src)) {
+        rt_dict *o = rt_val_dict_ptr(src);
         int64_t used = o->len;
         for (int64_t i = 0; i < o->nent; i++) {
-            if (o->ent[i].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(o->ent[i].key)) continue;
             rt_dict_set(d, o->ent[i].key, o->ent[i].value);
             if (o->len != used) rt_fail("RuntimeError", "dictionary changed size during iteration");
         }
         return;
     }
-    if (src.tag == RT_T_OBJ && rt_val_hasattr(src, rt_wk(RT_WK_KEYS))) {
+    if (rt_val_is_obj(src) && rt_val_hasattr(src, rt_wk(RT_WK_KEYS))) {
         rt_val ks = rt_val_call_method_nm(src, rt_wk(RT_WK_KEYS), NULL, 0);
         rt_iter it = rt_val_iter(ks);
         rt_val k;
@@ -1598,7 +1598,7 @@ void dict_update_from(rt_dict *d, rt_val src)
 }
 rt_val rt_val_dict_ior(rt_val a, rt_val b)
 {
-    dict_update_from(a.v.d, b);
+    dict_update_from(rt_val_dict_ptr(a), b);
     return a;
 }
 
@@ -1628,7 +1628,7 @@ static rt_val dict_method_bm(rt_dict *d, uint16_t bid, const char *name, rt_val 
         need_args("dict", name, nargs, 0, 0);
         if (d->len == 0) rt_fail_key(rt_val_str(RT_STR("popitem(): dictionary is empty")));
         int64_t i = d->nent - 1;
-        while (d->ent[i].key.tag == RT_T_DUMMY) i--;
+        while (rt_val_is_dummy(d->ent[i].key)) i--;
         rt_val k = d->ent[i].key, v = d->ent[i].value;
         rt_dict_delete(d, k);
         d->nent = i;                                                  /* the entry and the dead ones behind it are free again, as in CPython */
@@ -1659,7 +1659,7 @@ static rt_val dict_method_bm(rt_dict *d, uint16_t bid, const char *name, rt_val 
     case RT_BM_copy: {
         need_args("dict", name, nargs, 0, 0);
         rt_dict *c = rt_dict_new_cap(d->len);
-        for (int64_t i = 0; i < d->nent; i++) if (d->ent[i].key.tag != RT_T_DUMMY) rt_dict_set(c, d->ent[i].key, d->ent[i].value);
+        for (int64_t i = 0; i < d->nent; i++) if (!rt_val_is_dummy(d->ent[i].key)) rt_dict_set(c, d->ent[i].key, d->ent[i].value);
         return rt_val_dict(c);
     }
     case RT_BM_fromkeys: {
@@ -1682,11 +1682,11 @@ static rt_val num_method_bm(rt_val v, uint16_t bid, const char *name, rt_val *ar
 {
     (void)args;
     *found = true;
-    if (bid == RT_BM___index__ && v.tag != RT_T_FLOAT) {                      /* int.__index__() and bool.__index__(): the int itself */
+    if (bid == RT_BM___index__ && !rt_val_is_float(v)) {                      /* int.__index__() and bool.__index__(): the int itself */
         need_args("int", name, nargs, 0, 0);
-        return v.tag == RT_T_BOOL ? rt_val_int(v.v.i) : v;
+        return rt_val_is_bool(v) ? rt_val_int(rt_val_i48(v)) : v;
     }
-    if (v.tag == RT_T_BIG) {                                          /* an int beyond 64 bits (rt_big.inc) */
+    if (rt_val_is_big(v)) {                                          /* an int beyond 64 bits (rt_big.inc) */
         switch (bid) {
         case RT_BM_conjugate: need_args("number", name, nargs, 0, 0); return v;
         case RT_BM_is_integer: need_args("number", name, nargs, 0, 0); return rt_val_bool(true);
@@ -1697,13 +1697,13 @@ static rt_val num_method_bm(rt_val v, uint16_t bid, const char *name, rt_val *ar
         }
     }
     switch (bid) {
-    case RT_BM_conjugate: need_args("number", name, nargs, 0, 0); return v.tag == RT_T_FLOAT ? v : rt_val_int(v.v.i);
+    case RT_BM_conjugate: need_args("number", name, nargs, 0, 0); return rt_val_is_float(v) ? v : rt_val_int(rt_val_i48(v));
     case RT_BM_is_integer:
         need_args("number", name, nargs, 0, 0);
-        return rt_val_bool(v.tag != RT_T_FLOAT || (isfinite(v.v.f) && v.v.f == floor(v.v.f)));
+        return rt_val_bool(!rt_val_is_float(v) || (isfinite(rt_val_flt(v)) && rt_val_flt(v) == floor(rt_val_flt(v))));
     case RT_BM_bit_length: case RT_BM_bit_count: {
         need_args("int", name, nargs, 0, 0);
-        uint64_t u = v.v.i < 0 ? (uint64_t)0 - (uint64_t)v.v.i : (uint64_t)v.v.i;
+        uint64_t u = rt_val_i48(v) < 0 ? (uint64_t)0 - (uint64_t)rt_val_i48(v) : (uint64_t)rt_val_i48(v);
         int64_t n = 0;
         if (bid == RT_BM_bit_length) { while (u) { n++; u >>= 1; } }
         else { while (u) { n += (int64_t)(u & 1); u >>= 1; } }
@@ -1711,8 +1711,8 @@ static rt_val num_method_bm(rt_val v, uint16_t bid, const char *name, rt_val *ar
     }
     case RT_BM_as_integer_ratio: {
         need_args("number", name, nargs, 0, 0);
-        if (v.tag != RT_T_FLOAT) return pair(rt_val_int(v.v.i), rt_val_int(1));
-        double f = v.v.f;
+        if (!rt_val_is_float(v)) return pair(rt_val_int(rt_val_i48(v)), rt_val_int(1));
+        double f = rt_val_flt(v);
         if (isinf(f)) rt_fail("OverflowError", "cannot convert Infinity to integer ratio");
         if (isnan(f)) rt_fail("ValueError", "cannot convert NaN to integer ratio");
         int e;
@@ -1747,42 +1747,42 @@ bool builtin_method_call_nm(rt_val recv, const rt_name *nm, rt_val *args, int64_
     if (bid > RT_BM_DATA_LAST && bid <= RT_BM_DUNDER_CALL_LAST) {
         switch (bid) {
         case RT_BM___contains__:
-            if (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY) {
+            if (rt_val_is_list(recv) || rt_val_is_tuple(recv) || rt_val_is_dict(recv) || rt_val_is_str(recv) || rt_val_is_set(recv) || rt_val_is_range(recv) || rt_val_is_bytes(recv) || rt_val_is_bytearray(recv)) {
                 need_args(tag_name(recv), name, nargs, 1, 1);
                 *out = rt_val_bool(rt_val_contains(recv, args[0]));
                 return true;
             }
             break;
         case RT_BM___eq__:
-            if (recv.tag == RT_T_STR) {
+            if (rt_val_is_str(recv)) {
                 need_args("str", name, nargs, 1, 1);
-                *out = args[0].tag == RT_T_STR ? rt_val_bool(rt_val_eq(recv, args[0])) : rt_not_implemented();
+                *out = rt_val_is_str(args[0]) ? rt_val_bool(rt_val_eq(recv, args[0])) : rt_not_implemented();
                 return true;
             }
             break;
         case RT_BM___len__:
-            if (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY) {
+            if (rt_val_is_list(recv) || rt_val_is_tuple(recv) || rt_val_is_dict(recv) || rt_val_is_str(recv) || rt_val_is_set(recv) || rt_val_is_range(recv) || rt_val_is_bytes(recv) || rt_val_is_bytearray(recv)) {
                 need_args(tag_name(recv), name, nargs, 0, 0);
                 *out = rt_val_int(rt_val_len(recv));
                 return true;
             }
             break;
         case RT_BM___iter__:
-            if (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_SET || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY || recv.tag == RT_T_VIEW) {
+            if (rt_val_is_list(recv) || rt_val_is_tuple(recv) || rt_val_is_dict(recv) || rt_val_is_str(recv) || rt_val_is_set(recv) || rt_val_is_range(recv) || rt_val_is_bytes(recv) || rt_val_is_bytearray(recv) || rt_val_is_view(recv)) {
                 need_args(tag_name(recv), name, nargs, 0, 0);
                 *out = rt_iter_builtin(recv, 0, rt_val_none());
                 return true;
             }
             break;
         case RT_BM___getitem__:
-            if (recv.tag == RT_T_LIST || recv.tag == RT_T_TUPLE || recv.tag == RT_T_DICT || recv.tag == RT_T_STR || recv.tag == RT_T_RANGE || recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY) {
+            if (rt_val_is_list(recv) || rt_val_is_tuple(recv) || rt_val_is_dict(recv) || rt_val_is_str(recv) || rt_val_is_range(recv) || rt_val_is_bytes(recv) || rt_val_is_bytearray(recv)) {
                 need_args(tag_name(recv), name, nargs, 1, 1);
                 *out = rt_val_getitem(recv, args[0]);
                 return true;
             }
             break;
         case RT_BM___setitem__:
-            if (recv.tag == RT_T_LIST || recv.tag == RT_T_DICT || recv.tag == RT_T_BYTEARRAY) {
+            if (rt_val_is_list(recv) || rt_val_is_dict(recv) || rt_val_is_bytearray(recv)) {
                 need_args(tag_name(recv), name, nargs, 2, 2);
                 rt_val_setitem(recv, args[0], args[1]);
                 *out = rt_val_none();
@@ -1790,7 +1790,7 @@ bool builtin_method_call_nm(rt_val recv, const rt_name *nm, rt_val *args, int64_
             }
             break;
         case RT_BM___delitem__:
-            if (recv.tag == RT_T_LIST || recv.tag == RT_T_DICT || recv.tag == RT_T_BYTEARRAY) {
+            if (rt_val_is_list(recv) || rt_val_is_dict(recv) || rt_val_is_bytearray(recv)) {
                 need_args(tag_name(recv), name, nargs, 1, 1);
                 rt_val_delitem(recv, args[0]);
                 *out = rt_val_none();
@@ -1800,14 +1800,14 @@ bool builtin_method_call_nm(rt_val recv, const rt_name *nm, rt_val *args, int64_
         default: break;
         }
     }
-    if (bid == RT_BM_to_bytes && (recv.tag == RT_T_INT || recv.tag == RT_T_BOOL || recv.tag == RT_T_BIG)) { *out = rt_int_to_bytes(recv, args, nargs); return true; }
+    if (bid == RT_BM_to_bytes && (rt_val_is_int(recv) || rt_val_is_bool(recv) || rt_val_is_big(recv))) { *out = rt_int_to_bytes(recv, args, nargs); return true; }
     bool found = false;
-    switch (recv.tag) {
-    case RT_T_LIST: *out = list_method_bm(recv.v.l, bid, name, args, nargs, &found); break;
-    case RT_T_TUPLE: *out = tuple_method_bm(recv.v.t, bid, name, args, nargs, &found); break;
+    switch (rt_val_tag(recv)) {
+    case RT_T_LIST: *out = list_method_bm(rt_val_list_ptr(recv), bid, name, args, nargs, &found); break;
+    case RT_T_TUPLE: *out = tuple_method_bm(rt_val_tuple_ptr(recv), bid, name, args, nargs, &found); break;
     case RT_T_RANGE: *out = range_method_bm(recv, bid, name, args, nargs, &found); break;
-    case RT_T_DICT: *out = dict_method_bm(recv.v.d, bid, name, args, nargs, &found); break;
-    case RT_T_STR: *out = str_method_bm(*recv.v.s, bid, name, args, nargs, &found); break;
+    case RT_T_DICT: *out = dict_method_bm(rt_val_dict_ptr(recv), bid, name, args, nargs, &found); break;
+    case RT_T_STR: *out = str_method_bm(*rt_val_str_ptr(recv), bid, name, args, nargs, &found); break;
     case RT_T_INT: case RT_T_BOOL: case RT_T_BIG: case RT_T_FLOAT: *out = num_method_bm(recv, bid, name, args, nargs, &found); break;
     default: break;
     }

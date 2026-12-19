@@ -48,13 +48,14 @@ static _Noreturn void io_unsupported(const char *msg)
 
 static int64_t io_int_arg(rt_val v, const char *who)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
-    if (v.tag == RT_T_OBJ) {
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
-            if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) return idx.v.i;
-            if (idx.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+            rt_int _i;
+            if (rt_big_to_i64(idx, &_i)) return _i;
+            if (rt_val_is_big(idx)) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
         }
     }
     rt_fail_fmt("TypeError", "%s argument must be an integer, not '%s'", who, tag_name(v));
@@ -62,7 +63,7 @@ static int64_t io_int_arg(rt_val v, const char *who)
 
 static int64_t io_size_arg(rt_val v)
 {
-    if (v.tag == RT_T_NONE) return -1;
+    if (rt_val_is_none(v)) return -1;
     return io_int_arg(v, "read()");
 }
 
@@ -74,16 +75,16 @@ static void io_need_byteslike(rt_val v, const unsigned char **p, int64_t *n)
 
 static void io_need_writable_buf(rt_val v, unsigned char **p, int64_t *n)
 {
-    if (v.tag == RT_T_BYTEARRAY) {
-        *p = v.v.by->p;
-        *n = v.v.by->len;
+    if (rt_val_is_bytearray(v)) {
+        *p = rt_val_bytes_ptr(v)->p;
+        *n = rt_val_bytes_ptr(v)->len;
         return;
     }
-    if (v.tag == RT_T_MEMVIEW) {
-        if (v.v.by->ro) rt_fail("TypeError", "readinto() argument must be read-write bytes-like object, not memoryview");
+    if (rt_val_is_memview(v)) {
+        if (rt_val_bytes_ptr(v)->ro) rt_fail("TypeError", "readinto() argument must be read-write bytes-like object, not memoryview");
         if (by_strided(v)) by_not_contiguous();
-        *p = v.v.by->p;
-        *n = v.v.by->len;
+        *p = rt_val_bytes_ptr(v)->p;
+        *n = rt_val_bytes_ptr(v)->len;
         return;
     }
     rt_fail_fmt("TypeError", "readinto() argument must be read-write bytes-like object, not %s", tag_name(v));
@@ -169,11 +170,11 @@ typedef struct rt_incnl_obj {
 
 static void io_set_inner_wrapper(rt_val inner, rt_obj *outer)
 {
-    if (inner.tag != RT_T_OBJ) return;
-    rt_class *c = inner.v.o->cls;
-    if (c == &io_fileio_class) ((rt_fileio_obj *)inner.v.o)->wrapper_tag = io_tag_encode(outer);
+    if (!rt_val_is_obj(inner)) return;
+    rt_class *c = rt_val_obj_ptr(inner)->cls;
+    if (c == &io_fileio_class) ((rt_fileio_obj *)rt_val_obj_ptr(inner))->wrapper_tag = io_tag_encode(outer);
     else if (c == &io_bufreader_class || c == &io_bufwriter_class || c == &io_bufrandom_class || c == &io_bufrwpair_class)
-        ((rt_buf_obj *)inner.v.o)->wrapper_tag = io_tag_encode(outer);
+        ((rt_buf_obj *)rt_val_obj_ptr(inner))->wrapper_tag = io_tag_encode(outer);
 }
 
 /* ---------- _IOBase / _RawIOBase / _BufferedIOBase / _TextIOBase ---------- */
@@ -215,7 +216,7 @@ static rt_val iob_close(rt_val *a, int64_t n)
     rt_val closed = rt_val_getattr_default(a[0], rt_name_c("_iob_closed"), rt_val_bool(0));
     if (!rt_val_truthy(closed)) {
         rt_val_call_method(a[0], "flush", NULL, 0);
-        if (a[0].tag == RT_T_OBJ) nm_set(a[0].v.o, "_iob_closed", rt_val_bool(1));
+        if (rt_val_is_obj(a[0])) nm_set(rt_val_obj_ptr(a[0]), "_iob_closed", rt_val_bool(1));
     }
     return rt_val_none();
 }
@@ -261,7 +262,7 @@ static rt_val iob_check_closed(rt_val *a, int64_t n)
 {
     rt_val closed = rt_val_getattr_default(a[0], rt_name_c("closed"), rt_val_bool(0));
     if (rt_val_truthy(closed)) {
-        if (n > 1 && a[1].tag == RT_T_STR) rt_fail_str("ValueError", *a[1].v.s);
+        if (n > 1 && rt_val_is_str(a[1])) rt_fail_str("ValueError", *rt_val_str_ptr(a[1]));
         rt_fail("ValueError", "I/O operation on closed file.");
     }
     return rt_val_none();
@@ -270,7 +271,7 @@ static rt_val iob_check_closed(rt_val *a, int64_t n)
 static rt_val iob_check_readable(rt_val *a, int64_t n)
 {
     if (!rt_val_truthy(rt_val_call_method(a[0], "readable", NULL, 0))) {
-        if (n > 1 && a[1].tag == RT_T_STR) io_unsupported(a[1].v.s->p);
+        if (n > 1 && rt_val_is_str(a[1])) io_unsupported(rt_val_str_ptr(a[1])->p);
         io_unsupported("File or stream is not readable.");
     }
     return rt_val_none();
@@ -279,7 +280,7 @@ static rt_val iob_check_readable(rt_val *a, int64_t n)
 static rt_val iob_check_writable(rt_val *a, int64_t n)
 {
     if (!rt_val_truthy(rt_val_call_method(a[0], "writable", NULL, 0))) {
-        if (n > 1 && a[1].tag == RT_T_STR) io_unsupported(a[1].v.s->p);
+        if (n > 1 && rt_val_is_str(a[1])) io_unsupported(rt_val_str_ptr(a[1])->p);
         io_unsupported("File or stream is not writable.");
     }
     return rt_val_none();
@@ -288,7 +289,7 @@ static rt_val iob_check_writable(rt_val *a, int64_t n)
 static rt_val iob_check_seekable(rt_val *a, int64_t n)
 {
     if (!rt_val_truthy(rt_val_call_method(a[0], "seekable", NULL, 0))) {
-        if (n > 1 && a[1].tag == RT_T_STR) io_unsupported(a[1].v.s->p);
+        if (n > 1 && rt_val_is_str(a[1])) io_unsupported(rt_val_str_ptr(a[1])->p);
         io_unsupported("File or stream is not seekable.");
     }
     return rt_val_none();
@@ -357,7 +358,7 @@ static rt_val rawb_readall(rt_val *a, int64_t n)
     for (;;) {
         rt_val sz = rt_val_int(IO_DEFAULT_BUFFER_SIZE);
         rt_val chunk = rt_val_call_method(a[0], "read", &sz, 1);
-        if (chunk.tag == RT_T_NONE) {
+        if (rt_val_is_none(chunk)) {
             if (g_sb.len == mark) return rt_val_none();
             break;
         }
@@ -377,7 +378,7 @@ static rt_val rawb_read(rt_val *a, int64_t n)
     rt_bytes *ba = by_alloc(sz, sz);
     rt_val bav = by_val(RT_T_BYTEARRAY, ba);
     rt_val got = rt_val_call_method(a[0], "readinto", &bav, 1);
-    if (got.tag == RT_T_NONE) return rt_val_none();
+    if (rt_val_is_none(got)) return rt_val_none();
     int64_t k = io_int_arg(got, "readinto()");
     if (k < 0 || k > sz) k = sz;
     return rt_bytes_from(ba->p, k);
@@ -421,9 +422,9 @@ static rt_val txtb_none_prop(rt_val *a, int64_t n) { (void)a; (void)n; return rt
 
 static rt_fileio_obj *fio_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &io_fileio_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &io_fileio_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_io.FileIO' object", meth);
-    return (rt_fileio_obj *)a[0].v.o;
+    return (rt_fileio_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void fio_check_open(const rt_fileio_obj *f)
@@ -435,8 +436,8 @@ static rt_val fio_init(rt_val *a, int64_t n)
 {
     rt_fileio_obj *f = fio_self(a, n, "__init__");
     rt_val file = a[1], mode_v = a[2], closefd_v = a[3], opener = a[4];
-    if (mode_v.tag != RT_T_STR) rt_fail_fmt("TypeError", "FileIO() argument 'mode' must be str, not %s", tag_name(mode_v));
-    rt_str ms = *mode_v.v.s;
+    if (!rt_val_is_str(mode_v)) rt_fail_fmt("TypeError", "FileIO() argument 'mode' must be str, not %s", tag_name(mode_v));
+    rt_str ms = *rt_val_str_ptr(mode_v);
     int r = 0, w = 0, x = 0, ap = 0, plus = 0, bseen = 0;
     for (int64_t i = 0; i < ms.len; i++) {
         char c = ms.p[i];
@@ -470,7 +471,7 @@ static rt_val fio_init(rt_val *a, int64_t n)
         if (S_ISDIR(st.st_mode)) pfs_error(EISDIR, p.orig, rt_val_none());
     } else {
         if (!closefd) rt_fail("ValueError", "Cannot use closefd=False with file name");
-        if (opener.tag != RT_T_NONE) {
+        if (!rt_val_is_none(opener)) {
             rt_val op_args[2] = { p.orig, rt_val_int(flags) };
             rt_val res = rt_val_call(opener, op_args, 2);
             int64_t rfd = io_int_arg(res, "opener()");
@@ -628,7 +629,7 @@ static rt_val fio_truncate(rt_val *a, int64_t n)
     if (n > 2) rt_fail_fmt("TypeError", "truncate expected at most 1 argument, got %lld", (long long)(n - 1));
     fio_check_open(f);
     if (!f->writable) io_unsupported("File not open for writing");
-    int64_t sz = (n == 2 && a[1].tag != RT_T_NONE) ? io_int_arg(a[1], "truncate()") : fio_seek_raw(f, 0, 1);
+    int64_t sz = (n == 2 && !rt_val_is_none(a[1])) ? io_int_arg(a[1], "truncate()") : fio_seek_raw(f, 0, 1);
     if (sz < 0) rt_fail_fmt("ValueError", "negative size value %lld", (long long)sz);
     int rc;
     do {
@@ -747,30 +748,30 @@ static rt_val fio_repr(rt_val *a, int64_t n)
 
 static rt_buf_obj *buf_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail_fmt("TypeError", "descriptor '%s' requires a buffered I/O object", meth);
-    rt_class *c = a[0].v.o->cls;
+    if (n < 1 || !rt_val_is_obj(a[0])) rt_fail_fmt("TypeError", "descriptor '%s' requires a buffered I/O object", meth);
+    rt_class *c = rt_val_obj_ptr(a[0])->cls;
     if (!rt_class_is_subclass(c, &io_bufreader_class) && !rt_class_is_subclass(c, &io_bufwriter_class) &&
         !rt_class_is_subclass(c, &io_bufrandom_class) && !rt_class_is_subclass(c, &io_bufrwpair_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a buffered I/O object", meth);
-    return (rt_buf_obj *)a[0].v.o;
+    return (rt_buf_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void buf_check_open(const rt_buf_obj *b)
 {
     if (b->detached) rt_fail("ValueError", "raw stream has been detached");
     if (b->closed) rt_fail("ValueError", "I/O operation on closed file");
-    if (b->raw.tag == RT_T_OBJ && b->raw.v.o->cls == &io_fileio_class && ((rt_fileio_obj *)b->raw.v.o)->closed)
+    if (rt_val_is_obj(b->raw) && rt_val_obj_ptr(b->raw)->cls == &io_fileio_class && ((rt_fileio_obj *)rt_val_obj_ptr(b->raw))->closed)
         rt_fail("ValueError", "I/O operation on closed file");
 }
 
 static int64_t buf_raw_read_into(rt_val raw, unsigned char *dst, int64_t count)
 {
-    if (raw.tag == RT_T_OBJ && raw.v.o->cls == &io_fileio_class) {
-        return fio_read_raw((rt_fileio_obj *)raw.v.o, dst, count);
+    if (rt_val_is_obj(raw) && rt_val_obj_ptr(raw)->cls == &io_fileio_class) {
+        return fio_read_raw((rt_fileio_obj *)rt_val_obj_ptr(raw), dst, count);
     }
     rt_val sz = rt_val_int(count);
     rt_val r = rt_val_call_method(raw, "read", &sz, 1);
-    if (r.tag == RT_T_NONE) return 0;
+    if (rt_val_is_none(r)) return 0;
     const unsigned char *src;
     int64_t len;
     io_need_byteslike(r, &src, &len);
@@ -782,8 +783,8 @@ static int64_t buf_raw_read_into(rt_val raw, unsigned char *dst, int64_t count)
 static void buf_raw_write_all(rt_val raw, const unsigned char *src, int64_t len)
 {
     int64_t off = 0;
-    if (raw.tag == RT_T_OBJ && raw.v.o->cls == &io_fileio_class) {
-        rt_fileio_obj *f = (rt_fileio_obj *)raw.v.o;
+    if (rt_val_is_obj(raw) && rt_val_obj_ptr(raw)->cls == &io_fileio_class) {
+        rt_fileio_obj *f = (rt_fileio_obj *)rt_val_obj_ptr(raw);
         while (off < len) {
             int64_t put = fio_write_raw(f, src + off, len - off);
             if (put <= 0) rt_fail("OSError", "short write");
@@ -794,7 +795,7 @@ static void buf_raw_write_all(rt_val raw, const unsigned char *src, int64_t len)
     while (off < len) {
         rt_val chunk = rt_bytes_from(src + off, len - off);
         rt_val res = rt_val_call_method(raw, "write", &chunk, 1);
-        int64_t put = res.tag == RT_T_NONE ? 0 : io_int_arg(res, "write()");
+        int64_t put = rt_val_is_none(res) ? 0 : io_int_arg(res, "write()");
         if (put <= 0) rt_fail("OSError", "short write");
         off += put;
     }
@@ -802,16 +803,16 @@ static void buf_raw_write_all(rt_val raw, const unsigned char *src, int64_t len)
 
 static int64_t buf_raw_seek(rt_val raw, int64_t pos, int whence)
 {
-    if (raw.tag == RT_T_OBJ && raw.v.o->cls == &io_fileio_class)
-        return fio_seek_raw((rt_fileio_obj *)raw.v.o, pos, whence);
+    if (rt_val_is_obj(raw) && rt_val_obj_ptr(raw)->cls == &io_fileio_class)
+        return fio_seek_raw((rt_fileio_obj *)rt_val_obj_ptr(raw), pos, whence);
     rt_val args[2] = { rt_val_int(pos), rt_val_int(whence) };
     return io_int_arg(rt_val_call_method(raw, "seek", args, 2), "seek()");
 }
 
 static int64_t buf_raw_tell(rt_val raw)
 {
-    if (raw.tag == RT_T_OBJ && raw.v.o->cls == &io_fileio_class)
-        return fio_seek_raw((rt_fileio_obj *)raw.v.o, 0, 1);
+    if (rt_val_is_obj(raw) && rt_val_obj_ptr(raw)->cls == &io_fileio_class)
+        return fio_seek_raw((rt_fileio_obj *)rt_val_obj_ptr(raw), 0, 1);
     return io_int_arg(rt_val_call_method(raw, "tell", NULL, 0), "tell()");
 }
 
@@ -1078,8 +1079,8 @@ static rt_val buf_flush(rt_val *a, int64_t n)
     buf_check_open(b);
     buf_flush_write(b);
     rt_val target = b->is_rwpair ? b->writer_raw : b->raw;
-    if (target.tag == RT_T_OBJ && target.v.o->cls == &io_fileio_class) {
-        rt_fileio_obj *f = (rt_fileio_obj *)target.v.o;
+    if (rt_val_is_obj(target) && rt_val_obj_ptr(target)->cls == &io_fileio_class) {
+        rt_fileio_obj *f = (rt_fileio_obj *)rt_val_obj_ptr(target);
         if (f->fd == 1 || f->fd == 2) out_flush();
     } else {
         rt_val_call_method(target, "flush", NULL, 0);
@@ -1159,15 +1160,15 @@ static void buf_close_impl(rt_buf_obj *b, int from_del)
     b->closed = 1;
     io_set_inner_wrapper(b->raw, NULL);
     if (b->is_rwpair) io_set_inner_wrapper(b->writer_raw, NULL);
-    if (b->raw.tag == RT_T_OBJ && b->raw.v.o->cls == &io_fileio_class) {
-        fio_close_impl((rt_fileio_obj *)b->raw.v.o, from_del);
-    } else if (!from_del && b->raw.tag != RT_T_NONE) {
+    if (rt_val_is_obj(b->raw) && rt_val_obj_ptr(b->raw)->cls == &io_fileio_class) {
+        fio_close_impl((rt_fileio_obj *)rt_val_obj_ptr(b->raw), from_del);
+    } else if (!from_del && !rt_val_is_none(b->raw)) {
         rt_val_call_method(b->raw, "close", NULL, 0);
     }
     if (b->is_rwpair) {
-        if (b->writer_raw.tag == RT_T_OBJ && b->writer_raw.v.o->cls == &io_fileio_class) {
-            fio_close_impl((rt_fileio_obj *)b->writer_raw.v.o, from_del);
-        } else if (!from_del && b->writer_raw.tag != RT_T_NONE) {
+        if (rt_val_is_obj(b->writer_raw) && rt_val_obj_ptr(b->writer_raw)->cls == &io_fileio_class) {
+            fio_close_impl((rt_fileio_obj *)rt_val_obj_ptr(b->writer_raw), from_del);
+        } else if (!from_del && !rt_val_is_none(b->writer_raw)) {
             rt_val_call_method(b->writer_raw, "close", NULL, 0);
         }
     }
@@ -1241,7 +1242,7 @@ static rt_val buf_repr(rt_val *a, int64_t n)
     sb_puts(b->hdr.cls->name);
     if (!b->detached) {
         rt_val nm = rt_val_getattr_default(b->raw, rt_name_c("name"), rt_val_none());
-        if (nm.tag != RT_T_NONE) {
+        if (!rt_val_is_none(nm)) {
             sb_puts(" name=");
             rt_str nr = rt_val_repr(nm);
             sb_put(nr.p, (size_t)nr.len);
@@ -1255,9 +1256,9 @@ static rt_val buf_repr(rt_val *a, int64_t n)
 
 static rt_bytesio_obj *bio_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &io_bytesio_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &io_bytesio_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_io.BytesIO' object", meth);
-    return (rt_bytesio_obj *)a[0].v.o;
+    return (rt_bytesio_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void bio_check_open(const rt_bytesio_obj *b)
@@ -1282,7 +1283,7 @@ static rt_val bio_init(rt_val *a, int64_t n)
     b->buf = NULL;
     b->len = b->cap = b->pos = 0;
     b->closed = 0;
-    if (a[1].tag != RT_T_NONE) {
+    if (!rt_val_is_none(a[1])) {
         const unsigned char *src;
         int64_t len;
         io_need_byteslike(a[1], &src, &len);
@@ -1418,7 +1419,7 @@ static rt_val bio_truncate(rt_val *a, int64_t n)
     rt_bytesio_obj *b = bio_self(a, n, "truncate");
     if (n > 2) rt_fail_fmt("TypeError", "truncate expected at most 1 argument, got %lld", (long long)(n - 1));
     bio_check_open(b);
-    int64_t sz = (n == 2 && a[1].tag != RT_T_NONE) ? io_int_arg(a[1], "truncate()") : b->pos;
+    int64_t sz = (n == 2 && !rt_val_is_none(a[1])) ? io_int_arg(a[1], "truncate()") : b->pos;
     if (sz < 0) rt_fail_fmt("ValueError", "negative size value %lld", (long long)sz);
     if (sz < b->len) b->len = sz;
     return rt_val_int(sz);
@@ -1434,9 +1435,9 @@ static rt_val bio_closed_get(rt_val *a, int64_t n) { return rt_val_bool(bio_self
 
 static int io_parse_newline(rt_val nl)
 {
-    if (nl.tag == RT_T_NONE) return 0;
-    if (nl.tag != RT_T_STR) rt_fail_fmt("TypeError", "newline must be str or None, not %s", tag_name(nl));
-    rt_str s = *nl.v.s;
+    if (rt_val_is_none(nl)) return 0;
+    if (!rt_val_is_str(nl)) rt_fail_fmt("TypeError", "newline must be str or None, not %s", tag_name(nl));
+    rt_str s = *rt_val_str_ptr(nl);
     if (s.len == 0) return 1;
     if (s.len == 1 && s.p[0] == '\n') return 2;
     if (s.len == 1 && s.p[0] == '\r') return 3;
@@ -1527,9 +1528,9 @@ static rt_str io_nl_encode_write(rt_str s, int nl_mode)
 
 static rt_textio_obj *tio_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &io_textio_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &io_textio_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_io.TextIOWrapper' object", meth);
-    return (rt_textio_obj *)a[0].v.o;
+    return (rt_textio_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void tio_check_open(const rt_textio_obj *t)
@@ -1601,13 +1602,13 @@ static int tio_read_chunk(rt_textio_obj *t)
 {
     rt_val sz = rt_val_int(8192);
     rt_val raw_b;
-    if (t->buffer.tag == RT_T_OBJ &&
-        (t->buffer.v.o->cls == &io_bufreader_class || t->buffer.v.o->cls == &io_bufrandom_class || t->buffer.v.o->cls == &io_bufrwpair_class)) {
+    if (rt_val_is_obj(t->buffer) &&
+        (rt_val_obj_ptr(t->buffer)->cls == &io_bufreader_class || rt_val_obj_ptr(t->buffer)->cls == &io_bufrandom_class || rt_val_obj_ptr(t->buffer)->cls == &io_bufrwpair_class)) {
         rt_val ra[2] = { t->buffer, sz };
         raw_b = buf_read1(ra, 2);
     } else {
         rt_val fn = rt_val_getattr_default(t->buffer, rt_name_c("read1"), rt_val_none());
-        if (fn.tag != RT_T_NONE) raw_b = rt_val_call(fn, &sz, 1);
+        if (!rt_val_is_none(fn)) raw_b = rt_val_call(fn, &sz, 1);
         else raw_b = rt_val_call_method(t->buffer, "read", &sz, 1);
     }
     const unsigned char *p;
@@ -1659,7 +1660,7 @@ static int tio_read_chunk(rt_textio_obj *t)
     }
     rt_val dargs[2] = { enc_use, t->errors_val };
     rt_val dec = by_decode(buf, dec_len, dargs, 2, "decode");
-    rt_str s = *dec.v.s;
+    rt_str s = *rt_val_str_ptr(dec);
     if (t->nl_mode == 0 || t->nl_mode == 1) {
         s = io_nl_decode_chunk(s.p, s.len, t->nl_mode == 0, &t->pending_cr, &t->seen_nl, is_eof);
     }
@@ -1672,8 +1673,8 @@ static rt_val tio_init(rt_val *a, int64_t n)
 {
     rt_textio_obj *t = tio_self(a, n, "__init__");
     rt_val buffer = a[1], enc = a[2], errs = a[3], nl = a[4], lb = a[5], wt = a[6];
-    if (enc.tag == RT_T_NONE) enc = sys_cstr("utf-8");
-    if (errs.tag == RT_T_NONE) errs = sys_cstr("strict");
+    if (rt_val_is_none(enc)) enc = sys_cstr("utf-8");
+    if (rt_val_is_none(errs)) errs = sys_cstr("strict");
     const char *canon;
     int ck = by_codec(enc, "TextIOWrapper", &canon);
     int eh = by_handler(errs, "TextIOWrapper");
@@ -1790,9 +1791,9 @@ static rt_val tio_write(rt_val *a, int64_t n)
     rt_textio_obj *t = tio_self(a, n, "write");
     if (n != 2) rt_fail_fmt("TypeError", "write() takes exactly one argument (%lld given)", (long long)(n - 1));
     tio_check_open(t);
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "write() argument must be str, not %s", tag_name(a[1]));
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "write() argument must be str, not %s", tag_name(a[1]));
     if (!rt_val_truthy(rt_val_call_method(t->buffer, "writable", NULL, 0))) io_unsupported("not writable");
-    rt_str orig = *a[1].v.s;
+    rt_str orig = *rt_val_str_ptr(a[1]);
     int64_t nchars = rt_str_len(orig);
     rt_str s = io_nl_encode_write(orig, t->nl_mode);
     rt_val enc_use = t->encoding_val;
@@ -1803,7 +1804,7 @@ static rt_val tio_write(rt_val *a, int64_t n)
     rt_val eargs[2] = { enc_use, t->errors_val };
     rt_val encoded = rt_str_encode(s, eargs, 2);
     if (t->dpos < t->dlen || t->pending_len > 0) tio_reset_read(t);
-    if (encoded.v.by->len > 0) rt_val_call_method(t->buffer, "write", &encoded, 1);
+    if (rt_val_bytes_ptr(encoded)->len > 0) rt_val_call_method(t->buffer, "write", &encoded, 1);
     if (t->write_through || (t->line_buffering && (memchr(orig.p, '\n', (size_t)orig.len) || memchr(orig.p, '\r', (size_t)orig.len)))) {
         rt_val_call_method(t->buffer, "flush", NULL, 0);
     }
@@ -1860,7 +1861,7 @@ static rt_val tio_tell(rt_val *a, int64_t n)
         } else {
             rt_val eargs[2] = { t->encoding_val, t->errors_val };
             rt_val enc = rt_str_encode(rem, eargs, 2);
-            back += enc.v.by->len;
+            back += rt_val_bytes_ptr(enc)->len;
         }
     }
     if (raw_pos >= back) raw_pos -= back;
@@ -1873,7 +1874,7 @@ static rt_val tio_truncate(rt_val *a, int64_t n)
     if (n > 2) rt_fail_fmt("TypeError", "truncate expected at most 1 argument, got %lld", (long long)(n - 1));
     tio_check_open(t);
     rt_val_call_method(t->buffer, "flush", NULL, 0);
-    rt_val pos_v = (n == 2 && a[1].tag != RT_T_NONE) ? a[1] : tio_tell(a, 1);
+    rt_val pos_v = (n == 2 && !rt_val_is_none(a[1])) ? a[1] : tio_tell(a, 1);
     rt_val sargs[2] = { pos_v, rt_val_int(0) };
     tio_reset_read(t);
     rt_val_call_method(t->buffer, "seek", sargs, 2);
@@ -1888,8 +1889,8 @@ static rt_val tio_detach(rt_val *a, int64_t n)
     rt_val_call_method(t->buffer, "flush", NULL, 0);
     rt_val buf = t->buffer;
     io_set_inner_wrapper(buf, NULL);
-    if (buf.tag == RT_T_OBJ && (buf.v.o->cls == &io_bufwriter_class || buf.v.o->cls == &io_bufrandom_class || buf.v.o->cls == &io_bufrwpair_class))
-        ((rt_buf_obj *)buf.v.o)->is_std_stdout = 0;
+    if (rt_val_is_obj(buf) && (rt_val_obj_ptr(buf)->cls == &io_bufwriter_class || rt_val_obj_ptr(buf)->cls == &io_bufrandom_class || rt_val_obj_ptr(buf)->cls == &io_bufrwpair_class))
+        ((rt_buf_obj *)rt_val_obj_ptr(buf))->is_std_stdout = 0;
     t->buffer = rt_val_none();
     t->detached = 1;
     return buf;
@@ -1900,11 +1901,11 @@ static void tio_close_impl(rt_textio_obj *t, int from_del)
     if (t->closed || t->detached) return;
     t->closed = 1;
     io_set_inner_wrapper(t->buffer, NULL);
-    if (t->buffer.tag == RT_T_OBJ &&
-        (t->buffer.v.o->cls == &io_bufreader_class || t->buffer.v.o->cls == &io_bufwriter_class ||
-         t->buffer.v.o->cls == &io_bufrandom_class || t->buffer.v.o->cls == &io_bufrwpair_class)) {
-        buf_close_impl((rt_buf_obj *)t->buffer.v.o, from_del);
-    } else if (!from_del && t->buffer.tag != RT_T_NONE) {
+    if (rt_val_is_obj(t->buffer) &&
+        (rt_val_obj_ptr(t->buffer)->cls == &io_bufreader_class || rt_val_obj_ptr(t->buffer)->cls == &io_bufwriter_class ||
+         rt_val_obj_ptr(t->buffer)->cls == &io_bufrandom_class || rt_val_obj_ptr(t->buffer)->cls == &io_bufrwpair_class)) {
+        buf_close_impl((rt_buf_obj *)rt_val_obj_ptr(t->buffer), from_del);
+    } else if (!from_del && !rt_val_is_none(t->buffer)) {
         rt_val_call_method(t->buffer, "close", NULL, 0);
     }
 }
@@ -1929,19 +1930,19 @@ static rt_val tio_reconfigure(rt_val *a, int64_t n)
     rt_textio_obj *t = tio_self(a, n, "reconfigure");
     tio_check_open(t);
     rt_val_call_method(t->buffer, "flush", NULL, 0);
-    if (a[1].tag != RT_T_NONE) {
+    if (!rt_val_is_none(a[1])) {
         const char *canon;
         t->codec_kind = by_codec(a[1], "reconfigure", &canon);
         t->encoding_val = a[1];
     }
-    if (a[2].tag != RT_T_NONE) {
+    if (!rt_val_is_none(a[2])) {
         int eh = by_handler(a[2], "reconfigure");
         if (eh == EH_UNKNOWN) by_unknown_handler(a[2]);
         t->errors_val = a[2];
     }
-    if (a[3].tag != RT_T_DUMMY) t->nl_mode = io_parse_newline(a[3]);
-    if (a[4].tag != RT_T_NONE) t->line_buffering = rt_val_truthy(a[4]) ? 1 : 0;
-    if (a[5].tag != RT_T_NONE) t->write_through = rt_val_truthy(a[5]) ? 1 : 0;
+    if (!rt_val_is_dummy(a[3])) t->nl_mode = io_parse_newline(a[3]);
+    if (!rt_val_is_none(a[4])) t->line_buffering = rt_val_truthy(a[4]) ? 1 : 0;
+    if (!rt_val_is_none(a[5])) t->write_through = rt_val_truthy(a[5]) ? 1 : 0;
     return rt_val_none();
 }
 
@@ -1975,7 +1976,7 @@ static rt_val tio_name_get(rt_val *a, int64_t n)
 static rt_val tio_mode_get(rt_val *a, int64_t n)
 {
     rt_textio_obj *t = tio_self(a, n, "mode");
-    if (t->mode_val.tag != RT_T_NONE) return t->mode_val;
+    if (!rt_val_is_none(t->mode_val)) return t->mode_val;
     return rt_val_getattr(t->buffer, rt_name_c("mode"));
 }
 
@@ -1994,19 +1995,19 @@ static rt_val tio_repr(rt_val *a, int64_t n)
     sb_puts("<_io.TextIOWrapper");
     if (!t->detached) {
         rt_val nm = rt_val_getattr_default(t->buffer, rt_name_c("name"), rt_val_none());
-        if (nm.tag != RT_T_NONE) {
+        if (!rt_val_is_none(nm)) {
             sb_puts(" name=");
             rt_str nr = rt_val_repr(nm);
             sb_put(nr.p, (size_t)nr.len);
         }
-        if (t->mode_val.tag == RT_T_STR) {
+        if (rt_val_is_str(t->mode_val)) {
             sb_puts(" mode='");
-            sb_put(t->mode_val.v.s->p, (size_t)t->mode_val.v.s->len);
+            sb_put(rt_val_str_ptr(t->mode_val)->p, (size_t)rt_val_str_ptr(t->mode_val)->len);
             sb_putc('\'');
         }
     }
     sb_puts(" encoding='");
-    sb_put(t->encoding_val.v.s->p, (size_t)t->encoding_val.v.s->len);
+    sb_put(rt_val_str_ptr(t->encoding_val)->p, (size_t)rt_val_str_ptr(t->encoding_val)->len);
     sb_puts("'>");
     return rt_val_str(sb_take(mark));
 }
@@ -2035,8 +2036,8 @@ static void io_flush_any_wrapper(uintptr_t tag)
         }
     } else if (o->cls == &io_textio_class) {
         rt_textio_obj *t = (rt_textio_obj *)o;
-        if (!t->closed && !t->detached && t->buffer.tag == RT_T_OBJ) {
-            io_flush_any_wrapper(io_tag_encode(t->buffer.v.o));
+        if (!t->closed && !t->detached && rt_val_is_obj(t->buffer)) {
+            io_flush_any_wrapper(io_tag_encode(rt_val_obj_ptr(t->buffer)));
         }
     }
 }
@@ -2045,9 +2046,9 @@ static void io_flush_any_wrapper(uintptr_t tag)
 
 static rt_stringio_obj *sio_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &io_stringio_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &io_stringio_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_io.StringIO' object", meth);
-    return (rt_stringio_obj *)a[0].v.o;
+    return (rt_stringio_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void sio_check_open(const rt_stringio_obj *s)
@@ -2135,9 +2136,9 @@ static rt_val sio_init(rt_val *a, int64_t n)
     s->seen_nl = 0;
     s->closed = 0;
     s->nl_mode = io_parse_newline(a[2]);
-    if (a[1].tag != RT_T_NONE) {
-        if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "initial_value must be str or None, not %s", tag_name(a[1]));
-        (void)sio_write_str(s, *a[1].v.s);
+    if (!rt_val_is_none(a[1])) {
+        if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "initial_value must be str or None, not %s", tag_name(a[1]));
+        (void)sio_write_str(s, *rt_val_str_ptr(a[1]));
         s->bpos = 0;
         s->cp_pos = 0;
     }
@@ -2213,8 +2214,8 @@ static rt_val sio_write(rt_val *a, int64_t n)
     rt_stringio_obj *s = sio_self(a, n, "write");
     if (n != 2) rt_fail_fmt("TypeError", "write() takes exactly one argument (%lld given)", (long long)(n - 1));
     sio_check_open(s);
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "string argument expected, got '%s'", tag_name(a[1]));
-    return rt_val_int(sio_write_str(s, *a[1].v.s));
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "string argument expected, got '%s'", tag_name(a[1]));
+    return rt_val_int(sio_write_str(s, *rt_val_str_ptr(a[1])));
 }
 
 static rt_val sio_seek(rt_val *a, int64_t n)
@@ -2248,7 +2249,7 @@ static rt_val sio_truncate(rt_val *a, int64_t n)
     rt_stringio_obj *s = sio_self(a, n, "truncate");
     if (n > 2) rt_fail_fmt("TypeError", "truncate expected at most 1 argument, got %lld", (long long)(n - 1));
     sio_check_open(s);
-    int64_t sz = (n == 2 && a[1].tag != RT_T_NONE) ? io_int_arg(a[1], "truncate()") : s->cp_pos;
+    int64_t sz = (n == 2 && !rt_val_is_none(a[1])) ? io_int_arg(a[1], "truncate()") : s->cp_pos;
     if (sz < 0) rt_fail_fmt("ValueError", "Negative size value %lld", (long long)sz);
     if (sz < s->cp_len) {
         int64_t nb = sio_byte_of_cp(s, sz);
@@ -2271,9 +2272,9 @@ static rt_val sio_lb_get(rt_val *a, int64_t n) { (void)sio_self(a, n, "line_buff
 
 static rt_incnl_obj *incnl_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &io_incnl_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &io_incnl_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_io.IncrementalNewlineDecoder' object", meth);
-    return (rt_incnl_obj *)a[0].v.o;
+    return (rt_incnl_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val incnl_init(rt_val *a, int64_t n)
@@ -2291,19 +2292,19 @@ static rt_val incnl_decode(rt_val *a, int64_t n)
     rt_incnl_obj *d = incnl_self(a, n, "decode");
     rt_val inp = a[1];
     int fin = rt_val_truthy(a[2]) ? 1 : 0;
-    if (d->decoder.tag != RT_T_NONE) {
+    if (!rt_val_is_none(d->decoder)) {
         rt_val dargs[2] = { inp, rt_val_bool(fin) };
         inp = rt_val_call_method(d->decoder, "decode", dargs, 2);
     }
-    if (inp.tag != RT_T_STR) rt_fail_fmt("TypeError", "expected str, got %s", tag_name(inp));
-    return rt_val_str(io_nl_decode_chunk(inp.v.s->p, inp.v.s->len, d->translate, &d->pending_cr, &d->seen_nl, fin));
+    if (!rt_val_is_str(inp)) rt_fail_fmt("TypeError", "expected str, got %s", tag_name(inp));
+    return rt_val_str(io_nl_decode_chunk(rt_val_str_ptr(inp)->p, rt_val_str_ptr(inp)->len, d->translate, &d->pending_cr, &d->seen_nl, fin));
 }
 
 static rt_val incnl_getstate(rt_val *a, int64_t n)
 {
     rt_incnl_obj *d = incnl_self(a, n, "getstate");
     rt_tuple *t = rt_tuple_new(2);
-    if (d->decoder.tag != RT_T_NONE) {
+    if (!rt_val_is_none(d->decoder)) {
         rt_val st = rt_val_call_method(d->decoder, "getstate", NULL, 0);
         t->items[0] = rt_val_getitem(st, rt_val_int(0));
         int64_t fl = io_int_arg(rt_val_getitem(st, rt_val_int(1)), "getstate()");
@@ -2322,7 +2323,7 @@ static rt_val incnl_setstate(rt_val *a, int64_t n)
     rt_val buf = rt_val_getitem(a[1], rt_val_int(0));
     int64_t fl = io_int_arg(rt_val_getitem(a[1], rt_val_int(1)), "setstate()");
     d->pending_cr = (int)(fl & 1);
-    if (d->decoder.tag != RT_T_NONE) {
+    if (!rt_val_is_none(d->decoder)) {
         rt_tuple *st = rt_tuple_new(2);
         st->items[0] = buf;
         st->items[1] = rt_val_int(fl >> 1);
@@ -2337,7 +2338,7 @@ static rt_val incnl_reset(rt_val *a, int64_t n)
     rt_incnl_obj *d = incnl_self(a, n, "reset");
     d->pending_cr = 0;
     d->seen_nl = 0;
-    if (d->decoder.tag != RT_T_NONE) rt_val_call_method(d->decoder, "reset", NULL, 0);
+    if (!rt_val_is_none(d->decoder)) rt_val_call_method(d->decoder, "reset", NULL, 0);
     return rt_val_none();
 }
 
@@ -2352,8 +2353,8 @@ static rt_val io_open_impl(rt_val *a, int64_t n)
     (void)n;
     io_init_classes();
     rt_val file = a[0], mode_v = a[1], buffering_v = a[2], encoding = a[3], errors = a[4], newline = a[5], closefd = a[6], opener = a[7];
-    if (mode_v.tag != RT_T_STR) rt_fail_fmt("TypeError", "open() argument 'mode' must be str, not %s", tag_name(mode_v));
-    rt_str ms = *mode_v.v.s;
+    if (!rt_val_is_str(mode_v)) rt_fail_fmt("TypeError", "open() argument 'mode' must be str, not %s", tag_name(mode_v));
+    rt_str ms = *rt_val_str_ptr(mode_v);
     int r = 0, w = 0, x = 0, ap = 0, plus = 0, binary = 0, text = 0;
     for (int64_t i = 0; i < ms.len; i++) {
         char c = ms.p[i];
@@ -2370,9 +2371,9 @@ static rt_val io_open_impl(rt_val *a, int64_t n)
     if (r + w + x + ap != 1) rt_fail("ValueError", "must have exactly one of create/read/write/append mode");
     if (!binary) text = 1;
     if (binary) {
-        if (encoding.tag != RT_T_NONE) rt_fail("ValueError", "binary mode doesn't take an encoding argument");
-        if (errors.tag != RT_T_NONE) rt_fail("ValueError", "binary mode doesn't take an errors argument");
-        if (newline.tag != RT_T_NONE) rt_fail("ValueError", "binary mode doesn't take a newline argument");
+        if (!rt_val_is_none(encoding)) rt_fail("ValueError", "binary mode doesn't take an encoding argument");
+        if (!rt_val_is_none(errors)) rt_fail("ValueError", "binary mode doesn't take an errors argument");
+        if (!rt_val_is_none(newline)) rt_fail("ValueError", "binary mode doesn't take a newline argument");
     }
     int64_t buffering = io_int_arg(buffering_v, "open()");
 
@@ -2404,7 +2405,7 @@ static rt_val io_open_impl(rt_val *a, int64_t n)
         } else if (buffering > 1) {
             buf_size = buffering;
         } else {
-            rt_fileio_obj *f = (rt_fileio_obj *)raw.v.o;
+            rt_fileio_obj *f = (rt_fileio_obj *)rt_val_obj_ptr(raw);
             struct stat st;
             if (fstat(f->fd, &st) == 0 && st.st_blksize > 1) buf_size = (int64_t)st.st_blksize;
             if (isatty(f->fd)) line_buffering = 1;
@@ -2417,13 +2418,13 @@ static rt_val io_open_impl(rt_val *a, int64_t n)
         } else {
             rt_val targs[6] = { buf, encoding, errors, newline, rt_val_bool(line_buffering), rt_val_bool(0) };
             result = rt_val_call(rt_val_class(&io_textio_class), targs, 6);
-            ((rt_textio_obj *)result.v.o)->mode_val = mode_v;
+            ((rt_textio_obj *)rt_val_obj_ptr(result))->mode_val = mode_v;
         }
         rt_try_pop(&t);
         return result;
     } else {
         rt_val exc = rt_try_caught(&t);
-        fio_close_impl((rt_fileio_obj *)raw.v.o, 1);
+        fio_close_impl((rt_fileio_obj *)rt_val_obj_ptr(raw), 1);
         rt_raise_val(exc);
     }
 
@@ -2434,7 +2435,7 @@ bad_mode:
 static rt_val io_open_code_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "open_code() argument 'path' must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "open_code() argument 'path' must be str, not %s", tag_name(a[0]));
     rt_val oargs[8] = { a[0], sys_cstr("rb"), rt_val_int(-1), rt_val_none(), rt_val_none(), rt_val_none(), rt_val_bool(1), rt_val_none() };
     return io_open_impl(oargs, 8);
 }
@@ -2442,7 +2443,7 @@ static rt_val io_open_code_impl(rt_val *a, int64_t n)
 static rt_val io_text_encoding_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag == RT_T_NONE) return sys_cstr("utf-8");
+    if (rt_val_is_none(a[0])) return sys_cstr("utf-8");
     return a[0];
 }
 
@@ -2780,7 +2781,7 @@ static void io_init_classes(void)
     tio_reconf_defaults[0] = rt_val_none();
     tio_reconf_defaults[1] = rt_val_none();
     tio_reconf_defaults[2] = rt_val_none();
-    tio_reconf_defaults[2].tag = RT_T_DUMMY;
+    tio_reconf_defaults[2] = rt_val_dummy();
     tio_reconf_defaults[3] = rt_val_none();
     tio_reconf_defaults[4] = rt_val_none();
 
@@ -2879,7 +2880,7 @@ rt_val rt_io_open_val(void)
 static rt_val rt_io_std_stream(int which)
 {
     io_init_classes();
-    if (io_std_streams[which].tag == RT_T_OBJ) return io_std_streams[which];
+    if (rt_val_is_obj(io_std_streams[which])) return io_std_streams[which];
     int fd = which;
     const char *sname = which == 0 ? "<stdin>" : (which == 1 ? "<stdout>" : "<stderr>");
     const char *mode = which == 0 ? "r" : "w";
@@ -2901,12 +2902,12 @@ static rt_val rt_io_std_stream(int which)
     rt_class *bcls = which == 0 ? &io_bufreader_class : &io_bufwriter_class;
     rt_val bargs[2] = { rt_val_obj(&f->hdr), rt_val_int(IO_DEFAULT_BUFFER_SIZE) };
     rt_val buf = rt_val_call(rt_val_class(bcls), bargs, 2);
-    if (which == 1) ((rt_buf_obj *)buf.v.o)->is_std_stdout = 1;
+    if (which == 1) ((rt_buf_obj *)rt_val_obj_ptr(buf))->is_std_stdout = 1;
 
     int lb = (which == 2 || isatty(fd)) ? 1 : 0;
     rt_val targs[6] = { buf, sys_cstr("utf-8"), sys_cstr(errs), rt_val_none(), rt_val_bool(lb), rt_val_bool(0) };
     rt_val tw = rt_val_call(rt_val_class(&io_textio_class), targs, 6);
-    ((rt_textio_obj *)tw.v.o)->mode_val = sys_cstr(mode);
+    ((rt_textio_obj *)rt_val_obj_ptr(tw))->mode_val = sys_cstr(mode);
     io_std_streams[which] = tw;
     return tw;
 }
@@ -2914,12 +2915,12 @@ static rt_val rt_io_std_stream(int which)
 static void rt_io_flush_stdout(void)
 {
     io_stdout_dirty = 0;
-    if (io_std_streams[1].tag != RT_T_OBJ) return;
-    rt_textio_obj *t = (rt_textio_obj *)io_std_streams[1].v.o;
-    if (t->closed || t->detached || t->buffer.tag != RT_T_OBJ) return;
-    rt_class *bc = t->buffer.v.o->cls;
+    if (!rt_val_is_obj(io_std_streams[1])) return;
+    rt_textio_obj *t = (rt_textio_obj *)rt_val_obj_ptr(io_std_streams[1]);
+    if (t->closed || t->detached || !rt_val_is_obj(t->buffer)) return;
+    rt_class *bc = rt_val_obj_ptr(t->buffer)->cls;
     if (bc == &io_bufwriter_class || bc == &io_bufrandom_class || bc == &io_bufrwpair_class) {
-        rt_buf_obj *b = (rt_buf_obj *)t->buffer.v.o;
+        rt_buf_obj *b = (rt_buf_obj *)rt_val_obj_ptr(t->buffer);
         if (!b->closed && !b->detached && b->wlen > 0) {
             rt_try tr;
             rt_try_push(&tr);
@@ -2936,9 +2937,9 @@ static void rt_io_flush_stdout(void)
 static void rt_io_flush_std(void)
 {
     for (int i = 1; i <= 2; i++) {
-        if (io_std_streams[i].tag == RT_T_OBJ) {
-            rt_textio_obj *t = (rt_textio_obj *)io_std_streams[i].v.o;
-            if (!t->closed && !t->detached && t->buffer.tag == RT_T_OBJ) {
+        if (rt_val_is_obj(io_std_streams[i])) {
+            rt_textio_obj *t = (rt_textio_obj *)rt_val_obj_ptr(io_std_streams[i]);
+            if (!t->closed && !t->detached && rt_val_is_obj(t->buffer)) {
                 rt_try tr;
                 rt_try_push(&tr);
                 if (RT_SETJMP(tr.jb) == 0) {

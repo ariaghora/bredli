@@ -173,19 +173,19 @@ static void sha2_final(const sha2_obj *o, uint8_t *out)
 
 static sha2_obj *sha2_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n >= 1 && a[0].tag == RT_T_OBJ && a[0].v.o->cls->size == sizeof(sha2_obj) && a[0].v.o->cls->name != NULL && strncmp(a[0].v.o->cls->name, "SHA", 3) == 0)
-        return (sha2_obj *)a[0].v.o;
+    if (n >= 1 && rt_val_is_obj(a[0]) && rt_val_obj_ptr(a[0])->cls->size == sizeof(sha2_obj) && rt_val_obj_ptr(a[0])->cls->name != NULL && strncmp(rt_val_obj_ptr(a[0])->cls->name, "SHA", 3) == 0)
+        return (sha2_obj *)rt_val_obj_ptr(a[0]);
     rt_fail_fmt("TypeError", "descriptor '%s' for '_sha2.SHA512Type' objects doesn't apply to a '%s' object", meth, n < 1 ? "NoneType" : tag_name(a[0]));
 }
 
 /* the bytes of a bytes-like argument (CPython: GET_BUFFER_VIEW_OR_ERROUT, a str is refused) */
 static const uint8_t *sha2_data(rt_val v, size_t *n)
 {
-    if (v.tag == RT_T_STR) rt_fail("TypeError", "Strings must be encoded before hashing");
+    if (rt_val_is_str(v)) rt_fail("TypeError", "Strings must be encoded before hashing");
     if (!RT_BYTESLIKE_P(v)) rt_fail("TypeError", "object supporting the buffer API required");
-    rt_bytes *b = v.v.by;
+    rt_bytes *b = rt_val_bytes_ptr(v);
     *n = (size_t)b->len;
-    if (v.tag != RT_T_MEMVIEW || b->stride == 1 || b->len == 0) return b->p;
+    if (!rt_val_is_memview(v) || b->stride == 1 || b->len == 0) return b->p;
     uint8_t *flat = rt_alloc((size_t)b->len);
     for (int64_t i = 0; i < b->len; i++) flat[i] = b->p[i * b->stride];
     return flat;
@@ -258,7 +258,7 @@ SHA2_FUNC(sha2_f_digest, sha2_m_digest, "SHA512Type.digest");
 SHA2_FUNC(sha2_f_hexdigest, sha2_m_hexdigest, "SHA512Type.hexdigest");
 SHA2_FUNC(sha2_f_copy, sha2_m_copy, "SHA512Type.copy");
 
-#define SHA2_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define SHA2_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 static rt_slot sha2_slots[] = {
     SHA2_SLOT("__init__", sha2_f_init),
     SHA2_SLOT("update", sha2_f_update),

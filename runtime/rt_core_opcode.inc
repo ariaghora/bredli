@@ -5,11 +5,11 @@
 
 static int64_t op_as_int(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return rt_val_i48(v);
+    if (rt_val_is_obj(v)) {
         rt_val out;
-        if (obj_dunder(v, "__index__", NULL, 0, &out) && (out.tag == RT_T_INT || out.tag == RT_T_BOOL)) {
-            return out.v.i;
+        if (obj_dunder(v, "__index__", NULL, 0, &out) && (rt_val_is_int(out) || rt_val_is_bool(out))) {
+            return rt_val_i48(out);
         }
     }
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
@@ -38,11 +38,11 @@ static rt_val op_stack_effect(rt_val *a, int64_t n)
     (void)n;
     int64_t op = op_as_int(a[0]);
     int64_t arg = 0;
-    if (a[1].tag != RT_T_NONE) {
+    if (!rt_val_is_none(a[1])) {
         arg = op_as_int(a[1]);
         if (arg < 0 || arg > INT32_MAX) rt_fail("ValueError", "invalid opcode or oparg");
     }
-    if (a[2].tag != RT_T_DUMMY && a[2].tag != RT_T_NONE && a[2].tag != RT_T_BOOL) {
+    if (!rt_val_is_dummy(a[2]) && !rt_val_is_none(a[2]) && !rt_val_is_bool(a[2])) {
         rt_fail("ValueError", "stack_effect: jump must be False, True or None");
     }
     if (op < 0 || op >= RT_OP_TABLE_LEN) rt_fail("ValueError", "invalid opcode or oparg");
@@ -137,7 +137,7 @@ static rt_val op_get_special_method_names(rt_val *a, int64_t n)
 }
 
 static const char *const op_se_pnames[] = { "opcode", "oparg", "jump" };
-static rt_val op_se_defaults[] = { { RT_T_NONE, { 0 } } };
+static rt_val op_se_defaults[] = { RT_VAL_NONE_INIT };
 static const uint8_t op_se_kwhasdef[] = { 1 };
 static const rt_sig op_se_sig = { .nposonly = 2, .nkwonly = 1, .kwhasdef = op_se_kwhasdef };
 static rt_func opf_stack_effect = {

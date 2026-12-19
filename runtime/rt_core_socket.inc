@@ -81,13 +81,14 @@ static _Noreturn void sock_raise_herror(int e)
 
 static int64_t sock_int_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C int");
-    if (v.tag == RT_T_OBJ) {
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "Python int too large to convert to C int");
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
-            if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) return idx.v.i;
-            if (idx.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C int");
+            rt_int _i;
+            if (rt_big_to_i64(idx, &_i)) return _i;
+            if (rt_val_is_big(idx)) rt_fail("OverflowError", "Python int too large to convert to C int");
         }
     }
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
@@ -95,18 +96,18 @@ static int64_t sock_int_arg(rt_val v)
 
 static int sock_parse_timeout(rt_val v, int *has_timeout, double *out_sec)
 {
-    if (v.tag == RT_T_NONE) {
+    if (rt_val_is_none(v)) {
         *has_timeout = 0;
         *out_sec = -1.0;
         return 1;
     }
     double t = 0.0;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        t = (double)v.v.i;
-    } else if (v.tag == RT_T_FLOAT) {
-        t = v.v.f;
-    } else if (v.tag == RT_T_BIG) {
-        t = rt_val_to_float(v).v.f;
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        t = (double)rt_val_i48(v);
+    } else if (rt_val_is_float(v)) {
+        t = rt_val_flt(v);
+    } else if (rt_val_is_big(v)) {
+        t = rt_val_flt(rt_val_to_float(v));
     } else {
         rt_fail_fmt("TypeError", "a float is required, not %s", tag_name(v));
     }
@@ -127,16 +128,16 @@ static void sock_need_byteslike(rt_val v, const unsigned char **p, int64_t *n)
 
 static void sock_need_writable_buf(rt_val v, unsigned char **p, int64_t *n)
 {
-    if (v.tag == RT_T_BYTEARRAY) {
-        *p = v.v.by->p;
-        *n = v.v.by->len;
+    if (rt_val_is_bytearray(v)) {
+        *p = rt_val_bytes_ptr(v)->p;
+        *n = rt_val_bytes_ptr(v)->len;
         return;
     }
-    if (v.tag == RT_T_MEMVIEW) {
-        if (v.v.by->ro) rt_fail("TypeError", "recv_into() argument 1 must be read-write bytes-like object, not memoryview");
+    if (rt_val_is_memview(v)) {
+        if (rt_val_bytes_ptr(v)->ro) rt_fail("TypeError", "recv_into() argument 1 must be read-write bytes-like object, not memoryview");
         if (by_strided(v)) by_not_contiguous();
-        *p = v.v.by->p;
-        *n = v.v.by->len;
+        *p = rt_val_bytes_ptr(v)->p;
+        *n = rt_val_bytes_ptr(v)->len;
         return;
     }
     if (rt_ctypes_get_buf) {
@@ -155,15 +156,15 @@ static void sock_need_writable_buf(rt_val v, unsigned char **p, int64_t *n)
 
 static const char *sock_cstr_of(rt_val v, int allow_bytes, char *tmp, size_t tmpcap)
 {
-    if (v.tag == RT_T_STR) {
-        if ((size_t)v.v.s->len < tmpcap) {
-            memcpy(tmp, v.v.s->p, (size_t)v.v.s->len);
-            tmp[v.v.s->len] = '\0';
+    if (rt_val_is_str(v)) {
+        if ((size_t)rt_val_str_ptr(v)->len < tmpcap) {
+            memcpy(tmp, rt_val_str_ptr(v)->p, (size_t)rt_val_str_ptr(v)->len);
+            tmp[rt_val_str_ptr(v)->len] = '\0';
             return tmp;
         }
-        char *heap = rt_alloc((size_t)v.v.s->len + 1);
-        memcpy(heap, v.v.s->p, (size_t)v.v.s->len);
-        heap[v.v.s->len] = '\0';
+        char *heap = rt_alloc((size_t)rt_val_str_ptr(v)->len + 1);
+        memcpy(heap, rt_val_str_ptr(v)->p, (size_t)rt_val_str_ptr(v)->len);
+        heap[rt_val_str_ptr(v)->len] = '\0';
         return heap;
     }
     if (allow_bytes) {
@@ -186,11 +187,11 @@ static const char *sock_cstr_of(rt_val v, int allow_bytes, char *tmp, size_t tmp
 
 static rt_socket_obj *sock_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_nc__socket_socket)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_nc__socket_socket)) {
         rt_fail_fmt("TypeError", "descriptor '%s' for '_socket.socket' objects doesn't apply to a '%s' object",
                     meth, n < 1 ? "NoneType" : tag_name(a[0]));
     }
-    return (rt_socket_obj *)a[0].v.o;
+    return (rt_socket_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static int sock_get_fd(const rt_socket_obj *s)
@@ -279,12 +280,12 @@ static void sock_parse_addr(int family, rt_val addr, struct sockaddr_storage *ou
 {
     memset(out, 0, sizeof *out);
     if (family == AF_INET) {
-        if (addr.tag != RT_T_TUPLE || addr.v.t->len != 2) {
+        if (!rt_val_is_tuple(addr) || rt_val_tuple_ptr(addr)->len != 2) {
             rt_fail("TypeError", "AF_INET address must be a tuple of length 2");
         }
         char hbuf[256];
-        const char *host = sock_cstr_of(addr.v.t->items[0], 1, hbuf, sizeof hbuf);
-        int64_t port = sock_int_arg(addr.v.t->items[1]);
+        const char *host = sock_cstr_of(rt_val_tuple_ptr(addr)->items[0], 1, hbuf, sizeof hbuf);
+        int64_t port = sock_int_arg(rt_val_tuple_ptr(addr)->items[1]);
         if (port < 0 || port > 65535) {
             rt_fail("OverflowError", "port must be 0-65535.");
         }
@@ -316,24 +317,24 @@ static void sock_parse_addr(int family, rt_val addr, struct sockaddr_storage *ou
     }
 #ifdef AF_INET6
     if (family == AF_INET6) {
-        if (addr.tag != RT_T_TUPLE || addr.v.t->len < 2 || addr.v.t->len > 4) {
+        if (!rt_val_is_tuple(addr) || rt_val_tuple_ptr(addr)->len < 2 || rt_val_tuple_ptr(addr)->len > 4) {
             rt_fail("TypeError", "AF_INET6 address must be a tuple of length 2 to 4");
         }
         char hbuf[256];
-        const char *host = sock_cstr_of(addr.v.t->items[0], 1, hbuf, sizeof hbuf);
-        int64_t port = sock_int_arg(addr.v.t->items[1]);
+        const char *host = sock_cstr_of(rt_val_tuple_ptr(addr)->items[0], 1, hbuf, sizeof hbuf);
+        int64_t port = sock_int_arg(rt_val_tuple_ptr(addr)->items[1]);
         if (port < 0 || port > 65535) {
             rt_fail("OverflowError", "port must be 0-65535.");
         }
         uint32_t flowinfo = 0;
         uint32_t scope_id = 0;
-        if (addr.v.t->len >= 3) {
-            int64_t f = sock_int_arg(addr.v.t->items[2]);
+        if (rt_val_tuple_ptr(addr)->len >= 3) {
+            int64_t f = sock_int_arg(rt_val_tuple_ptr(addr)->items[2]);
             if (f < 0 || f > 0xfffff) rt_fail("OverflowError", "flowinfo must be 0-1048575.");
             flowinfo = (uint32_t)f;
         }
-        if (addr.v.t->len >= 4) {
-            int64_t sc = sock_int_arg(addr.v.t->items[3]);
+        if (rt_val_tuple_ptr(addr)->len >= 4) {
+            int64_t sc = sock_int_arg(rt_val_tuple_ptr(addr)->items[3]);
             if (sc < 0 || sc > (int64_t)0xffffffffUL) rt_fail("OverflowError", "scope_id out of range");
             scope_id = (uint32_t)sc;
         }
@@ -359,7 +360,7 @@ static void sock_parse_addr(int family, rt_val addr, struct sockaddr_storage *ou
             }
             struct sockaddr_in6 *r6 = (struct sockaddr_in6 *)res->ai_addr;
             sin6->sin6_addr = r6->sin6_addr;
-            if (addr.v.t->len < 4) sin6->sin6_scope_id = r6->sin6_scope_id;
+            if (rt_val_tuple_ptr(addr)->len < 4) sin6->sin6_scope_id = r6->sin6_scope_id;
             freeaddrinfo(res);
         }
         *out_len = (socklen_t)sizeof(struct sockaddr_in6);
@@ -370,9 +371,9 @@ static void sock_parse_addr(int family, rt_val addr, struct sockaddr_storage *ou
     if (family == AF_UNIX) {
         const char *path = NULL;
         int64_t plen = 0;
-        if (addr.tag == RT_T_STR) {
-            path = addr.v.s->p;
-            plen = addr.v.s->len;
+        if (rt_val_is_str(addr)) {
+            path = rt_val_str_ptr(addr)->p;
+            plen = rt_val_str_ptr(addr)->len;
         } else {
             const unsigned char *bp = NULL;
             if (by_flat(addr, &bp, &plen)) {
@@ -448,13 +449,13 @@ static rt_val sock_init(rt_val *a, int64_t n)
     int proto = (n >= 4) ? (int)sock_int_arg(a[3]) : -1;
     rt_val fileno_val = (n >= 5) ? a[4] : rt_val_none();
 
-    if (fileno_val.tag != RT_T_NONE) {
+    if (!rt_val_is_none(fileno_val)) {
         int fd = -1;
-        if (fileno_val.tag == RT_T_INT || fileno_val.tag == RT_T_BOOL) {
-            fd = (int)fileno_val.v.i;
+        if (rt_val_is_int(fileno_val) || rt_val_is_bool(fileno_val)) {
+            fd = (int)rt_val_i48(fileno_val);
         } else {
             rt_val fn = rt_val_getattr_default(fileno_val, rt_name_c("fileno"), rt_val_none());
-            if (fn.tag == RT_T_NONE) {
+            if (rt_val_is_none(fn)) {
                 fd = (int)sock_int_arg(fileno_val);
             } else {
                 fd = (int)sock_int_arg(rt_val_call(fn, NULL, 0));
@@ -869,15 +870,15 @@ static rt_val sock_setsockopt(rt_val *a, int64_t n)
     int optname = (int)sock_int_arg(a[2]);
 
     if (n == 5) {
-        if (a[3].tag != RT_T_NONE) rt_fail("TypeError", "setsockopt() expected None for 3rd argument when 4th argument is given");
+        if (!rt_val_is_none(a[3])) rt_fail("TypeError", "setsockopt() expected None for 3rd argument when 4th argument is given");
         int64_t optlen = sock_int_arg(a[4]);
         if (optlen < 0) rt_fail("ValueError", "optlen must be non-negative");
         if (setsockopt(fd, level, optname, NULL, (socklen_t)optlen) < 0) sock_raise_oserror(errno);
         return rt_val_none();
     }
 
-    if (a[3].tag == RT_T_INT || a[3].tag == RT_T_BOOL) {
-        int flag = (int)a[3].v.i;
+    if (rt_val_is_int(a[3]) || rt_val_is_bool(a[3])) {
+        int flag = (int)rt_val_i48(a[3]);
         if (setsockopt(fd, level, optname, &flag, (socklen_t)sizeof flag) < 0) sock_raise_oserror(errno);
         return rt_val_none();
     }
@@ -1185,7 +1186,7 @@ static rt_val sock_mod_getservbyname(rt_val *a, int64_t n)
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "getservbyname() takes 1 or 2 arguments (%lld given)", (long long)n);
     char sbuf[128], pbuf[128];
     const char *name = sock_cstr_of(a[0], 0, sbuf, sizeof sbuf);
-    const char *proto = (n >= 2 && a[1].tag != RT_T_NONE) ? sock_cstr_of(a[1], 0, pbuf, sizeof pbuf) : NULL;
+    const char *proto = (n >= 2 && !rt_val_is_none(a[1])) ? sock_cstr_of(a[1], 0, pbuf, sizeof pbuf) : NULL;
     struct servent *sp = getservbyname(name, proto);
     if (!sp) sock_raise_oserror_msg("service/proto not found");
     return rt_val_int((int64_t)ntohs((uint16_t)sp->s_port));
@@ -1197,7 +1198,7 @@ static rt_val sock_mod_getservbyport(rt_val *a, int64_t n)
     int64_t port = sock_int_arg(a[0]);
     if (port < 0 || port > 65535) rt_fail("OverflowError", "getservbyport: port must be 0-65535.");
     char pbuf[128];
-    const char *proto = (n >= 2 && a[1].tag != RT_T_NONE) ? sock_cstr_of(a[1], 0, pbuf, sizeof pbuf) : NULL;
+    const char *proto = (n >= 2 && !rt_val_is_none(a[1])) ? sock_cstr_of(a[1], 0, pbuf, sizeof pbuf) : NULL;
     struct servent *sp = getservbyport((int)htons((uint16_t)port), proto);
     if (!sp) sock_raise_oserror_msg("port/proto not found");
     return sys_cstr(sp->s_name);
@@ -1220,13 +1221,13 @@ static rt_val sock_mod_getaddrinfo(rt_val *a, int64_t n)
     const char *hptr = NULL;
     const char *pptr = NULL;
 
-    if (a[0].tag != RT_T_NONE) {
+    if (!rt_val_is_none(a[0])) {
         hptr = sock_cstr_of(a[0], 1, hbuf, sizeof hbuf);
     }
-    if (a[1].tag == RT_T_NONE) {
+    if (rt_val_is_none(a[1])) {
         pptr = NULL;
-    } else if (a[1].tag == RT_T_INT || a[1].tag == RT_T_BOOL) {
-        snprintf(pbuf, sizeof pbuf, "%lld", (long long)a[1].v.i);
+    } else if (rt_val_is_int(a[1]) || rt_val_is_bool(a[1])) {
+        snprintf(pbuf, sizeof pbuf, "%lld", (long long)rt_val_i48(a[1]));
         pptr = pbuf;
     } else {
         pptr = sock_cstr_of(a[1], 1, pbuf, sizeof pbuf);
@@ -1246,7 +1247,7 @@ static rt_val sock_mod_getaddrinfo(rt_val *a, int64_t n)
     rt_list *out = rt_list_new();
     for (struct addrinfo *p = res; p; p = p->ai_next) {
         rt_val sa = sock_format_addr(p->ai_addr, p->ai_addrlen);
-        if (sa.tag == RT_T_NONE) continue;
+        if (rt_val_is_none(sa)) continue;
         rt_val tup[5] = {
             rt_val_int((int64_t)p->ai_family),
             rt_val_int((int64_t)p->ai_socktype),
@@ -1263,7 +1264,7 @@ static rt_val sock_mod_getaddrinfo(rt_val *a, int64_t n)
 static rt_val sock_mod_getnameinfo(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "getnameinfo() takes exactly 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_TUPLE || a[0].v.t->len < 2 || a[0].v.t->len > 4) {
+    if (!rt_val_is_tuple(a[0]) || rt_val_tuple_ptr(a[0])->len < 2 || rt_val_tuple_ptr(a[0])->len > 4) {
         rt_fail("TypeError", "getnameinfo() argument 1 must be a 2-tuple or 4-tuple");
     }
     int flags = (int)sock_int_arg(a[1]);
@@ -1271,9 +1272,9 @@ static rt_val sock_mod_getnameinfo(rt_val *a, int64_t n)
     socklen_t slen = 0;
     int fam = AF_INET;
 #ifdef AF_INET6
-    if (a[0].v.t->len > 2) {
+    if (rt_val_tuple_ptr(a[0])->len > 2) {
         fam = AF_INET6;
-    } else if (a[0].v.t->items[0].tag == RT_T_STR && memchr(a[0].v.t->items[0].v.s->p, ':', (size_t)a[0].v.t->items[0].v.s->len) != NULL) {
+    } else if (rt_val_is_str(rt_val_tuple_ptr(a[0])->items[0]) && memchr(rt_val_str_ptr(rt_val_tuple_ptr(a[0])->items[0])->p, ':', (size_t)rt_val_str_ptr(rt_val_tuple_ptr(a[0])->items[0])->len) != NULL) {
         fam = AF_INET6;
     }
 #endif
@@ -1362,12 +1363,12 @@ static rt_val sock_mod_inet_ntop(rt_val *a, int64_t n)
 
 static uint16_t sock_u16_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        if (v.v.i < 0) rt_fail("ValueError", "Cannot convert negative int");
-        if (v.v.i > 0xffff) rt_fail("OverflowError", "Python int too large for C uint16_t");
-        return (uint16_t)v.v.i;
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        if (rt_val_i48(v) < 0) rt_fail("ValueError", "Cannot convert negative int");
+        if (rt_val_i48(v) > 0xffff) rt_fail("OverflowError", "Python int too large for C uint16_t");
+        return (uint16_t)rt_val_i48(v);
     }
-    if (v.tag == RT_T_BIG) {
+    if (rt_val_is_big(v)) {
         bview bv;
         bv_set(&bv, v);
         if (bv.neg) rt_fail("ValueError", "Cannot convert negative int");
@@ -1381,12 +1382,12 @@ static uint16_t sock_u16_arg(rt_val v)
 
 static uint32_t sock_u32_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        if (v.v.i < 0) rt_fail("ValueError", "Cannot convert negative int");
-        if ((uint64_t)v.v.i > 0xffffffffULL) rt_fail("OverflowError", "Python int too large for C uint32_t");
-        return (uint32_t)v.v.i;
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        if (rt_val_i48(v) < 0) rt_fail("ValueError", "Cannot convert negative int");
+        if ((uint64_t)rt_val_i48(v) > 0xffffffffULL) rt_fail("OverflowError", "Python int too large for C uint32_t");
+        return (uint32_t)rt_val_i48(v);
     }
-    if (v.tag == RT_T_BIG) {
+    if (rt_val_is_big(v)) {
         bview bv;
         bv_set(&bv, v);
         if (bv.neg) rt_fail("ValueError", "Cannot convert negative int");
@@ -1544,10 +1545,10 @@ static rt_val sock_mod_cmsg_space(rt_val *a, int64_t n) { (void)a; (void)n; sock
 #endif
 
 static rt_val sock_init_defs[4] = {
-    { RT_T_INT, { .i = -1 } },
-    { RT_T_INT, { .i = -1 } },
-    { RT_T_INT, { .i = -1 } },
-    { RT_T_NONE, { .i = 0 } },
+    RT_VAL_INT_INIT(-1),
+    RT_VAL_INT_INIT(-1),
+    RT_VAL_INT_INIT(-1),
+    RT_VAL_NONE_INIT,
 };
 static const char *const sock_init_pnames[5] = { "self", "family", "type", "proto", "fileno" };
 static rt_func sockf_init = {
@@ -1559,7 +1560,7 @@ static rt_func sockf_init = {
     .pnames = sock_init_pnames,
 };
 
-static rt_val sock_recv_into_defs[2] = { { RT_T_INT, { .i = 0 } }, { RT_T_INT, { .i = 0 } } };
+static rt_val sock_recv_into_defs[2] = { RT_VAL_INT_INIT(0), RT_VAL_INT_INIT(0) };
 static const char *const sock_recv_into_pnames[4] = { "self", "buffer", "nbytes", "flags" };
 static rt_func sockf_recv_into = {
     .fn = sock_recv_into,
@@ -1662,10 +1663,10 @@ static void sock_init_classes(void)
 }
 
 static rt_val sock_gai_defs[4] = {
-    { RT_T_INT, { .i = 0 } },
-    { RT_T_INT, { .i = 0 } },
-    { RT_T_INT, { .i = 0 } },
-    { RT_T_INT, { .i = 0 } },
+    RT_VAL_INT_INIT(0),
+    RT_VAL_INT_INIT(0),
+    RT_VAL_INT_INIT(0),
+    RT_VAL_INT_INIT(0),
 };
 static const char *const sock_gai_pnames[6] = { "host", "port", "family", "type", "proto", "flags" };
 static rt_func sockf_mod_getaddrinfo = {

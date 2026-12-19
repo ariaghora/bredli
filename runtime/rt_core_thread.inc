@@ -28,9 +28,9 @@ static void thr_check_acquire_args(rt_val blocking_v, rt_val timeout_v, int *blo
 {
     int blocking = rt_val_truthy(blocking_v) ? 1 : 0;
     double timeout = -1.0;
-    if (timeout_v.tag == RT_T_INT || timeout_v.tag == RT_T_BOOL) timeout = (double)timeout_v.v.i;
-    else if (timeout_v.tag == RT_T_FLOAT) timeout = timeout_v.v.f;
-    else if (timeout_v.tag == RT_T_BIG) timeout = rt_big_to_double(timeout_v);
+    if (rt_val_is_int(timeout_v) || rt_val_is_bool(timeout_v)) timeout = (double)rt_val_i48(timeout_v);
+    else if (rt_val_is_float(timeout_v)) timeout = rt_val_flt(timeout_v);
+    else if (rt_val_is_big(timeout_v)) timeout = rt_big_to_double(timeout_v);
     else rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(timeout_v));
     if (isnan(timeout)) rt_fail("ValueError", "timeout value must be positive");
     if (!blocking && timeout != -1.0) rt_fail("ValueError", "can't specify a timeout for a non-blocking call");
@@ -44,9 +44,9 @@ static void thr_check_acquire_args(rt_val blocking_v, rt_val timeout_v, int *blo
 
 static rt_lock_obj *lock_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_lock_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &thr_lock_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_thread.lock' object", meth);
-    return (rt_lock_obj *)a[0].v.o;
+    return (rt_lock_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val lock_acquire(rt_val *a, int64_t n)
@@ -119,9 +119,9 @@ static rt_val lock_at_fork_reinit(rt_val *a, int64_t n)
 
 static rt_rlock_obj *rlock_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_rlock_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &thr_rlock_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_thread.RLock' object", meth);
-    return (rt_rlock_obj *)a[0].v.o;
+    return (rt_rlock_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val rlock_init(rt_val *a, int64_t n)
@@ -172,8 +172,8 @@ static rt_val rlock_release_save(rt_val *a, int64_t n)
 static rt_val rlock_acquire_restore(rt_val *a, int64_t n)
 {
     rt_rlock_obj *rk = rlock_self(a, n, "_acquire_restore");
-    if (n != 2 || a[1].tag != RT_T_TUPLE || a[1].v.t->len != 2) rt_fail("TypeError", "expected a 2-tuple");
-    rk->count = tm_int_arg(a[1].v.t->items[0]);
+    if (n != 2 || !rt_val_is_tuple(a[1]) || rt_val_tuple_ptr(a[1])->len != 2) rt_fail("TypeError", "expected a 2-tuple");
+    rk->count = tm_int_arg(rt_val_tuple_ptr(a[1])->items[0]);
     return rt_val_none();
 }
 
@@ -342,7 +342,7 @@ static rt_class thr_ehargs_class;
 static rt_val thr_ehargs_init(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "_ExceptHookArgs() takes 1 argument (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_ehargs_class))
+    if (!rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &thr_ehargs_class))
         rt_fail("TypeError", "descriptor '__init__' requires a '_thread._ExceptHookArgs' object");
     rt_iter it = rt_val_iter(a[1]);
     rt_val item, vals[4];
@@ -352,21 +352,21 @@ static rt_val thr_ehargs_init(rt_val *a, int64_t n)
         cnt++;
     }
     if (cnt != 4) rt_fail_fmt("TypeError", "_thread._ExceptHookArgs() takes a 4-sequence (%lld-sequence given)", (long long)cnt);
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
     po->payload = rt_val_tuple(rt_tuple_from(4, vals));
-    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("exc_type"), vals[0]);
-    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("exc_value"), vals[1]);
-    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("exc_traceback"), vals[2]);
-    ntab_put((ntab **)&a[0].v.o->extra, rt_name_c("thread"), vals[3]);
+    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("exc_type"), vals[0]);
+    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("exc_value"), vals[1]);
+    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("exc_traceback"), vals[2]);
+    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("thread"), vals[3]);
     return rt_val_none();
 }
 
 static rt_val thr_ehargs_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_ehargs_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &thr_ehargs_class))
         rt_fail("TypeError", "descriptor '__repr__' requires a '_thread._ExceptHookArgs' object");
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
-    rt_tuple *t = po->payload.tag == RT_T_TUPLE ? po->payload.v.t : NULL;
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
+    rt_tuple *t = rt_val_is_tuple(po->payload) ? rt_val_tuple_ptr(po->payload) : NULL;
     const char *labels[4] = { "exc_type=", ", exc_value=", ", exc_traceback=", ", thread=" };
     size_t mark = g_sb.len;
     sb_puts("_thread._ExceptHookArgs(");
@@ -384,10 +384,10 @@ static rt_val thr_excepthook(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "_excepthook() takes exactly 1 argument (%lld given)", (long long)n);
     rt_val et = rt_val_getattr(a[0], rt_name_c("exc_type"));
-    if (et.tag == RT_T_CLASS && rt_class_is_subclass(et.v.c, &rt_exc_SystemExit)) return rt_val_none();
+    if (rt_val_is_class(et) && rt_class_is_subclass(rt_val_class_ptr(et), &rt_exc_SystemExit)) return rt_val_none();
     rt_val ev = rt_val_getattr(a[0], rt_name_c("exc_value"));
     rt_str es = rt_val_to_str(ev);
-    const char *ename = et.tag == RT_T_CLASS ? et.v.c->name : "Exception";
+    const char *ename = rt_val_is_class(et) ? rt_val_class_ptr(et)->name : "Exception";
     fprintf(stderr, "Exception in thread:\n%s: %.*s\n", ename, (int)es.len, es.p);
     return rt_val_none();
 }
@@ -420,9 +420,9 @@ static rt_class thr_handle_class;
 
 static rt_thr_handle_obj *thr_handle_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &thr_handle_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &thr_handle_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_thread._ThreadHandle' object", meth);
-    return (rt_thr_handle_obj *)a[0].v.o;
+    return (rt_thr_handle_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val thr_handle_is_done(rt_val *a, int64_t n)

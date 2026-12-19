@@ -14,11 +14,11 @@
 /* ---------- shared internal structs & macros ---------- */
 
 #define RT_MAX_ELEMS (INT64_MAX / 64)
-#define BY_ISINT(v) ((v).tag == RT_T_INT || (v).tag == RT_T_BOOL)
+#define BY_ISINT(v) (rt_val_is_int((v)) ||rt_val_is_bool((v)))
 #define SYS_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
-#define IOS(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
-#define IS_NUM(v) ((v).tag <= RT_T_BOOL || (v).tag == RT_T_BIG)
-#define IS_INTLIKE(v) ((v).tag == RT_T_INT || (v).tag == RT_T_BOOL || (v).tag == RT_T_BIG)
+#define IOS(label, fobj) RT_SLOT_FN(label, fobj)
+#define IS_NUM(v) (rt_val_tag((v)) <= RT_T_BOOL ||rt_val_is_big((v)))
+#define IS_INTLIKE(v) (rt_val_is_int((v)) ||rt_val_is_bool((v)) ||rt_val_is_big((v)))
 
 #ifndef RT_CODEC_TABLES_H
 enum { CK_UTF8, CK_ASCII, CK_LATIN1, CK_UTF16, CK_UTF32, CK_CHARMAP, CK_UTF8SIG, CK_UNICODE_ESCAPE, CK_UNDEFINED, CK_NOTTEXT, CK_OTHER };
@@ -75,18 +75,18 @@ static inline rt_pint range_len_pint(const rt_range *r)
     return r->big ? rt_range_len_big(r->big[0], r->big[1], r->big[2]) : rt_pi((rt_int)r->len);
 }
 
-static inline uint64_t pint_hash64(rt_pint p) { return p.tag == RT_T_BIG ? (uint64_t)rt_big_hash(p) : (uint64_t)p.v.i; }
+static inline uint64_t pint_hash64(rt_pint p) { return rt_val_is_big(p) ? (uint64_t)rt_big_hash(p) : (uint64_t)rt_val_i48(p); }
 
 static inline void list_hint_check(rt_val x)
 {
-    if (x.tag == RT_T_RANGE && x.v.r->len > (uint64_t)INT64_MAX) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+    if (rt_val_is_range(x) && rt_val_range_ptr(x)->len > (uint64_t)INT64_MAX) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
 }
 
-static inline rt_int vidx(rt_val v) { if (v.tag == RT_T_BIG) rt_big_index_fail(0); return v.v.i; }
-static inline rt_int vcount(rt_val v) { if (v.tag == RT_T_BIG) rt_big_index_fail(1); return v.v.i; }
-static inline rt_val by_val(int tag, rt_bytes *b) { rt_val v; v.tag = (uint8_t)tag; v.v.by = b; return v; }
-static inline bool by_strided(rt_val v) { return v.tag == RT_T_MEMVIEW && v.v.by->stride != (v.v.by->itemsize ? v.v.by->itemsize : 1) && v.v.by->len != 1; }
-static inline int by_rtag(rt_val recv) { return recv.tag == RT_T_BYTEARRAY ? RT_T_BYTEARRAY : RT_T_BYTES; }
+static inline rt_int vidx(rt_val v) { rt_int i; if (rt_big_to_i64(v, &i)) return i; rt_big_index_fail(0); }
+static inline rt_int vcount(rt_val v) { rt_int i; if (rt_big_to_i64(v, &i)) return i; rt_big_index_fail(1); }
+static inline rt_val by_val(int tag, rt_bytes *b) { return rt_val_bytes_tagged(tag, b); }
+static inline bool by_strided(rt_val v) { return rt_val_is_memview(v) && rt_val_bytes_ptr(v)->stride != (rt_val_bytes_ptr(v)->itemsize ? rt_val_bytes_ptr(v)->itemsize : 1) && rt_val_bytes_ptr(v)->len != 1; }
+static inline int by_rtag(rt_val recv) { return rt_val_is_bytearray(recv) ? RT_T_BYTEARRAY : RT_T_BYTES; }
 static inline rt_val cstr_val(const char *s) { return rt_val_str((rt_str){ s, (int64_t)strlen(s) }); }
 static inline bool is_name(const rt_name *n, const char *s) { return strcmp(n->s.p, s) == 0; }
 static inline rt_class *cls_meta(rt_class *c) { return c->meta ? c->meta : &rt_type_type; }
@@ -301,11 +301,11 @@ int64_t py_hash(rt_val v, const char **bad);
 
 static inline rt_bool rt_key_eq(rt_val a, rt_val b)
 {
-    if (a.tag == b.tag) {
-        switch (a.tag) {
-        case RT_T_INT: case RT_T_BOOL: return a.v.i == b.v.i;
+    if (rt_val_tag(a) == rt_val_tag(b)) {
+        switch (rt_val_tag(a)) {
+        case RT_T_INT: case RT_T_BOOL: return rt_val_i48(a) == rt_val_i48(b);
         case RT_T_STR: {
-            const rt_str *sa = a.v.s, *sb = b.v.s;
+            const rt_str *sa = rt_val_str_ptr(a), *sb = rt_val_str_ptr(b);
             if (sa == sb) return true;
             if (sa->len != sb->len) return false;
             int64_t ha = ((const rt_str_box *)sa)->py_hash, hb = ((const rt_str_box *)sb)->py_hash;
@@ -313,15 +313,15 @@ static inline rt_bool rt_key_eq(rt_val a, rt_val b)
             return sa->len == 0 || memcmp(sa->p, sb->p, (size_t)sa->len) == 0;
         }
         case RT_T_OBJ:
-            if (a.v.o == b.v.o) return true;
+            if (rt_val_obj_ptr(a) == rt_val_obj_ptr(b)) return true;
             break;
         case RT_T_TUPLE:
-            if (a.v.t == b.v.t) return true;
-            if (a.v.t->len != b.v.t->len) return false;
-            if (a.v.t->py_hash != -1 && b.v.t->py_hash != -1 && a.v.t->py_hash != b.v.t->py_hash) return false;
+            if (rt_val_tuple_ptr(a) == rt_val_tuple_ptr(b)) return true;
+            if (rt_val_tuple_ptr(a)->len != rt_val_tuple_ptr(b)->len) return false;
+            if (rt_val_tuple_ptr(a)->py_hash != -1 && rt_val_tuple_ptr(b)->py_hash != -1 && rt_val_tuple_ptr(a)->py_hash != rt_val_tuple_ptr(b)->py_hash) return false;
             break;
-        case RT_T_CLASS: return a.v.c == b.v.c;
-        case RT_T_FUNC: return a.v.fn == b.v.fn;
+        case RT_T_CLASS: return rt_val_class_ptr(a) == rt_val_class_ptr(b);
+        case RT_T_FUNC: return rt_val_func_ptr(a) == rt_val_func_ptr(b);
         case RT_T_NONE: return true;
         default: break;
         }

@@ -51,42 +51,42 @@ static int imp_is_builtin_name(const char *s, int64_t len)
 static rt_val imp_is_builtin(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "is_builtin() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "is_builtin() argument must be str, not %s", tag_name(a[0]));
-    return rt_val_int(imp_is_builtin_name(a[0].v.s->p ? a[0].v.s->p : "", a[0].v.s->len));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "is_builtin() argument must be str, not %s", tag_name(a[0]));
+    return rt_val_int(imp_is_builtin_name(rt_val_str_ptr(a[0])->p ? rt_val_str_ptr(a[0])->p : "", rt_val_str_ptr(a[0])->len));
 }
 
 static rt_val imp_is_frozen(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "is_frozen() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "is_frozen() argument must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "is_frozen() argument must be str, not %s", tag_name(a[0]));
     return rt_val_bool(false);
 }
 
 static rt_val imp_is_frozen_package(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "is_frozen_package() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "is_frozen_package() argument must be str, not %s", tag_name(a[0]));
-    rt_fail_fmt("ImportError", "No such frozen object named '%.*s'", (int)a[0].v.s->len, a[0].v.s->p ? a[0].v.s->p : "");
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "is_frozen_package() argument must be str, not %s", tag_name(a[0]));
+    rt_fail_fmt("ImportError", "No such frozen object named '%.*s'", (int)rt_val_str_ptr(a[0])->len, rt_val_str_ptr(a[0])->p ? rt_val_str_ptr(a[0])->p : "");
 }
 
 static rt_val imp_get_frozen_object(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "get_frozen_object() takes 1 or 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "get_frozen_object() argument 1 must be str, not %s", tag_name(a[0]));
-    rt_fail_fmt("ImportError", "No such frozen object named '%.*s'", (int)a[0].v.s->len, a[0].v.s->p ? a[0].v.s->p : "");
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "get_frozen_object() argument 1 must be str, not %s", tag_name(a[0]));
+    rt_fail_fmt("ImportError", "No such frozen object named '%.*s'", (int)rt_val_str_ptr(a[0])->len, rt_val_str_ptr(a[0])->p ? rt_val_str_ptr(a[0])->p : "");
 }
 
 static rt_val imp_find_frozen(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "find_frozen() takes 1 or 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "find_frozen() argument 1 must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "find_frozen() argument 1 must be str, not %s", tag_name(a[0]));
     return rt_val_none();
 }
 
 static rt_val imp_init_frozen(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "init_frozen() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "init_frozen() argument must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "init_frozen() argument must be str, not %s", tag_name(a[0]));
     return rt_val_none();
 }
 
@@ -158,18 +158,17 @@ static rt_val imp_source_hash(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "source_hash() takes exactly 2 arguments (%lld given)", (long long)n);
     int64_t key = 0;
-    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL) {
-        key = a[0].v.i;
-    } else if (a[0].tag == RT_T_BIG) {
+    if (rt_big_to_i64(a[0], &key)) {
+    } else if (rt_val_is_big(a[0])) {
         rt_fail("OverflowError", "Python int too large to convert to C long");
     } else {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
     if (!RT_BYTESLIKE_P(a[1])) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[1]));
-    rt_bytes *b = a[1].v.by;
+    rt_bytes *b = rt_val_bytes_ptr(a[1]);
     const uint8_t *data = b->p;
     size_t len = (size_t)b->len;
-    if (a[1].tag == RT_T_MEMVIEW && b->stride != 1 && len > 0) {
+    if (rt_val_is_memview(a[1]) && b->stride != 1 && len > 0) {
         uint8_t *flat = rt_alloc(len);
         for (size_t i = 0; i < len; i++) flat[i] = b->p[i * (size_t)b->stride];
         data = flat;
@@ -184,10 +183,10 @@ static rt_val imp_create_builtin(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "create_builtin() takes exactly one argument (%lld given)", (long long)n);
     rt_val nm = rt_val_getattr_default(a[0], rt_name_c("name"), rt_val_none());
-    if (nm.tag != RT_T_STR) rt_fail("AttributeError", "spec object has no string attribute 'name'");
-    size_t len = (size_t)nm.v.s->len;
+    if (!rt_val_is_str(nm)) rt_fail("AttributeError", "spec object has no string attribute 'name'");
+    size_t len = (size_t)rt_val_str_ptr(nm)->len;
     char *cstr = rt_alloc(len + 1);
-    if (len) memcpy(cstr, nm.v.s->p, len);
+    if (len) memcpy(cstr, rt_val_str_ptr(nm)->p, len);
     cstr[len] = '\0';
     if (rt_native_module_exists(cstr)) return rt_native_module(cstr);
     return rt_val_none();
@@ -196,10 +195,10 @@ static rt_val imp_create_builtin(rt_val *a, int64_t n)
 static rt_val imp_init_builtin(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "init_builtin() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "init_builtin() argument must be str, not %s", tag_name(a[0]));
-    size_t len = (size_t)a[0].v.s->len;
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "init_builtin() argument must be str, not %s", tag_name(a[0]));
+    size_t len = (size_t)rt_val_str_ptr(a[0])->len;
     char *cstr = rt_alloc(len + 1);
-    if (len) memcpy(cstr, a[0].v.s->p, len);
+    if (len) memcpy(cstr, rt_val_str_ptr(a[0])->p, len);
     cstr[len] = '\0';
     if (rt_native_module_exists(cstr)) return rt_native_module(cstr);
     return rt_val_none();

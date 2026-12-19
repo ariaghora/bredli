@@ -72,10 +72,7 @@ static _Noreturn void ev_not_impl(const char *what)
 
 static rt_val ev_val_dummy(void)
 {
-    rt_val v;
-    v.tag = RT_T_DUMMY;
-    v.v.i = 0;
-    return v;
+    return rt_val_dummy();
 }
 
 /* =========================================================================
@@ -6088,10 +6085,10 @@ static rt_class ev_super_cls;
 
 static rt_val ev_super_getattr(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ev_super_cls) {
+    if (n != 2 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &ev_super_cls) {
         rt_fail("TypeError", "super.__getattr__ invalid arguments");
     }
-    EvSuperObj *so = (EvSuperObj *)a[0].v.o;
+    EvSuperObj *so = (EvSuperObj *)rt_val_obj_ptr(a[0]);
     const rt_name *nm = rt_name_of_val(a[1]);
     return rt_super_attr_v(so->cls, so->self, nm);
 }
@@ -6120,14 +6117,14 @@ static rt_val ev_iter_self(rt_val *a, int64_t n)
 
 static rt_val ev_iter_next(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ev_iter_cls) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &ev_iter_cls) {
         rt_fail("TypeError", "expected iterator");
     }
-    EvIterObj *io = (EvIterObj *)a[0].v.o;
+    EvIterObj *io = (EvIterObj *)rt_val_obj_ptr(a[0]);
     if (io->is_filter) {
         rt_val item;
         while (rt_iter_next(&io->its[0], &item)) {
-            rt_val keep = (io->fn.tag == RT_T_NONE) ? item : rt_val_call(io->fn, &item, 1);
+            rt_val keep = (rt_val_is_none(io->fn)) ? item : rt_val_call(io->fn, &item, 1);
             if (rt_vtruthy(keep)) return item;
         }
         rt_raise_val(rt_exc_make(&rt_exc_StopIteration, 0, NULL));
@@ -6160,15 +6157,15 @@ static rt_val ev_bi_print_impl(rt_val *a, int64_t n)
     rt_val objs = a[4]; /* tuple from *objects */
     rt_str sep_s = RT_STR(" ");
     rt_str end_s = RT_STR("\n");
-    if (sep.tag == RT_T_STR) sep_s = *sep.v.s;
-    else if (sep.tag != RT_T_NONE && sep.tag != RT_T_DUMMY) rt_fail("TypeError", "sep must be None or a string");
-    if (end.tag == RT_T_STR) end_s = *end.v.s;
-    else if (end.tag != RT_T_NONE && end.tag != RT_T_DUMMY) rt_fail("TypeError", "end must be None or a string");
-    if (file.tag == RT_T_DUMMY) file = rt_val_none();
-    rt_bool fl = (flush.tag != RT_T_DUMMY) ? rt_vtruthy(flush) : false;
+    if (rt_val_is_str(sep)) sep_s = *rt_val_str_ptr(sep);
+    else if (!rt_val_is_none(sep) && !rt_val_is_dummy(sep)) rt_fail("TypeError", "sep must be None or a string");
+    if (rt_val_is_str(end)) end_s = *rt_val_str_ptr(end);
+    else if (!rt_val_is_none(end) && !rt_val_is_dummy(end)) rt_fail("TypeError", "end must be None or a string");
+    if (rt_val_is_dummy(file)) file = rt_val_none();
+    rt_bool fl = (!rt_val_is_dummy(flush)) ? rt_vtruthy(flush) : false;
     rt_list *l = rt_list_new();
-    if (objs.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < objs.v.t->len; i++) rt_list_append(l, objs.v.t->items[i]);
+    if (rt_val_is_tuple(objs)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(objs)->len; i++) rt_list_append(l, rt_val_tuple_ptr(objs)->items[i]);
     }
     rt_print_file(l, sep_s, end_s, file, fl);
     return rt_val_none();
@@ -6201,8 +6198,8 @@ static rt_val ev_bi_ord(rt_val *a, int64_t n)
 static rt_val ev_bi_chr(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "chr() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_INT && a[0].tag != RT_T_BOOL) rt_fail("TypeError", "chr() argument must be an integer");
-    return rt_val_str(rt_chr(a[0].v.i));
+    if (!rt_val_is_int(a[0]) && !rt_val_is_bool(a[0])) rt_fail("TypeError", "chr() argument must be an integer");
+    return rt_val_str(rt_chr(rt_val_i48(a[0])));
 }
 
 static rt_val ev_bi_isinstance(rt_val *a, int64_t n)
@@ -6248,10 +6245,10 @@ static rt_val ev_bi_sum(rt_val *a, int64_t n)
 {
     /* sig: (iterable, /, start=0) */
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "sum() takes at most 2 arguments (%lld given)", (long long)n);
-    if (n == 1 || (a[1].tag == RT_T_INT && a[1].v.i == 0)) return rt_val_sum(a[0]);
-    if (a[1].tag == RT_T_STR) rt_fail("TypeError", "sum() can't sum strings [use ''.join(seq) instead]");
-    if (a[1].tag == RT_T_BYTES) rt_fail("TypeError", "sum() can't sum bytes [use b''.join(seq) instead]");
-    if (a[1].tag == RT_T_BYTEARRAY) rt_fail("TypeError", "sum() can't sum bytearray [use b''.join(seq) instead]");
+    if (n == 1 || (rt_val_is_int(a[1]) && rt_val_i48(a[1]) == 0)) return rt_val_sum(a[0]);
+    if (rt_val_is_str(a[1])) rt_fail("TypeError", "sum() can't sum strings [use ''.join(seq) instead]");
+    if (rt_val_is_bytes(a[1])) rt_fail("TypeError", "sum() can't sum bytes [use b''.join(seq) instead]");
+    if (rt_val_is_bytearray(a[1])) rt_fail("TypeError", "sum() can't sum bytearray [use b''.join(seq) instead]");
     rt_val acc = a[1];
     rt_iter it = rt_val_iter(a[0]);
     rt_val x;
@@ -6263,8 +6260,8 @@ static rt_val ev_bi_sorted_impl(rt_val *a, int64_t n)
 {
     /* sig: (iterable, /, *, key=None, reverse=False) */
     (void)n;
-    rt_val key = (a[1].tag == RT_T_DUMMY) ? rt_val_none() : a[1];
-    rt_bool rev = (a[2].tag == RT_T_DUMMY) ? false : rt_vtruthy(a[2]);
+    rt_val key = (rt_val_is_dummy(a[1])) ? rt_val_none() : a[1];
+    rt_bool rev = (rt_val_is_dummy(a[2])) ? false : rt_vtruthy(a[2]);
     return rt_sorted(a[0], key, rev);
 }
 
@@ -6272,10 +6269,10 @@ static rt_val ev_bi_min_impl(rt_val *a, int64_t n)
 {
     /* sig: (*args, key=None, default=DUMMY) */
     (void)n;
-    rt_val key = (a[0].tag == RT_T_DUMMY) ? rt_val_none() : a[0];
-    rt_bool has_def = (a[1].tag != RT_T_DUMMY);
+    rt_val key = (rt_val_is_dummy(a[0])) ? rt_val_none() : a[0];
+    rt_bool has_def = (!rt_val_is_dummy(a[1]));
     rt_val dflt = has_def ? a[1] : rt_val_none();
-    rt_tuple *args = a[2].v.t;
+    rt_tuple *args = rt_val_tuple_ptr(a[2]);
     if (args->len == 0) rt_fail("TypeError", "min expected at least 1 argument, got 0");
     if (args->len == 1) return rt_minmax_key(args->items[0], key, false, has_def, dflt);
     if (has_def) rt_fail("TypeError", "Cannot specify a default for min() with multiple positional arguments");
@@ -6285,10 +6282,10 @@ static rt_val ev_bi_min_impl(rt_val *a, int64_t n)
 static rt_val ev_bi_max_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    rt_val key = (a[0].tag == RT_T_DUMMY) ? rt_val_none() : a[0];
-    rt_bool has_def = (a[1].tag != RT_T_DUMMY);
+    rt_val key = (rt_val_is_dummy(a[0])) ? rt_val_none() : a[0];
+    rt_bool has_def = (!rt_val_is_dummy(a[1]));
     rt_val dflt = has_def ? a[1] : rt_val_none();
-    rt_tuple *args = a[2].v.t;
+    rt_tuple *args = rt_val_tuple_ptr(a[2]);
     if (args->len == 0) rt_fail("TypeError", "max expected at least 1 argument, got 0");
     if (args->len == 1) return rt_minmax_key(args->items[0], key, true, has_def, dflt);
     if (has_def) rt_fail("TypeError", "Cannot specify a default for max() with multiple positional arguments");
@@ -6353,8 +6350,8 @@ static rt_val ev_bi_zip_impl(rt_val *a, int64_t n)
 {
     /* sig: (*iterables, strict=False) */
     (void)n;
-    rt_bool strict = (a[0].tag == RT_T_DUMMY) ? false : rt_vtruthy(a[0]);
-    rt_tuple *its_t = a[1].v.t;
+    rt_bool strict = (rt_val_is_dummy(a[0])) ? false : rt_vtruthy(a[0]);
+    rt_tuple *its_t = rt_val_tuple_ptr(a[1]);
     rt_iter *subs = its_t->len > 0 ? (rt_iter *)rt_alloc((size_t)its_t->len * sizeof(rt_iter)) : NULL;
     for (int64_t i = 0; i < its_t->len; i++) subs[i] = rt_val_iter(its_t->items[i]);
     return rt_iter_wrap(rt_iter_zip(its_t->len, subs, strict), 1);
@@ -6395,8 +6392,8 @@ static rt_val ev_bi_format(rt_val *a, int64_t n)
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "format() takes 1 or 2 arguments (%lld given)", (long long)n);
     rt_str spec = RT_STR("");
     if (n == 2) {
-        if (a[1].tag != RT_T_STR) rt_fail("TypeError", "format() argument 2 must be str");
-        spec = *a[1].v.s;
+        if (!rt_val_is_str(a[1])) rt_fail("TypeError", "format() argument 2 must be str");
+        spec = *rt_val_str_ptr(a[1]);
     }
     return rt_val_str(rt_val_format(a[0], spec));
 }
@@ -6404,8 +6401,8 @@ static rt_val ev_bi_format(rt_val *a, int64_t n)
 static rt_val ev_bi_vars(rt_val *a, int64_t n)
 {
     if (n == 0) {
-        if (ev_cur_frame && ev_cur_frame->locals.tag == RT_T_DICT) return ev_cur_frame->locals;
-        if (ev_cur_frame && ev_cur_frame->globals.tag == RT_T_DICT) return ev_cur_frame->globals;
+        if (ev_cur_frame && rt_val_is_dict(ev_cur_frame->locals)) return ev_cur_frame->locals;
+        if (ev_cur_frame && rt_val_is_dict(ev_cur_frame->globals)) return ev_cur_frame->globals;
         return rt_val_dict(rt_dict_new());
     }
     if (n == 1) return rt_val_getattr(a[0], rt_name_c("__dict__"));
@@ -6416,7 +6413,7 @@ static rt_val ev_bi_globals(rt_val *a, int64_t n)
 {
     (void)a;
     if (n != 0) rt_fail_fmt("TypeError", "globals() takes no arguments (%lld given)", (long long)n);
-    if (ev_cur_frame && ev_cur_frame->globals.tag == RT_T_DICT) return ev_cur_frame->globals;
+    if (ev_cur_frame && rt_val_is_dict(ev_cur_frame->globals)) return ev_cur_frame->globals;
     return rt_val_dict(rt_dict_new());
 }
 
@@ -6434,12 +6431,12 @@ static rt_val ev_bi_locals(rt_val *a, int64_t n)
                 rt_list *cl = rt_val_as_list(v);
                 v = cl->u.v[0];
             }
-            if (v.tag != RT_T_DUMMY) rt_dict_set(d, cstr_val(sc->locals[i]), v);
+            if (!rt_val_is_dummy(v)) rt_dict_set(d, cstr_val(sc->locals[i]), v);
         }
         return rt_val_dict(d);
     }
-    if (ev_cur_frame->locals.tag != RT_T_NONE) return ev_cur_frame->locals;
-    if (ev_cur_frame->globals.tag == RT_T_DICT) return ev_cur_frame->globals;
+    if (!rt_val_is_none(ev_cur_frame->locals)) return ev_cur_frame->locals;
+    if (rt_val_is_dict(ev_cur_frame->globals)) return ev_cur_frame->globals;
     return rt_val_dict(rt_dict_new());
 }
 
@@ -6456,7 +6453,7 @@ static rt_val ev_bi_super(rt_val *a, int64_t n)
         rt_val cls = rt_cell_get(ev_cur_frame->frees[cidx], "__class__", 1);
         rt_val self = ev_cur_frame->slots[0];
         if (ev_cur_frame->scope->is_cell[0]) self = rt_cell_get(self, ev_cur_frame->scope->locals[0], 0);
-        if (self.tag == RT_T_DUMMY) rt_fail("RuntimeError", "super(): arg[0] deleted");
+        if (rt_val_is_dummy(self)) rt_fail("RuntimeError", "super(): arg[0] deleted");
         return ev_make_super(cls, self);
     }
     if (n == 2) {
@@ -6471,10 +6468,10 @@ static rt_val ev_enum_defaults[1];
 
 static rt_val ev_code_repr(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_type_code) {
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &rt_type_code) {
         return cstr_val("<code object>");
     }
-    EvCode *c = (EvCode *)a[0].v.o;
+    EvCode *c = (EvCode *)rt_val_obj_ptr(a[0]);
     char buf[256];
     snprintf(buf, sizeof buf, "<code object %s at %p, file \"%s\", line %d>",
              c->name ? c->name : "<module>", (void *)c,
@@ -6491,10 +6488,10 @@ static rt_val ev_str_tuple(const char *const *arr, int n)
 
 static rt_val ev_code_getattr(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_type_code) {
+    if (n != 2 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &rt_type_code) {
         rt_fail("TypeError", "code.__getattr__ invalid arguments");
     }
-    EvCode *c = (EvCode *)a[0].v.o;
+    EvCode *c = (EvCode *)rt_val_obj_ptr(a[0]);
     const rt_name *nm = rt_name_of_val(a[1]);
     const char *s = nm->s.p;
     if (strcmp(s, "co_filename") == 0) return cstr_val(c->filename ? c->filename : "<string>");
@@ -6579,7 +6576,7 @@ static void ev_init_types(void)
 static rt_val ev_builtins_dict_val(void)
 {
     ev_init_types();
-    if (ev_builtins_cache.tag == RT_T_DICT) return ev_builtins_cache;
+    if (rt_val_is_dict(ev_builtins_cache)) return ev_builtins_cache;
     rt_dict *d = rt_dict_new();
     ev_builtins_cache = rt_val_dict(d);
 
@@ -6702,10 +6699,10 @@ static rt_val ev_builtins_dict_val(void)
 static bool ev_mapping_try_get(rt_val map, const char *name, rt_val *out)
 {
     rt_val key = cstr_val(name);
-    if (map.tag == RT_T_DICT) {
-        return rt_dict_lookup(map.v.d, key, out);
+    if (rt_val_is_dict(map)) {
+        return rt_dict_lookup(rt_val_dict_ptr(map), key, out);
     }
-    if (map.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(map)) {
         return rt_cls_ns_try(map, name, out);
     }
     return false;
@@ -6713,7 +6710,7 @@ static bool ev_mapping_try_get(rt_val map, const char *name, rt_val *out)
 
 static bool ev_global_try_get(EvFrame *F, const char *name, rt_val *out)
 {
-    if (F->globals.tag == RT_T_NONE) {
+    if (rt_val_is_none(F->globals)) {
         rt_str s = { name, (int64_t)strlen(name) };
         if (rt_globals_has(s)) {
             *out = rt_globals_get(s);
@@ -6730,16 +6727,16 @@ static bool ev_global_try_get(EvFrame *F, const char *name, rt_val *out)
 static bool ev_builtin_try_get(EvFrame *F, const char *name, rt_val *out)
 {
     rt_val b = F->builtins;
-    if (F->globals.tag == RT_T_DICT) {
+    if (rt_val_is_dict(F->globals)) {
         rt_val gb;
-        if (rt_dict_lookup(F->globals.v.d, cstr_val("__builtins__"), &gb)) {
+        if (rt_dict_lookup(rt_val_dict_ptr(F->globals), cstr_val("__builtins__"), &gb)) {
             b = gb;
         }
     }
-    if (b.tag == RT_T_DICT) {
-        return rt_dict_lookup(b.v.d, cstr_val(name), out);
+    if (rt_val_is_dict(b)) {
+        return rt_dict_lookup(rt_val_dict_ptr(b), cstr_val(name), out);
     }
-    if (b.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(b)) {
         const rt_name *nm = rt_name_c(name);
         if (rt_val_hasattr(b, nm)) {
             *out = rt_val_getattr(b, nm);
@@ -6756,7 +6753,7 @@ static rt_val ev_load_name(EvFrame *F, EvNode *n)
     switch (n->u.name.var_kind) {
     case EV_VAR_LOCAL: {
         rt_val v = F->slots[n->u.name.slot];
-        if (v.tag == RT_T_DUMMY) {
+        if (rt_val_is_dummy(v)) {
             rt_fail_fmt("UnboundLocalError", "cannot access local variable '%s' where it is not associated with a value", id);
         }
         return v;
@@ -6774,7 +6771,7 @@ static rt_val ev_load_name(EvFrame *F, EvNode *n)
     case EV_VAR_CLASS_NAME:
     default: {
         rt_val out;
-        if (F->locals.tag != RT_T_NONE && ev_mapping_try_get(F->locals, id, &out)) return out;
+        if (!rt_val_is_none(F->locals) && ev_mapping_try_get(F->locals, id, &out)) return out;
         if (F->scope->kind == EV_SCOPE_CLASS && n->u.name.slot >= 0) {
             /* Freevar captured from enclosing function scope */
             return rt_cell_get(F->frees[n->u.name.slot], id, 1);
@@ -6800,7 +6797,7 @@ static void ev_store_name(EvFrame *F, EvNode *n, rt_val val)
         (void)rt_cell_set(F->frees[n->u.name.slot], val);
         return;
     case EV_VAR_GLOBAL:
-        if (F->globals.tag == RT_T_NONE) {
+        if (rt_val_is_none(F->globals)) {
             rt_globals_set((rt_str){ id, (int64_t)strlen(id) }, val);
         } else {
             rt_val_setitem(F->globals, cstr_val(id), val);
@@ -6808,9 +6805,9 @@ static void ev_store_name(EvFrame *F, EvNode *n, rt_val val)
         return;
     case EV_VAR_CLASS_NAME:
     default:
-        if (F->locals.tag != RT_T_NONE) {
+        if (!rt_val_is_none(F->locals)) {
             rt_val_setitem(F->locals, cstr_val(id), val);
-        } else if (F->globals.tag == RT_T_NONE) {
+        } else if (rt_val_is_none(F->globals)) {
             rt_globals_set((rt_str){ id, (int64_t)strlen(id) }, val);
         } else {
             rt_val_setitem(F->globals, cstr_val(id), val);
@@ -6824,7 +6821,7 @@ static void ev_del_name(EvFrame *F, EvNode *n)
     const char *id = n->u.name.id;
     switch (n->u.name.var_kind) {
     case EV_VAR_LOCAL:
-        if (F->slots[n->u.name.slot].tag == RT_T_DUMMY) {
+        if (rt_val_is_dummy(F->slots[n->u.name.slot])) {
             rt_fail_fmt("UnboundLocalError", "cannot access local variable '%s' where it is not associated with a value", id);
         }
         F->slots[n->u.name.slot] = ev_val_dummy();
@@ -6836,15 +6833,15 @@ static void ev_del_name(EvFrame *F, EvNode *n)
         (void)rt_cell_del(F->frees[n->u.name.slot], id, 1);
         return;
     case EV_VAR_GLOBAL:
-        if (F->globals.tag == RT_T_NONE) {
+        if (rt_val_is_none(F->globals)) {
             rt_str s = { id, (int64_t)strlen(id) };
             if (!rt_globals_has(s)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
             rt_globals_del(s);
         } else {
             rt_val key = cstr_val(id);
-            if (F->globals.tag == RT_T_DICT) {
-                if (!rt_dict_has(F->globals.v.d, key)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
-                rt_dict_delete(F->globals.v.d, key);
+            if (rt_val_is_dict(F->globals)) {
+                if (!rt_dict_has(rt_val_dict_ptr(F->globals), key)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
+                rt_dict_delete(rt_val_dict_ptr(F->globals), key);
             } else {
                 rt_val_delitem(F->globals, key);
             }
@@ -6852,15 +6849,15 @@ static void ev_del_name(EvFrame *F, EvNode *n)
         return;
     case EV_VAR_CLASS_NAME:
     default: {
-        rt_val target_map = (F->locals.tag != RT_T_NONE) ? F->locals : F->globals;
-        if (target_map.tag == RT_T_NONE) {
+        rt_val target_map = (!rt_val_is_none(F->locals)) ? F->locals : F->globals;
+        if (rt_val_is_none(target_map)) {
             rt_str s = { id, (int64_t)strlen(id) };
             if (!rt_globals_has(s)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
             rt_globals_del(s);
-        } else if (target_map.tag == RT_T_DICT) {
+        } else if (rt_val_is_dict(target_map)) {
             rt_val key = cstr_val(id);
-            if (!rt_dict_has(target_map.v.d, key)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
-            rt_dict_delete(target_map.v.d, key);
+            if (!rt_dict_has(rt_val_dict_ptr(target_map), key)) rt_fail_fmt("NameError", "name '%s' is not defined", id);
+            rt_dict_delete(rt_val_dict_ptr(target_map), key);
         } else {
             rt_val_delitem(target_map, cstr_val(id));
         }
@@ -7016,20 +7013,20 @@ static const char *ev_iop_dunder(EvOp op)
 
 static rt_val ev_apply_augop(EvOp op, rt_val lhs, rt_val rhs)
 {
-    if (lhs.tag == RT_T_LIST && op == EV_OP_ADD) {
-        rt_list_extend(lhs.v.l, rhs);
+    if (rt_val_is_list(lhs) && op == EV_OP_ADD) {
+        rt_list_extend(rt_val_list_ptr(lhs), rhs);
         return lhs;
     }
-    if (lhs.tag == RT_T_LIST && op == EV_OP_MUL) {
-        rt_list *r = rt_list_repeat(lhs.v.l, rt_val_count(rhs));
-        lhs.v.l->len = 0;
-        rt_list_extend(lhs.v.l, rt_val_list(r));
+    if (rt_val_is_list(lhs) && op == EV_OP_MUL) {
+        rt_list *r = rt_list_repeat(rt_val_list_ptr(lhs), rt_val_count(rhs));
+        rt_val_list_ptr(lhs)->len = 0;
+        rt_list_extend(rt_val_list_ptr(lhs), rt_val_list(r));
         return lhs;
     }
-    if (lhs.tag == RT_T_DICT && op == EV_OP_BITOR) {
+    if (rt_val_is_dict(lhs) && op == EV_OP_BITOR) {
         return rt_val_dict_ior(lhs, rhs);
     }
-    if (lhs.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(lhs)) {
         const char *im = ev_iop_dunder(op);
         rt_val out;
         if (im && rt_obj_special(lhs, im, &rhs, 1, &out) && !rt_is_not_impl_obj(out)) {
@@ -7111,7 +7108,7 @@ static rt_val ev_spawn_gen(EvNode *fn, EvScope *sc, rt_val globals, rt_val built
 
 static rt_val ev_func_trampoline(rt_val *args, int64_t nargs)
 {
-    EvFuncEnv *fenv = (EvFuncEnv *)args[0].v.o;
+    EvFuncEnv *fenv = (EvFuncEnv *)rt_val_obj_ptr(args[0]);
     EvScope *sc = fenv->scope;
 
     if (sc->is_gen || sc->is_async) {
@@ -7275,13 +7272,13 @@ static void ev_eval_comp_clause(EvFrame *cf, EvNode *n, int cidx, rt_val first_i
         if (cidx + 1 < n->u.comp.nclauses) {
             ev_eval_comp_clause(cf, n, cidx + 1, first_iter_val, accum);
         } else if (n->kind == EV_N_LISTCOMP) {
-            rt_list_append(accum.v.l, ev_eval_expr(cf, n->u.comp.elt));
+            rt_list_append(rt_val_list_ptr(accum), ev_eval_expr(cf, n->u.comp.elt));
         } else if (n->kind == EV_N_SETCOMP) {
-            rt_set_add(accum.v.st, ev_eval_expr(cf, n->u.comp.elt));
+            rt_set_add(rt_val_set_ptr(accum), ev_eval_expr(cf, n->u.comp.elt));
         } else if (n->kind == EV_N_DICTCOMP) {
             rt_val k = ev_eval_expr(cf, n->u.comp.elt);
             rt_val v = ev_eval_expr(cf, n->u.comp.val);
-            rt_dict_set(accum.v.d, k, v);
+            rt_dict_set(rt_val_dict_ptr(accum), k, v);
         }
     }
 }
@@ -7366,9 +7363,9 @@ static void ev_pat_bind_push(EvPatBind **arr, int *len, int *cap, EvNode *nm, rt
 
 static int ev_is_match_sequence(rt_val v)
 {
-    if (v.tag == RT_T_LIST || v.tag == RT_T_TUPLE || v.tag == RT_T_RANGE) return 1;
-    if (v.tag == RT_T_OBJ) {
-        rt_class *c = v.v.o->cls;
+    if (rt_val_is_list(v) || rt_val_is_tuple(v) || rt_val_is_range(v)) return 1;
+    if (rt_val_is_obj(v)) {
+        rt_class *c = rt_val_obj_ptr(v)->cls;
         if (rt_class_is_subclass(c, &rt_type_str) || rt_class_is_subclass(c, &rt_type_bytes) ||
             rt_class_is_subclass(c, &rt_type_bytearray) || rt_class_is_subclass(c, &rt_type_dict) ||
             rt_class_is_subclass(c, &rt_type_frozendict) || rt_class_is_subclass(c, &rt_type_set) ||
@@ -7386,9 +7383,9 @@ static int ev_is_match_sequence(rt_val v)
 
 static int ev_is_match_mapping(rt_val v)
 {
-    if (v.tag == RT_T_DICT) return 1;
-    if (v.tag == RT_T_OBJ) {
-        rt_class *c = v.v.o->cls;
+    if (rt_val_is_dict(v)) return 1;
+    if (rt_val_is_obj(v)) {
+        rt_class *c = rt_val_obj_ptr(v)->cls;
         if (rt_class_is_subclass(c, &rt_type_dict) || rt_class_is_subclass(c, &rt_type_frozendict)) return 1;
         if (rt_val_hasattr(v, rt_name_c("keys")) && rt_val_hasattr(v, rt_name_c("__getitem__"))) return 1;
     }
@@ -7495,8 +7492,8 @@ static int ev_match_pat_rec(EvFrame *F, EvPattern *pat, rt_val subj, EvPatBind *
             }
             mkeys[i] = kv;
             rt_val mv;
-            if (subj.tag == RT_T_DICT) {
-                if (!rt_dict_lookup(subj.v.d, kv, &mv)) { *nbinds = saved; return 0; }
+            if (rt_val_is_dict(subj)) {
+                if (!rt_dict_lookup(rt_val_dict_ptr(subj), kv, &mv)) { *nbinds = saved; return 0; }
             } else {
                 if (!rt_val_contains(subj, kv)) { *nbinds = saved; return 0; }
                 mv = rt_val_getitem(subj, kv);
@@ -7523,15 +7520,15 @@ static int ev_match_pat_rec(EvFrame *F, EvPattern *pat, rt_val subj, EvPatBind *
     }
     case EV_PAT_CLASS: {
         rt_val clsv = ev_eval_expr(F, pat->u.cls.cls_expr);
-        if (clsv.tag != RT_T_CLASS) {
+        if (!rt_val_is_class(clsv)) {
             rt_fail("TypeError", "called match pattern must be a type");
         }
         if (!rt_f3_isinstance(subj, clsv)) return 0;
         int saved = *nbinds;
         int npos = pat->u.cls.npos;
-        if (ev_is_self_match_class(clsv.v.c)) {
+        if (ev_is_self_match_class(rt_val_class_ptr(clsv))) {
             if (npos > 1) {
-                rt_fail_fmt("TypeError", "%s() accepts 1 positional sub-pattern (%d given)", clsv.v.c->name, npos);
+                rt_fail_fmt("TypeError", "%s() accepts 1 positional sub-pattern (%d given)", rt_val_class_ptr(clsv)->name, npos);
             }
             if (npos == 1) {
                 if (!ev_match_pat_rec(F, pat->u.cls.pos[0], subj, binds, nbinds, capbinds)) {
@@ -7542,24 +7539,24 @@ static int ev_match_pat_rec(EvFrame *F, EvPattern *pat, rt_val subj, EvPatBind *
         } else if (npos > 0) {
             const rt_name *manm = rt_name_c("__match_args__");
             if (!rt_val_hasattr(clsv, manm)) {
-                rt_fail_fmt("TypeError", "%s() accepts 0 positional sub-patterns (%d given)", clsv.v.c->name, npos);
+                rt_fail_fmt("TypeError", "%s() accepts 0 positional sub-patterns (%d given)", rt_val_class_ptr(clsv)->name, npos);
             }
             rt_val margs = rt_val_getattr(clsv, manm);
-            if (margs.tag != RT_T_TUPLE) {
-                rt_fail_fmt("TypeError", "%s.__match_args__ must be a tuple (got %s)", clsv.v.c->name, tag_name(margs));
+            if (!rt_val_is_tuple(margs)) {
+                rt_fail_fmt("TypeError", "%s.__match_args__ must be a tuple (got %s)", rt_val_class_ptr(clsv)->name, tag_name(margs));
             }
-            if ((int64_t)npos > margs.v.t->len) {
-                rt_fail_fmt("TypeError", "%s() accepts %lld positional sub-patterns (%d given)", clsv.v.c->name, (long long)margs.v.t->len, npos);
+            if ((int64_t)npos > rt_val_tuple_ptr(margs)->len) {
+                rt_fail_fmt("TypeError", "%s() accepts %lld positional sub-patterns (%d given)", rt_val_class_ptr(clsv)->name, (long long)rt_val_tuple_ptr(margs)->len, npos);
             }
             for (int i = 0; i < npos; i++) {
-                rt_val anv = margs.v.t->items[i];
-                if (anv.tag != RT_T_STR) {
+                rt_val anv = rt_val_tuple_ptr(margs)->items[i];
+                if (!rt_val_is_str(anv)) {
                     rt_fail_fmt("TypeError", "__match_args__ elements must be strings (got %s)", tag_name(anv));
                 }
-                const char *aname = ev_strndup(anv.v.s->p, (size_t)anv.v.s->len);
+                const char *aname = ev_strndup(rt_val_str_ptr(anv)->p, (size_t)rt_val_str_ptr(anv)->len);
                 for (int k = 0; k < pat->u.cls.nkw; k++) {
                     if (strcmp(pat->u.cls.kw_names[k], aname) == 0) {
-                        rt_fail_fmt("TypeError", "%s() got multiple sub-patterns for attribute '%s'", clsv.v.c->name, aname);
+                        rt_fail_fmt("TypeError", "%s() got multiple sub-patterns for attribute '%s'", rt_val_class_ptr(clsv)->name, aname);
                     }
                 }
                 const rt_name *nm = rt_name_c(aname);
@@ -7623,10 +7620,10 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
             rt_str spec = { "", 0 };
             if (p->spec) {
                 rt_val sv = ev_eval_expr(F, p->spec);
-                if (sv.tag != RT_T_STR) rt_fail("TypeError", "format spec must be a str");
-                spec = *sv.v.s;
+                if (!rt_val_is_str(sv)) rt_fail("TypeError", "format spec must be a str");
+                spec = *rt_val_str_ptr(sv);
             }
-            rt_str fs = (p->conv != 0 && !p->spec) ? *v.v.s : rt_val_format(v, spec);
+            rt_str fs = (p->conv != 0 && !p->spec) ? *rt_val_str_ptr(v) : rt_val_format(v, spec);
             ev_buf_puts(&out, fs.p, (size_t)fs.len);
         }
         const char *cp = out.len > 0 ? ev_strndup(out.data, out.len) : "";
@@ -7672,9 +7669,9 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
             if (it->kind == EV_N_STARRED) {
                 rt_iter iter = rt_val_iter(ev_eval_expr(F, it->u.op.a));
                 rt_val v;
-                while (rt_iter_next(&iter, &v)) rt_set_add(s.v.st, v);
+                while (rt_iter_next(&iter, &v)) rt_set_add(rt_val_set_ptr(s), v);
             } else {
-                rt_set_add(s.v.st, ev_eval_expr(F, it));
+                rt_set_add(rt_val_set_ptr(s), ev_eval_expr(F, it));
             }
         }
         return s;
@@ -7750,13 +7747,13 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
     case EV_N_CALL: {
         if (n->u.call.callee->kind == EV_N_ATTR) {
             rt_val recv = ev_eval_expr(F, n->u.call.callee->u.attr.obj);
-            if (recv.tag == RT_T_OBJ && recv.v.o->cls == &ev_super_cls) {
+            if (rt_val_is_obj(recv) && rt_val_obj_ptr(recv)->cls == &ev_super_cls) {
                 int has_kw = 0;
                 for (int i = 0; i < n->u.call.nargs; i++) {
                     if (n->u.call.args[i].kw || n->u.call.args[i].is_star || n->u.call.args[i].is_dblstar) { has_kw = 1; break; }
                 }
                 if (!has_kw) {
-                    EvSuperObj *so = (EvSuperObj *)recv.v.o;
+                    EvSuperObj *so = (EvSuperObj *)rt_val_obj_ptr(recv);
                     rt_val *vals = n->u.call.nargs > 0 ? (rt_val *)rt_alloc((size_t)n->u.call.nargs * sizeof(rt_val)) : NULL;
                     for (int i = 0; i < n->u.call.nargs; i++) vals[i] = ev_eval_expr(F, n->u.call.args[i].val);
                     return rt_super_call_v(so->cls, so->self, rt_name_c(n->u.call.callee->u.attr.attr), vals, n->u.call.nargs);
@@ -7785,13 +7782,13 @@ static rt_val ev_eval_expr(EvFrame *F, EvNode *n)
 static double ev_math_arg(rt_val v, const char *fn)
 {
     (void)fn;
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT) return (double)v.v.i;
-    if (v.tag == RT_T_BOOL) return v.v.i ? 1.0 : 0.0;
-    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v)) return (double)rt_val_i48(v);
+    if (rt_val_is_bool(v)) return rt_val_i48(v) ? 1.0 : 0.0;
+    if (rt_val_is_big(v)) return rt_big_to_double(v);
+    if (rt_val_is_obj(v)) {
         rt_val r;
-        if (rt_obj_special(v, "__float__", NULL, 0, &r) && r.tag == RT_T_FLOAT) return r.v.f;
+        if (rt_obj_special(v, "__float__", NULL, 0, &r) && rt_val_is_float(r)) return rt_val_flt(r);
         if (rt_obj_special(v, "__index__", NULL, 0, &r)) return ev_math_arg(r, fn);
     }
     rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(v));
@@ -7841,20 +7838,20 @@ static rt_val ev_math_hypot(rt_val *a, int64_t n) {
 }
 static rt_val ev_math_floor(rt_val *a, int64_t n) {
     if (n != 1) rt_fail_fmt("TypeError", "math.floor() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BIG) return a[0];
-    if (a[0].tag == RT_T_BOOL) return rt_val_int(a[0].v.i);
+    if (rt_val_is_int(a[0]) || rt_val_is_big(a[0])) return a[0];
+    if (rt_val_is_bool(a[0])) return rt_val_int(rt_val_i48(a[0]));
     return rt_val_int((rt_int)floor(ev_math_arg(a[0], "floor")));
 }
 static rt_val ev_math_ceil(rt_val *a, int64_t n) {
     if (n != 1) rt_fail_fmt("TypeError", "math.ceil() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BIG) return a[0];
-    if (a[0].tag == RT_T_BOOL) return rt_val_int(a[0].v.i);
+    if (rt_val_is_int(a[0]) || rt_val_is_big(a[0])) return a[0];
+    if (rt_val_is_bool(a[0])) return rt_val_int(rt_val_i48(a[0]));
     return rt_val_int((rt_int)ceil(ev_math_arg(a[0], "ceil")));
 }
 static rt_val ev_math_trunc(rt_val *a, int64_t n) {
     if (n != 1) rt_fail_fmt("TypeError", "math.trunc() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BIG) return a[0];
-    if (a[0].tag == RT_T_BOOL) return rt_val_int(a[0].v.i);
+    if (rt_val_is_int(a[0]) || rt_val_is_big(a[0])) return a[0];
+    if (rt_val_is_bool(a[0])) return rt_val_int(rt_val_i48(a[0]));
     return rt_val_int((rt_int)trunc(ev_math_arg(a[0], "trunc")));
 }
 static rt_val ev_math_degrees(rt_val *a, int64_t n) {
@@ -7939,7 +7936,7 @@ static rt_val ev_math_prod(rt_val *a, int64_t n) {
 static rt_val ev_build_math_module(void)
 {
     rt_val mod = rt_mod_register(RT_STR("math"));
-    rt_obj *m = mod.v.o;
+    rt_obj *m = rt_val_obj_ptr(mod);
     nm_set(m, "pi", rt_val_float(3.14159265358979323846));
     nm_set(m, "e", rt_val_float(2.71828182845904523536));
     nm_set(m, "tau", rt_val_float(6.28318530717958647692));
@@ -7980,10 +7977,10 @@ static rt_val ev_import_module(const char *name)
     else if (rt_mod_run_lazy(make_str(name, strlen(name)), &m)) found = true;
     else if (ev_dyn_import(make_str(name, strlen(name)), &m)) found = true;
     if (!found) rt_fail_fmt("ModuleNotFoundError", "No module named '%s'", name);
-    if (last_dot && parent.tag == RT_T_OBJ) {
+    if (last_dot && rt_val_is_obj(parent)) {
         const rt_name *child_nm = rt_name_c(last_dot + 1);
         rt_val existing;
-        if (!rt_obj_extra_get(parent.v.o, child_nm, &existing)) {
+        if (!rt_obj_extra_get(rt_val_obj_ptr(parent), child_nm, &existing)) {
             rt_val_setattr(parent, child_nm, m);
         }
     }
@@ -8124,9 +8121,9 @@ static void ev_exec_classdef(EvFrame *F, EvNode *n)
             kn = (const char **)rt_alloc((size_t)kw->len * sizeof(const char *));
             kv = (rt_val *)rt_alloc((size_t)kw->len * sizeof(rt_val));
             for (int64_t i = 0; i < kw->nent; i++) {
-                if (kw->ent[i].key.tag == RT_T_DUMMY) continue;
-                if (kw->ent[i].key.tag != RT_T_STR) rt_fail("TypeError", "keywords must be strings");
-                kn[nkw] = kw->ent[i].key.v.s->p;
+                if (rt_val_is_dummy(kw->ent[i].key)) continue;
+                if (!rt_val_is_str(kw->ent[i].key)) rt_fail("TypeError", "keywords must be strings");
+                kn[nkw] = rt_val_str_ptr(kw->ent[i].key)->p;
                 kv[nkw] = kw->ent[i].value;
                 nkw++;
             }
@@ -8136,8 +8133,8 @@ static void ev_exec_classdef(EvFrame *F, EvNode *n)
     rt_val name_v = cstr_val(n->u.cls.name);
     rt_val bases_v = rt_val_tuple(rt_tuple_from_list(bases_l));
     rt_val prep = rt_cls_prepare(meta, name_v, bases_v, kn, kv, nkw);
-    rt_val win_meta = prep.v.t->items[0];
-    rt_val ns = prep.v.t->items[1];
+    rt_val win_meta = rt_val_tuple_ptr(prep)->items[0];
+    rt_val ns = rt_val_tuple_ptr(prep)->items[1];
 
     /* Populate __module__ and __qualname__ in class namespace */
     rt_val mod_name = cstr_val("__main__");
@@ -8221,7 +8218,7 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
     }
     case EV_N_EXPR_STMT: {
         rt_val v = ev_eval_expr(F, n->u.op.a);
-        if (F->mode == EV_MODE_SINGLE && F->scope->kind == EV_SCOPE_MODULE && v.tag != RT_T_NONE) {
+        if (F->mode == EV_MODE_SINGLE && F->scope->kind == EV_SCOPE_MODULE && !rt_val_is_none(v)) {
             rt_write(rt_val_repr(v));
             rt_write(RT_STR("\n"));
         }
@@ -8272,14 +8269,14 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
         }
         if (F->scope->kind != EV_SCOPE_FUNC && n->u.ann.target->kind == EV_N_NAME) {
             rt_val ann = ev_eval_expr(F, n->u.ann.ann);
-            rt_val target_map = (F->locals.tag != RT_T_NONE) ? F->locals : F->globals;
-            if (target_map.tag == RT_T_DICT || target_map.tag == RT_T_OBJ) {
+            rt_val target_map = (!rt_val_is_none(F->locals)) ? F->locals : F->globals;
+            if (rt_val_is_dict(target_map) || rt_val_is_obj(target_map)) {
                 rt_val anns;
-                if (!ev_mapping_try_get(target_map, "__annotations__", &anns) || anns.tag != RT_T_DICT) {
+                if (!ev_mapping_try_get(target_map, "__annotations__", &anns) || !rt_val_is_dict(anns)) {
                     anns = rt_val_dict(rt_dict_new());
                     rt_val_setitem(target_map, cstr_val("__annotations__"), anns);
                 }
-                rt_dict_set(anns.v.d, cstr_val(n->u.ann.target->u.name.id), ann);
+                rt_dict_set(rt_val_dict_ptr(anns), cstr_val(n->u.ann.target->u.name.id), ann);
             }
         }
         return ev_res_none();
@@ -8404,11 +8401,11 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
         const char *target_mod = n->u.imp.module;
         if (n->u.imp.level > 0) {
             rt_val pkg_v;
-            if (!ev_mapping_try_get(F->globals, "__package__", &pkg_v) || pkg_v.tag != RT_T_STR || pkg_v.v.s->len == 0) {
+            if (!ev_mapping_try_get(F->globals, "__package__", &pkg_v) || !rt_val_is_str(pkg_v) || rt_val_str_ptr(pkg_v)->len == 0) {
                 rt_fail("ImportError", "attempted relative import with no known parent package");
             }
-            const char *p = pkg_v.v.s->p;
-            size_t plen = (size_t)pkg_v.v.s->len;
+            const char *p = rt_val_str_ptr(pkg_v)->p;
+            size_t plen = (size_t)rt_val_str_ptr(pkg_v)->len;
             int up = n->u.imp.level - 1;
             while (up > 0) {
                 while (plen > 0 && p[plen - 1] != '.') plen--;
@@ -8433,27 +8430,27 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
         if (n->u.imp.is_star) {
             rt_val d = rt_val_getattr(mod, rt_name_c("__dict__"));
             rt_val all_v = rt_val_getattr_default(mod, rt_name_c("__all__"), rt_val_none());
-            if (all_v.tag != RT_T_NONE) {
+            if (!rt_val_is_none(all_v)) {
                 rt_iter ait = rt_val_iter(all_v);
                 rt_val aname;
                 while (rt_iter_next(&ait, &aname)) {
-                    if (aname.tag != RT_T_STR) continue;
-                    const rt_name *nm = rt_name_intern(*aname.v.s);
+                    if (!rt_val_is_str(aname)) continue;
+                    const rt_name *nm = rt_name_intern(*rt_val_str_ptr(aname));
                     if (!rt_val_hasattr(mod, nm)) continue;
                     EvNode tmp;
                     memset(&tmp, 0, sizeof tmp);
                     tmp.kind = EV_N_NAME;
-                    tmp.u.name.id = ev_strndup(aname.v.s->p, (size_t)aname.v.s->len);
+                    tmp.u.name.id = ev_strndup(rt_val_str_ptr(aname)->p, (size_t)rt_val_str_ptr(aname)->len);
                     tmp.u.name.var_kind = EV_VAR_CLASS_NAME;
                     ev_store_name(F, &tmp, rt_val_getattr(mod, nm));
                 }
                 return ev_res_none();
             }
-            if (d.tag == RT_T_DICT) {
-                rt_dict *dd = d.v.d;
+            if (rt_val_is_dict(d)) {
+                rt_dict *dd = rt_val_dict_ptr(d);
                 for (int64_t i = 0; i < dd->nent; i++) {
-                    if (dd->ent[i].key.tag != RT_T_STR) continue;
-                    rt_str k = *dd->ent[i].key.v.s;
+                    if (!rt_val_is_str(dd->ent[i].key)) continue;
+                    rt_str k = *rt_val_str_ptr(dd->ent[i].key);
                     if (k.len > 0 && k.p[0] == '_') continue;
                     EvNode tmp;
                     memset(&tmp, 0, sizeof tmp);
@@ -9966,7 +9963,7 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
         case EV_OP_BUILD_TUPLE: {
             if (ins.arg < 0) {
                 rt_val lv = ev_gen_pop(G);
-                ev_gen_push(G, rt_val_tuple(rt_tuple_from_list(lv.v.l)));
+                ev_gen_push(G, rt_val_tuple(rt_tuple_from_list(rt_val_list_ptr(lv))));
             } else {
                 int n = ins.arg;
                 rt_tuple *t = n == 0 ? rt_tuple_empty() : rt_tuple_new(n);
@@ -9981,7 +9978,7 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
             int n = ins.arg;
             rt_val s = rt_set_empty(0);
             int base = G->sp - n;
-            for (int i = 0; i < n; i++) rt_set_add(s.v.st, G->stack[base + i]);
+            for (int i = 0; i < n; i++) rt_set_add(rt_val_set_ptr(s), G->stack[base + i]);
             G->sp = base;
             ev_gen_push(G, s);
             break;
@@ -9997,12 +9994,12 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
         }
         case EV_OP_LIST_APPEND: {
             rt_val v = ev_gen_pop(G);
-            rt_list_append(G->stack[G->sp - ins.arg].v.l, v);
+            rt_list_append(rt_val_list_ptr(G->stack[G->sp - ins.arg]), v);
             break;
         }
         case EV_OP_LIST_EXTEND: {
             rt_val it = ev_gen_pop(G);
-            rt_list_extend(G->stack[G->sp - ins.arg].v.l, it);
+            rt_list_extend(rt_val_list_ptr(G->stack[G->sp - ins.arg]), it);
             break;
         }
         case EV_OP_SET_ADD: {
@@ -10010,47 +10007,47 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
             if (ins.arg < 0) {
                 rt_iter it = rt_val_iter(v);
                 rt_val item;
-                while (rt_iter_next(&it, &item)) rt_set_add(G->stack[G->sp - 1].v.st, item);
+                while (rt_iter_next(&it, &item)) rt_set_add(rt_val_set_ptr(G->stack[G->sp - 1]), item);
             } else {
-                rt_set_add(G->stack[G->sp - ins.arg].v.st, v);
+                rt_set_add(rt_val_set_ptr(G->stack[G->sp - ins.arg]), v);
             }
             break;
         }
         case EV_OP_DICT_SET: {
             rt_val v = ev_gen_pop(G);
             rt_val k = ev_gen_pop(G);
-            rt_dict_set(G->stack[G->sp - ins.arg + 1].v.d, k, v);
+            rt_dict_set(rt_val_dict_ptr(G->stack[G->sp - ins.arg + 1]), k, v);
             break;
         }
         case EV_OP_DICT_UPDATE: {
             rt_val m = ev_gen_pop(G);
-            rt_dict_update_map(G->stack[G->sp - ins.arg].v.d, m);
+            rt_dict_update_map(rt_val_dict_ptr(G->stack[G->sp - ins.arg]), m);
             break;
         }
         case EV_OP_CALL_STAR_EXTEND: {
             rt_val v = ev_gen_pop(G);
-            rt_star_extend(G->stack[G->sp - ins.arg].v.l, v);
+            rt_star_extend(rt_val_list_ptr(G->stack[G->sp - ins.arg]), v);
             break;
         }
         case EV_OP_CALL_KW_SET: {
             rt_val v = ev_gen_pop(G);
             rt_val kw = G->stack[G->sp - 1];
             rt_val callee = G->stack[G->sp - 3];
-            rt_kwargs_set_c(kw.v.d, bc->strs[ins.arg], v, callee);
+            rt_kwargs_set_c(rt_val_dict_ptr(kw), bc->strs[ins.arg], v, callee);
             break;
         }
         case EV_OP_CALL_KW_MERGE: {
             rt_val v = ev_gen_pop(G);
             rt_val kw = G->stack[G->sp - 1];
             rt_val callee = G->stack[G->sp - 3];
-            rt_kwargs_merge(kw.v.d, v, callee);
+            rt_kwargs_merge(rt_val_dict_ptr(kw), v, callee);
             break;
         }
         case EV_OP_CALL_EX: {
             rt_val kw = ev_gen_pop(G);
             rt_val pos = ev_gen_pop(G);
             rt_val callee = ev_gen_pop(G);
-            ev_gen_push(G, rt_call_ex(callee, pos.v.l, kw.tag == RT_T_DICT ? kw.v.d : NULL));
+            ev_gen_push(G, rt_call_ex(callee, rt_val_list_ptr(pos), rt_val_is_dict(kw) ? rt_val_dict_ptr(kw) : NULL));
             break;
         }
         case EV_OP_PUSH_STR_LIT:
@@ -10060,14 +10057,14 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
             rt_str spec = { "", 0 };
             if (ins.arg2) {
                 rt_val sv = ev_gen_pop(G);
-                if (sv.tag != RT_T_STR) rt_fail("TypeError", "format spec must be a str");
-                spec = *sv.v.s;
+                if (!rt_val_is_str(sv)) rt_fail("TypeError", "format spec must be a str");
+                spec = *rt_val_str_ptr(sv);
             }
             rt_val v = ev_gen_pop(G);
             if (ins.arg == 's') v = rt_val_str(rt_val_to_str(v));
             else if (ins.arg == 'r') v = rt_val_str(rt_val_repr(v));
             else if (ins.arg == 'a') v = rt_val_str(rt_val_ascii(v));
-            rt_str fs = (ins.arg != 0 && !ins.arg2) ? *v.v.s : rt_val_format(v, spec);
+            rt_str fs = (ins.arg != 0 && !ins.arg2) ? *rt_val_str_ptr(v) : rt_val_format(v, spec);
             ev_gen_push(G, rt_val_str(fs));
             break;
         }
@@ -10077,7 +10074,7 @@ static int ev_bc_run(EvGenObj *G, int *mode_io, rt_val *sent_io, rt_val *out)
             ev_buf_init(&ob);
             int base = G->sp - n;
             for (int i = 0; i < n; i++) {
-                rt_str s = *G->stack[base + i].v.s;
+                rt_str s = *rt_val_str_ptr(G->stack[base + i]);
                 ev_buf_puts(&ob, s.p, (size_t)s.len);
             }
             G->sp = base;
@@ -10452,12 +10449,12 @@ static void ev_extract_source(rt_val src, const char *fn_name, const char **out_
 {
     const char *p = NULL;
     size_t len = 0;
-    if (src.tag == RT_T_STR) {
-        p = src.v.s->p;
-        len = (size_t)src.v.s->len;
-    } else if (src.tag == RT_T_BYTES || src.tag == RT_T_BYTEARRAY) {
-        p = (const char *)src.v.by->p;
-        len = (size_t)src.v.by->len;
+    if (rt_val_is_str(src)) {
+        p = rt_val_str_ptr(src)->p;
+        len = (size_t)rt_val_str_ptr(src)->len;
+    } else if (rt_val_is_bytes(src) || rt_val_is_bytearray(src)) {
+        p = (const char *)rt_val_bytes_ptr(src)->p;
+        len = (size_t)rt_val_bytes_ptr(src)->len;
         /* Strip UTF-8 BOM if present */
         if (len >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
             p += 3;
@@ -10497,9 +10494,9 @@ static rt_val ev_run_code(EvCode *code, rt_val globals, rt_val locals, int want_
 {
     ev_init_types();
     rt_val bi = ev_builtins_dict_val();
-    if (globals.tag == RT_T_DICT) {
-        if (!rt_dict_has(globals.v.d, cstr_val("__builtins__"))) {
-            rt_dict_set(globals.v.d, cstr_val("__builtins__"), bi);
+    if (rt_val_is_dict(globals)) {
+        if (!rt_dict_has(rt_val_dict_ptr(globals), cstr_val("__builtins__"))) {
+            rt_dict_set(rt_val_dict_ptr(globals), cstr_val("__builtins__"), bi);
         }
     }
 
@@ -10537,15 +10534,15 @@ static rt_val ev_run_code(EvCode *code, rt_val globals, rt_val locals, int want_
 
 static void ev_check_globals_locals(const char *fn_name, rt_val *globals, rt_val *locals)
 {
-    if (globals->tag == RT_T_DUMMY) *globals = rt_val_none();
-    if (locals->tag == RT_T_DUMMY) *locals = rt_val_none();
-    if (globals->tag != RT_T_NONE && globals->tag != RT_T_DICT) {
+    if (rt_val_is_dummy(*globals)) *globals = rt_val_none();
+    if (rt_val_is_dummy(*locals)) *locals = rt_val_none();
+    if (!rt_val_is_none(*globals) && !rt_val_is_dict(*globals)) {
         if (strcmp(fn_name, "eval") == 0) {
             rt_fail("TypeError", "globals must be a real dict; try eval(expr, {}, mapping)");
         }
         rt_fail_fmt("TypeError", "exec() globals must be a dict or a frozendict, not %s", tag_name(*globals));
     }
-    if (locals->tag != RT_T_NONE && locals->tag != RT_T_DICT && locals->tag != RT_T_OBJ) {
+    if (!rt_val_is_none(*locals) && !rt_val_is_dict(*locals) && !rt_val_is_obj(*locals)) {
         rt_fail_fmt("TypeError", "locals must be a mapping or None, not %s", tag_name(*locals));
     }
 }
@@ -10560,8 +10557,8 @@ static rt_val ev_eval_impl(rt_val *a, int64_t n)
     ev_check_globals_locals("eval", &globals, &locals);
 
     EvCode *code = NULL;
-    if (src.tag == RT_T_OBJ && src.v.o->cls == &rt_type_code) {
-        code = (EvCode *)src.v.o;
+    if (rt_val_is_obj(src) && rt_val_obj_ptr(src)->cls == &rt_type_code) {
+        code = (EvCode *)rt_val_obj_ptr(src);
     } else {
         const char *p = NULL;
         size_t len = 0;
@@ -10583,16 +10580,16 @@ static rt_val ev_exec_impl(rt_val *a, int64_t n)
     rt_val locals = a[2];
     rt_val closure = a[3];
     ev_check_globals_locals("exec", &globals, &locals);
-    if (closure.tag != RT_T_NONE && closure.tag != RT_T_DUMMY) {
-        if (src.tag != RT_T_OBJ || src.v.o->cls != &rt_type_code) {
+    if (!rt_val_is_none(closure) && !rt_val_is_dummy(closure)) {
+        if (!rt_val_is_obj(src) || rt_val_obj_ptr(src)->cls != &rt_type_code) {
             rt_fail("TypeError", "cannot use a closure with this code object");
         }
         rt_fail("TypeError", "cannot use a closure with this code object");
     }
 
     EvCode *code = NULL;
-    if (src.tag == RT_T_OBJ && src.v.o->cls == &rt_type_code) {
-        code = (EvCode *)src.v.o;
+    if (rt_val_is_obj(src) && rt_val_obj_ptr(src)->cls == &rt_type_code) {
+        code = (EvCode *)rt_val_obj_ptr(src);
     } else {
         const char *p = NULL;
         size_t len = 0;
@@ -10620,36 +10617,36 @@ static rt_val ev_compile_impl(rt_val *a, int64_t n)
     (void)a[7]; /* _feature_version */
 
     const char *filename = "<string>";
-    if (fn_v.tag == RT_T_STR) {
-        filename = ev_strndup(fn_v.v.s->p, (size_t)fn_v.v.s->len);
-    } else if (fn_v.tag == RT_T_BYTES) {
-        filename = ev_strndup((const char *)fn_v.v.by->p, (size_t)fn_v.v.by->len);
+    if (rt_val_is_str(fn_v)) {
+        filename = ev_strndup(rt_val_str_ptr(fn_v)->p, (size_t)rt_val_str_ptr(fn_v)->len);
+    } else if (rt_val_is_bytes(fn_v)) {
+        filename = ev_strndup((const char *)rt_val_bytes_ptr(fn_v)->p, (size_t)rt_val_bytes_ptr(fn_v)->len);
     } else {
         rt_fail_fmt("TypeError", "compile() argument 'filename' must be str or bytes, not %s", tag_name(fn_v));
     }
 
-    if (mode_v.tag != RT_T_STR) {
+    if (!rt_val_is_str(mode_v)) {
         rt_fail_fmt("TypeError", "compile() argument 'mode' must be str, not %s", tag_name(mode_v));
     }
-    if (flags_v.tag != RT_T_INT && flags_v.tag != RT_T_BOOL) {
+    if (!rt_val_is_int(flags_v) && !rt_val_is_bool(flags_v)) {
         rt_fail("TypeError", "compile() argument 'flags' must be int");
     }
-    int64_t flags = flags_v.v.i;
+    int64_t flags = rt_val_i48(flags_v);
     int only_ast = (flags & 0x0400) != 0;
 
     int mode = EV_MODE_EXEC;
     int is_func_type = 0;
-    if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "eval", 4) == 0) mode = EV_MODE_EVAL;
-    else if (mode_v.v.s->len == 4 && memcmp(mode_v.v.s->p, "exec", 4) == 0) mode = EV_MODE_EXEC;
-    else if (mode_v.v.s->len == 6 && memcmp(mode_v.v.s->p, "single", 6) == 0) mode = EV_MODE_SINGLE;
-    else if (only_ast && mode_v.v.s->len == 9 && memcmp(mode_v.v.s->p, "func_type", 9) == 0) is_func_type = 1;
+    if (rt_val_str_ptr(mode_v)->len == 4 && memcmp(rt_val_str_ptr(mode_v)->p, "eval", 4) == 0) mode = EV_MODE_EVAL;
+    else if (rt_val_str_ptr(mode_v)->len == 4 && memcmp(rt_val_str_ptr(mode_v)->p, "exec", 4) == 0) mode = EV_MODE_EXEC;
+    else if (rt_val_str_ptr(mode_v)->len == 6 && memcmp(rt_val_str_ptr(mode_v)->p, "single", 6) == 0) mode = EV_MODE_SINGLE;
+    else if (only_ast && rt_val_str_ptr(mode_v)->len == 9 && memcmp(rt_val_str_ptr(mode_v)->p, "func_type", 9) == 0) is_func_type = 1;
     else rt_fail("ValueError", "compile() mode must be 'exec', 'eval' or 'single'");
 
     (void)dont_v;
-    if (opt_v.tag != RT_T_INT && opt_v.tag != RT_T_BOOL) {
+    if (!rt_val_is_int(opt_v) && !rt_val_is_bool(opt_v)) {
         rt_fail("TypeError", "compile() argument 'optimize' must be int");
     }
-    if (opt_v.v.i < -1 || opt_v.v.i > 2) {
+    if (rt_val_i48(opt_v) < -1 || rt_val_i48(opt_v) > 2) {
         rt_fail("ValueError", "compile(): invalid optimize value");
     }
 
@@ -10807,40 +10804,40 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
             if (!ev_dyn_import(parent_name, &parent_mod)) return false;
         }
         if (rt_dict_lookup(mods, rt_val_str(full), &existing)) { *out = existing; return true; }
-        rt_val dflt = { RT_T_DUMMY, { 0 } };
+        rt_val dflt = RT_VAL_DUMMY_INIT;
         rt_val ppath = rt_val_getattr_default(parent_mod, rt_name_c("__path__"), dflt);
-        if (ppath.tag != RT_T_DUMMY) {
+        if (!rt_val_is_dummy(ppath)) {
             rt_iter it = rt_val_iter(ppath);
             rt_val item;
             while (rt_iter_next(&it, &item)) {
-                if (item.tag == RT_T_STR) rt_list_append(search_dirs, item);
+                if (rt_val_is_str(item)) rt_list_append(search_dirs, item);
             }
         } else {
             rt_val pfile = rt_val_getattr_default(parent_mod, rt_name_c("__file__"), dflt);
-            if (pfile.tag == RT_T_STR && pfile.v.s->len > 12 &&
-                memcmp(pfile.v.s->p + pfile.v.s->len - 12, "/__init__.py", 12) == 0) {
-                rt_list_append(search_dirs, rt_val_str(make_str(pfile.v.s->p, (size_t)(pfile.v.s->len - 12))));
+            if (rt_val_is_str(pfile) && rt_val_str_ptr(pfile)->len > 12 &&
+                memcmp(rt_val_str_ptr(pfile)->p + rt_val_str_ptr(pfile)->len - 12, "/__init__.py", 12) == 0) {
+                rt_list_append(search_dirs, rt_val_str(make_str(rt_val_str_ptr(pfile)->p, (size_t)(rt_val_str_ptr(pfile)->len - 12))));
             }
         }
     } else {
         rt_val sys_mod = rt_native_module("sys");
         rt_val sp = rt_val_getattr_default(sys_mod, rt_name_c("path"), rt_val_none());
-        if (sp.tag == RT_T_LIST) {
-            for (int64_t i = 0; i < sp.v.l->len; i++) {
-                rt_val item = rt_list_item(sp.v.l, i);
-                if (item.tag == RT_T_STR) rt_list_append(search_dirs, item);
+        if (rt_val_is_list(sp)) {
+            for (int64_t i = 0; i < rt_val_list_ptr(sp)->len; i++) {
+                rt_val item = rt_list_item(rt_val_list_ptr(sp), i);
+                if (rt_val_is_str(item)) rt_list_append(search_dirs, item);
             }
         }
         /* Fallback: derive stdlib/site-packages roots from loaded top-level modules' __file__ */
         for (int64_t i = 0; i < mods->nent; i++) {
             rt_val mk = mods->ent[i].key;
             rt_val mv = mods->ent[i].value;
-            if (mk.tag != RT_T_STR || mv.tag != RT_T_OBJ) continue;
-            if (memchr(mk.v.s->p, '.', (size_t)mk.v.s->len) != NULL) continue;
-            rt_val dflt = { RT_T_DUMMY, { 0 } };
+            if (!rt_val_is_str(mk) || !rt_val_is_obj(mv)) continue;
+            if (memchr(rt_val_str_ptr(mk)->p, '.', (size_t)rt_val_str_ptr(mk)->len) != NULL) continue;
+            rt_val dflt = RT_VAL_DUMMY_INIT;
             rt_val mf = rt_val_getattr_default(mv, rt_name_c("__file__"), dflt);
-            if (mf.tag != RT_T_STR || mf.v.s->len < 4) continue;
-            rt_str fs = *mf.v.s;
+            if (!rt_val_is_str(mf) || rt_val_str_ptr(mf)->len < 4) continue;
+            rt_str fs = *rt_val_str_ptr(mf);
             int64_t slash = -1;
             for (int64_t j = fs.len - 1; j >= 0; j--) if (fs.p[j] == '/') { slash = j; break; }
             if (slash <= 0) continue;
@@ -10859,7 +10856,7 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
     }
 
     for (int64_t i = 0; i < search_dirs->len; i++) {
-        rt_str dir = *rt_list_item(search_dirs, i).v.s;
+        rt_str dir = *rt_val_str_ptr(rt_list_item(search_dirs, i));
         for (int is_pkg = 1; is_pkg >= 0; is_pkg--) {
             size_t mark = g_sb.len;
             if (dir.len > 0) { sb_put(dir.p, (size_t)dir.len); sb_putc('/'); }
@@ -10888,12 +10885,12 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
             buf[got] = '\0';
 
             rt_val mod = rt_mod_new(full);
-            nm_set(mod.v.o, "__file__", rt_val_str(fpath));
-            nm_set(mod.v.o, "__package__", rt_val_str(is_pkg ? full : parent_name));
+            nm_set(rt_val_obj_ptr(mod), "__file__", rt_val_str(fpath));
+            nm_set(rt_val_obj_ptr(mod), "__package__", rt_val_str(is_pkg ? full : parent_name));
             if (is_pkg) {
                 rt_list *pl = rt_list_new();
                 rt_list_append(pl, rt_val_str(pkg_dir));
-                nm_set(mod.v.o, "__path__", rt_val_list(pl));
+                nm_set(rt_val_obj_ptr(mod), "__path__", rt_val_list(pl));
             }
             rt_dict_set(mods, rt_val_str(full), mod);
             rt_val mod_dict = rt_val_getattr(mod, rt_name_c("__dict__"));
@@ -10910,7 +10907,7 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
                 rt_dict_delete(mods, rt_val_str(full));
                 rt_raise_val(exc);
             }
-            if (parent_mod.tag != RT_T_NONE) {
+            if (!rt_val_is_none(parent_mod)) {
                 rt_val_setattr(parent_mod, rt_name_intern(leaf), mod);
             }
             rt_val final_mod;
@@ -10924,16 +10921,16 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
 
 static bool ev_hydrate_module_attr(rt_val mod, const rt_name *nm)
 {
-    if (mod.tag != RT_T_OBJ) return false;
-    rt_val dflt = { RT_T_DUMMY, { 0 } };
+    if (!rt_val_is_obj(mod)) return false;
+    rt_val dflt = RT_VAL_DUMMY_INIT;
     rt_val marker = rt_val_getattr_default(mod, rt_name_c("__canopy_hydrated__"), dflt);
-    if (marker.tag != RT_T_DUMMY) return false;
+    if (!rt_val_is_dummy(marker)) return false;
     rt_val fval = rt_val_getattr_default(mod, rt_name_c("__file__"), dflt);
-    if (fval.tag != RT_T_STR || fval.v.s->len < 4) return false;
-    char *cpath = rt_alloc_atomic((size_t)fval.v.s->len + 1);
-    memcpy(cpath, fval.v.s->p, (size_t)fval.v.s->len);
-    cpath[fval.v.s->len] = '\0';
-    rt_str fpath = { cpath, fval.v.s->len };
+    if (!rt_val_is_str(fval) || rt_val_str_ptr(fval)->len < 4) return false;
+    char *cpath = rt_alloc_atomic((size_t)rt_val_str_ptr(fval)->len + 1);
+    memcpy(cpath, rt_val_str_ptr(fval)->p, (size_t)rt_val_str_ptr(fval)->len);
+    cpath[rt_val_str_ptr(fval)->len] = '\0';
+    rt_str fpath = { cpath, rt_val_str_ptr(fval)->len };
     if (memcmp(cpath + fpath.len - 3, ".py", 3) != 0) return false;
     FILE *fp = fopen(cpath, "rb");
     if (!fp) return false;
@@ -10946,7 +10943,7 @@ static bool ev_hydrate_module_attr(rt_val mod, const rt_name *nm)
     fclose(fp);
     buf[got] = '\0';
 
-    nm_set(mod.v.o, "__canopy_hydrated__", rt_val_bool(1));
+    nm_set(rt_val_obj_ptr(mod), "__canopy_hydrated__", rt_val_bool(1));
     rt_dict *scratch = rt_dict_new();
     rt_val mname = rt_val_getattr_default(mod, rt_name_c("__name__"), cstr_val(""));
     rt_val mpkg = rt_val_getattr_default(mod, rt_name_c("__package__"), cstr_val(""));
@@ -10967,8 +10964,8 @@ static bool ev_hydrate_module_attr(rt_val mod, const rt_name *nm)
     }
     for (int64_t i = 0; i < scratch->nent; i++) {
         rt_val k = scratch->ent[i].key;
-        if (k.tag != RT_T_STR) continue;
-        const rt_name *kn = rt_name_intern(*k.v.s);
+        if (!rt_val_is_str(k)) continue;
+        const rt_name *kn = rt_name_intern(*rt_val_str_ptr(k));
         if (!rt_val_hasattr(mod, kn)) {
             rt_val_setattr(mod, kn, scratch->ent[i].value);
         }

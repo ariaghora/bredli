@@ -8,20 +8,20 @@
  * time. For a heap object it is the address; for an int, float, bool and None (which are not heap objects here) it is built from the value, so
  * two equal ints have one id; two ints that differ only in their top three bits share one id (CPython gives them two). */
 
-static bool f3_int(rt_val v) { return v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG; }
-static rt_val f3_int_val(rt_val v) { return v.tag == RT_T_BOOL ? rt_val_int(v.v.i) : v; }
-static bool f3_zero(rt_val v) { return (v.tag == RT_T_INT || v.tag == RT_T_BOOL) ? v.v.i == 0 : (v.tag == RT_T_FLOAT && v.v.f == 0.0); }
-static double f3_float_of(rt_val v) { return v.tag == RT_T_FLOAT ? v.v.f : v.tag == RT_T_BIG ? rt_big_to_double(v) : (double)v.v.i; }
+static bool f3_int(rt_val v) { return rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v); }
+static rt_val f3_int_val(rt_val v) { return rt_val_is_bool(v) ? rt_val_int(rt_val_i48(v)) : v; }
+static bool f3_zero(rt_val v) { return (rt_val_is_int(v) || rt_val_is_bool(v)) ? rt_val_i48(v) == 0 : (rt_val_is_float(v) && rt_val_flt(v) == 0.0); }
+static double f3_float_of(rt_val v) { return rt_val_is_float(v) ? rt_val_flt(v) : rt_val_is_big(v) ? rt_big_to_double(v) : (double)rt_val_i48(v); }
 
 rt_val rt_f3_callable(rt_val *a, int64_t n)
 {
     (void)n;
     rt_val x = a[0], fn;
-    switch (x.tag) {
+    switch (rt_val_tag(x)) {
     case RT_T_FUNC: case RT_T_BOUND: case RT_T_CLASS: return rt_val_bool(1);
     case RT_T_OBJ:
         if (descr_live && descr_kind(x) == 3) return rt_val_bool(1);          /* a staticmethod object is callable */
-        return rt_val_bool(mro_method(x.v.o->cls, rt_name_c("__call__"), &fn));
+        return rt_val_bool(mro_method(rt_val_obj_ptr(x)->cls, rt_name_c("__call__"), &fn));
     default: return rt_val_bool(0);
     }
 }
@@ -30,7 +30,7 @@ rt_val rt_f3_hash(rt_val *a, int64_t n)
 {
     (void)n;
     const char *bad = NULL;
-    int64_t h = a[0].tag == RT_T_BIG ? rt_big_hash(a[0]) : py_hash(a[0], &bad);
+    int64_t h = rt_val_is_big(a[0]) ? rt_big_hash(a[0]) : py_hash(a[0], &bad);
     if (bad) rt_fail_fmt("TypeError", "unhashable type: '%s'", bad);
     return rt_val_int(h == -1 ? -2 : h);
 }
@@ -40,12 +40,12 @@ rt_val rt_f3_id(rt_val *a, int64_t n)
     (void)n;
     rt_val x = a[0];
     uint64_t u;
-    switch (x.tag) {
-    case RT_T_INT: u = 0x4000000000000000ULL | ((uint64_t)x.v.i & 0x1FFFFFFFFFFFFFFFULL); break;
-    case RT_T_FLOAT: { uint64_t b; memcpy(&b, &x.v.f, sizeof b); u = 0x6000000000000000ULL | (b & 0x1FFFFFFFFFFFFFFFULL); break; }
-    case RT_T_BOOL: u = 0x7000000000000000ULL | (x.v.i ? 1u : 0u); break;
+    switch (rt_val_tag(x)) {
+    case RT_T_INT: u = 0x4000000000000000ULL | ((uint64_t)rt_val_i48(x) & 0x1FFFFFFFFFFFFFFFULL); break;
+    case RT_T_FLOAT: { uint64_t b; double xf = rt_val_flt(x); memcpy(&b, &xf, sizeof b); u = 0x6000000000000000ULL | (b & 0x1FFFFFFFFFFFFFFFULL); break; }
+    case RT_T_BOOL: u = 0x7000000000000000ULL | (rt_val_i48(x) ? 1u : 0u); break;
     case RT_T_NONE: u = 0x7000000000000002ULL; break;
-    case RT_T_STR: u = (uint64_t)(uintptr_t)x.v.s->p; break;                 /* a boxed str is a fresh header over the same bytes */
+    case RT_T_STR: u = (uint64_t)(uintptr_t)rt_val_str_ptr(x)->p; break;                 /* a boxed str is a fresh header over the same bytes */
     default: u = val_ident(x); break;
     }
     return rt_val_int((rt_int)(u & 0x7FFFFFFFFFFFFFFFULL));
@@ -55,9 +55,9 @@ rt_val rt_f3_divmod(rt_val *a, int64_t n)
 {
     (void)n;
     rt_val x = a[0], y = a[1], out;
-    if (x.tag == RT_T_OBJ || y.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(x) || rt_val_is_obj(y)) {
         if (rt_obj_binop_nm(rt_wk(RT_WK_DIVMOD), rt_wk(RT_WK_RDIVMOD), x, y, &out)) return out;
-    } else if ((f3_int(x) || x.tag == RT_T_FLOAT) && (f3_int(y) || y.tag == RT_T_FLOAT)) {
+    } else if ((f3_int(x) || rt_val_is_float(x)) && (f3_int(y) || rt_val_is_float(y))) {
         if (f3_zero(y)) rt_fail("ZeroDivisionError", "division by zero");
         rt_tuple *t = rt_tuple_new(2);
         if (f3_int(x) && f3_int(y)) {
@@ -116,17 +116,17 @@ static rt_val f3_invmod(rt_val a, rt_val m)
 
 rt_val rt_f3_pow(rt_val *a, int64_t n)
 {
-    if (n == 2 || a[2].tag == RT_T_NONE) return rt_val_pow(a[0], a[1]);
+    if (n == 2 || rt_val_is_none(a[2])) return rt_val_pow(a[0], a[1]);
     rt_val x = a[0], y = a[1], z = a[2];
-    if (x.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(x)) {
         rt_val args[2], out;
         args[0] = y;
         args[1] = z;
         if (rt_obj_special_nm(x, rt_wk(RT_WK_POW), args, 2, &out) && !rt_is_not_impl_obj(out)) return out;
     }
     if (!(f3_int(x) && f3_int(y) && f3_int(z))) {
-        if (x.tag == RT_T_COMPLEX || y.tag == RT_T_COMPLEX || z.tag == RT_T_COMPLEX) rt_fail("ValueError", "complex modulo");
-        bool num_x = f3_int(x) || x.tag == RT_T_FLOAT, num_y = f3_int(y) || y.tag == RT_T_FLOAT, num_z = f3_int(z) || z.tag == RT_T_FLOAT;
+        if (rt_val_is_complex(x) || rt_val_is_complex(y) || rt_val_is_complex(z)) rt_fail("ValueError", "complex modulo");
+        bool num_x = f3_int(x) || rt_val_is_float(x), num_y = f3_int(y) || rt_val_is_float(y), num_z = f3_int(z) || rt_val_is_float(z);
         if (num_x && num_y && num_z) rt_fail("TypeError", "pow() 3rd argument not allowed unless all arguments are integers");
         rt_fail_fmt("TypeError", "unsupported operand type(s) for ** or pow(): '%s', '%s', '%s'", tag_name(x), tag_name(y), tag_name(z));
     }
@@ -172,8 +172,8 @@ static double f3_round_neg(double x, int k)
 static rt_val f3_round_int(rt_val x, rt_val nd)
 {
     if (!rt_val_lt(nd, rt_val_int(0))) return x;
-    if (nd.tag == RT_T_BIG) return rt_val_int(0);
-    int64_t k = -nd.v.i;
+    if (rt_val_is_big(nd)) return rt_val_int(0);
+    int64_t k = -rt_val_i48(nd);
     int64_t bits = rt_big_bit_length(x);
     if (k > bits / 3 + 2) return rt_val_int(0);                                 /* 10**k is more than twice |x| */
     rt_val p = rt_big_pow(rt_val_int(10), rt_val_int(k)), q, r;
@@ -189,23 +189,23 @@ rt_val rt_f3_round(rt_val *a, int64_t n)
     if (n < 1) rt_fail("TypeError", "round() missing required argument 'number' (pos 1)");
     if (n > 2) rt_fail_fmt("TypeError", "round() takes at most 2 arguments (%lld given)", (long long)n);
     rt_val x = a[0], out;
-    bool has_nd = n >= 2 && a[1].tag != RT_T_NONE;
-    if (x.tag == RT_T_OBJ) {
+    bool has_nd = n >= 2 && !rt_val_is_none(a[1]);
+    if (rt_val_is_obj(x)) {
         if (rt_obj_special(x, "__round__", a + 1, n - 1, &out)) return out;
         rt_val pv = rt_cls_ops ? rt_cls_ops->pl_self(x) : x;      /* an instance of a class deriving from int or float rounds as its value */
-        if (pv.tag == RT_T_OBJ) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
+        if (rt_val_is_obj(pv)) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
         x = pv;
     }
-    if (!f3_int(x) && x.tag != RT_T_FLOAT && x.tag != RT_T_OBJ) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
+    if (!f3_int(x) && !rt_val_is_float(x) && !rt_val_is_obj(x)) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
     if (has_nd && !f3_int(a[1])) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
     rt_val nd = has_nd ? f3_int_val(a[1]) : rt_val_int(0);
     if (f3_int(x)) return has_nd ? f3_round_int(f3_int_val(x), nd) : f3_int_val(x);
-    if (x.tag != RT_T_FLOAT) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
-    double v = x.v.f;
+    if (!rt_val_is_float(x)) rt_fail_fmt("TypeError", "type %s doesn't define __round__ method", tag_name(x));
+    double v = rt_val_flt(x);
     if (!has_nd) return rt_ifrom_float(rint(v));
     if (!isfinite(v) || v == 0.0) return x;
-    if (nd.tag == RT_T_BIG) return rt_big_cmp(nd, rt_val_int(0)) > 0 ? x : rt_val_float(0.0 * v);
-    int64_t d = nd.v.i;
+    if (rt_val_is_big(nd)) return rt_big_cmp(nd, rt_val_int(0)) > 0 ? x : rt_val_float(0.0 * v);
+    int64_t d = rt_val_i48(nd);
     if (d > 323) return x;
     if (d < -308) return rt_val_float(0.0 * v);
     double r;
@@ -223,7 +223,7 @@ rt_val rt_f3_round(rt_val *a, int64_t n)
 static rt_val f3_radix(rt_val x, const char *spec)
 {
     rt_val out;
-    if (x.tag == RT_T_OBJ && rt_obj_special(x, "__index__", NULL, 0, &out)) {
+    if (rt_val_is_obj(x) && rt_obj_special(x, "__index__", NULL, 0, &out)) {
         if (!f3_int(out)) rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(out));
         x = out;
     }
@@ -249,14 +249,14 @@ rt_val rt_f3_dir_dict(rt_val d)
     rt_str *arr = rt_alloc((size_t)cap * sizeof *arr);
     rt_val k;
     while (rt_iter_next(&it, &k)) {
-        if (k.tag != RT_T_STR) continue;
+        if (!rt_val_is_str(k)) continue;
         if (count >= cap) {
             cap *= 2;
             rt_str *na = rt_alloc((size_t)cap * sizeof *na);
             memcpy(na, arr, (size_t)count * sizeof *arr);
             arr = na;
         }
-        arr[count++] = *k.v.s;
+        arr[count++] = *rt_val_str_ptr(k);
     }
     if (count > 1) qsort(arr, (size_t)count, sizeof *arr, f3_str_cmp);
     rt_list *l = rt_list_new();
@@ -296,29 +296,29 @@ rt_val rt_f3_ascii(rt_val *a, int64_t n)
 
 rt_bool rt_f3_isinstance(rt_val x, rt_val spec)
 {
-    if (spec.tag == RT_T_CLASS) {
-        if (x.tag == RT_T_OBJ && x.v.o->cls == spec.v.c) return true;
+    if (rt_val_is_class(spec)) {
+        if (rt_val_is_obj(x) && rt_val_obj_ptr(x)->cls == rt_val_class_ptr(spec)) return true;
         bool hooked;
-        if (rt_cls_ops && rt_cls_ops->check_hook(spec.v.c, "__instancecheck__", x, &hooked)) return hooked;
-        return f3_isinstance_plain(x, spec.v.c);
+        if (rt_cls_ops && rt_cls_ops->check_hook(rt_val_class_ptr(spec), "__instancecheck__", x, &hooked)) return hooked;
+        return f3_isinstance_plain(x, rt_val_class_ptr(spec));
     }
-    if (spec.tag == RT_T_TUPLE) {
-        const rt_tuple *t = spec.v.t;
+    if (rt_val_is_tuple(spec)) {
+        const rt_tuple *t = rt_val_tuple_ptr(spec);
         for (int64_t i = 0; i < t->len; i++) {
             rt_val it = t->items[i];
-            if (it.tag == RT_T_CLASS && x.tag == RT_T_OBJ && x.v.o->cls == it.v.c) return true;
+            if (rt_val_is_class(it) && rt_val_is_obj(x) && rt_val_obj_ptr(x)->cls == rt_val_class_ptr(it)) return true;
             if (rt_f3_isinstance(x, it)) return true;
         }
         return false;
     }
-    if (spec.tag == RT_T_OBJ && spec.v.o->cls == &rt_type_union) {
+    if (rt_val_is_obj(spec) && rt_val_obj_ptr(spec)->cls == &rt_type_union) {
         rt_val args = rt_val_getattr(spec, rt_name_c("__args__"));
-        if (args.tag == RT_T_TUPLE) {
-            for (int64_t i = 0; i < args.v.t->len; i++) {
-                if (args.v.t->items[i].tag != RT_T_CLASS)
+        if (rt_val_is_tuple(args)) {
+            for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) {
+                if (!rt_val_is_class(rt_val_tuple_ptr(args)->items[i]))
                     rt_fail("TypeError", "isinstance() arg 2 cannot be a parameterized generic");
             }
-            for (int64_t i = 0; i < args.v.t->len; i++) if (rt_f3_isinstance(x, args.v.t->items[i])) return true;
+            for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) if (rt_f3_isinstance(x, rt_val_tuple_ptr(args)->items[i])) return true;
             return false;
         }
     }
@@ -327,6 +327,6 @@ rt_bool rt_f3_isinstance(rt_val x, rt_val spec)
 /* the test of a class whose metaclass does not define __instancecheck__ */
 rt_bool f3_isinstance_plain(rt_val x, rt_class *c)
 {
-    rt_val t = x.tag == RT_T_BIG ? rt_val_class(&rt_type_int) : rt_val_type(x);        /* rt_val_type has no case for a big int */
-    return rt_class_is_subclass(t.v.c, c);
+    rt_val t = rt_val_is_big(x) ? rt_val_class(&rt_type_int) : rt_val_type(x);        /* rt_val_type has no case for a big int */
+    return rt_class_is_subclass(rt_val_class_ptr(t), c);
 }

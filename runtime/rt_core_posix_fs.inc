@@ -22,13 +22,13 @@ static rt_list *pfs_fork_before, *pfs_fork_child, *pfs_fork_parent;      /* the 
 /* os.fspath: str and bytes as they are, else the result of __fspath__ */
 static rt_val pfs_fspath_val(rt_val v)
 {
-    if (v.tag == RT_T_STR || v.tag == RT_T_BYTES) return v;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_str(v) || rt_val_is_bytes(v)) return v;
+    if (rt_val_is_obj(v)) {
         rt_val f = rt_val_getattr_default(v, rt_name_c("__fspath__"), rt_val_none());
-        if (f.tag != RT_T_NONE) {
+        if (!rt_val_is_none(f)) {
             rt_val r = rt_val_call(f, NULL, 0);
-            if (r.tag != RT_T_STR && r.tag != RT_T_BYTES) {
-                rt_fail_fmt("TypeError", "expected %s.__fspath__() to return str or bytes, not %s", v.v.o->cls->name, tag_name(r));
+            if (!rt_val_is_str(r) && !rt_val_is_bytes(r)) {
+                rt_fail_fmt("TypeError", "expected %s.__fspath__() to return str or bytes, not %s", rt_val_obj_ptr(v)->cls->name, tag_name(r));
             }
             return r;
         }
@@ -40,28 +40,28 @@ void pfs_get_path(rt_val v, const char *fname, const char *argname, int allow_fd
 {
     memset(out, 0, sizeof *out);
     out->orig = v;
-    if (allow_fd && (v.tag == RT_T_INT || v.tag == RT_T_BOOL)) {
+    if (allow_fd && (rt_val_is_int(v) || rt_val_is_bool(v))) {
         out->is_fd = 1;
-        out->fd = (int)v.v.i;
+        out->fd = (int)rt_val_i48(v);
         return;
     }
     rt_val s = v;
-    if (s.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(s)) {
         rt_val f = rt_val_getattr_default(s, rt_name_c("__fspath__"), rt_val_none());
-        if (f.tag != RT_T_NONE) s = pfs_fspath_val(s);
+        if (!rt_val_is_none(f)) s = pfs_fspath_val(s);
     }
-    if (s.tag != RT_T_STR && s.tag != RT_T_BYTES) {
+    if (!rt_val_is_str(s) && !rt_val_is_bytes(s)) {
         if (allow_fd) rt_fail_fmt("TypeError", "%s: %s should be string, bytes, os.PathLike or integer, not %s", fname, argname, tag_name(v));
         rt_fail_fmt("TypeError", "%s: %s should be string, bytes or os.PathLike, not %s", fname, argname, tag_name(v));
     }
-    const char *src = s.tag == RT_T_STR ? s.v.s->p : (const char *)s.v.by->p;
-    int64_t len = s.tag == RT_T_STR ? s.v.s->len : s.v.by->len;
+    const char *src = rt_val_is_str(s) ? rt_val_str_ptr(s)->p : (const char *)rt_val_bytes_ptr(s)->p;
+    int64_t len = rt_val_is_str(s) ? rt_val_str_ptr(s)->len : rt_val_bytes_ptr(s)->len;
     if (memchr(src, 0, (size_t)len)) rt_fail("ValueError", "embedded null byte");
     out->p = rt_alloc((size_t)len + 1);
     memcpy(out->p, src, (size_t)len);
     out->p[len] = 0;
     out->len = len;
-    out->is_bytes = s.tag == RT_T_BYTES;
+    out->is_bytes = rt_val_is_bytes(s);
 }
 
 static rt_val pfs_text(const char *p, int64_t n, int is_bytes)
@@ -80,8 +80,8 @@ static void pfs_argc(const char *fname, int64_t n, int64_t lo, int64_t hi)
 
 static int pfs_int_arg(rt_val v)
 {
-    if (v.tag != RT_T_INT && v.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
-    return (int)v.v.i;
+    if (!rt_val_is_int(v) && !rt_val_is_bool(v)) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
+    return (int)rt_val_i48(v);
 }
 
 /* ---------- stat_result ---------- */
@@ -132,7 +132,7 @@ static rt_val pfs_stat_val(const struct stat *st)
 
 static int pfs_dir_fd_arg(rt_val v, int *has_dfd)
 {
-    if (v.tag == RT_T_DUMMY || v.tag == RT_T_NONE) { *has_dfd = 0; return AT_FDCWD; }
+    if (rt_val_is_dummy(v) || rt_val_is_none(v)) { *has_dfd = 0; return AT_FDCWD; }
     *has_dfd = 1;
     return pfs_int_arg(v);
 }
@@ -141,7 +141,7 @@ static rt_val pfs_stat_path(rt_val *a, int64_t n, const char *fname, int follow,
 {
     int has_dfd = 0;
     int dfd = n > 1 ? pfs_dir_fd_arg(a[1], &has_dfd) : AT_FDCWD;
-    if (n > 2 && a[2].tag != RT_T_DUMMY) follow = rt_val_truthy(a[2]);
+    if (n > 2 && !rt_val_is_dummy(a[2])) follow = rt_val_truthy(a[2]);
     pfs_path path;
     pfs_get_path(a[0], fname, "path", allow_fd, &path);
     struct stat st;
@@ -249,8 +249,8 @@ typedef struct { rt_obj hdr; rt_list *entries; int64_t pos; } pfs_scan;
 
 static rt_val pfs_entry_fn(rt_val *a, int64_t n, const char *meth, rt_class *cls, pfs_entry **out)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != cls) rt_fail_fmt("TypeError", "descriptor '%s' requires a 'posix.DirEntry' object", meth);
-    *out = (pfs_entry *)a[0].v.o;
+    if (n < 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != cls) rt_fail_fmt("TypeError", "descriptor '%s' requires a 'posix.DirEntry' object", meth);
+    *out = (pfs_entry *)rt_val_obj_ptr(a[0]);
     return a[0];
 }
 
@@ -270,7 +270,7 @@ static rt_val pfs_entry_test(rt_val *a, int64_t n, const char *meth, int dt_want
     pfs_entry *e;
     rt_val self = pfs_entry_fn(a, n, meth, &pfs_entry_class, &e);
     pfs_argc(meth, n - 1, 0, 1);
-    int follow = (n > 1 && a[1].tag != RT_T_DUMMY) ? rt_val_truthy(a[1]) : 1;
+    int follow = (n > 1 && !rt_val_is_dummy(a[1])) ? rt_val_truthy(a[1]) : 1;
     if (symlink_test) follow = 0;
     if (e->d_type != DT_UNKNOWN && !(e->d_type == DT_LNK && follow)) return rt_val_bool(e->d_type == dt_want);
     struct stat st;
@@ -291,7 +291,7 @@ static rt_val pfs_entry_stat(rt_val *a, int64_t n)
     pfs_entry *e;
     rt_val self = pfs_entry_fn(a, n, "stat", &pfs_entry_class, &e);
     pfs_argc("stat", n - 1, 0, 1);
-    return pfs_entry_stat_val(e, self, (n > 1 && a[1].tag != RT_T_DUMMY) ? rt_val_truthy(a[1]) : 1);
+    return pfs_entry_stat_val(e, self, (n > 1 && !rt_val_is_dummy(a[1])) ? rt_val_truthy(a[1]) : 1);
 }
 
 static rt_val pfs_entry_inode(rt_val *a, int64_t n)
@@ -321,7 +321,7 @@ static rt_val pfs_entry_repr(rt_val *a, int64_t n)
 }
 
 #define PFS_FUNC(var, cfn, qual) static rt_func var = { .fn = cfn, .name = qual, .nparams = -1 }
-#define PFS_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define PFS_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 static const char *const pfs_follow_pnames[] = { "self", "follow_symlinks" };
 static const uint8_t pfs_follow_kwdef[1] = { 1 };
 static const rt_sig pfs_follow_sig = { .nposonly = 1, .nkwonly = 1, .kwhasdef = pfs_follow_kwdef };
@@ -342,8 +342,8 @@ static rt_class pfs_scan_class;
 
 static pfs_scan *pfs_scan_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &pfs_scan_class) rt_fail_fmt("TypeError", "descriptor '%s' requires a 'posix.ScandirIterator' object", meth);
-    return (pfs_scan *)a[0].v.o;
+    if (n < 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &pfs_scan_class) rt_fail_fmt("TypeError", "descriptor '%s' requires a 'posix.ScandirIterator' object", meth);
+    return (pfs_scan *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val pfs_scan_iter(rt_val *a, int64_t n) { pfs_scan_self(a, n, "__iter__"); return a[0]; }
@@ -377,7 +377,7 @@ static rt_val posix_scandir(rt_val *a, int64_t n)
 {
     pfs_argc("scandir", n, 0, 1);
     pfs_path path;
-    if (n == 0 || a[0].tag == RT_T_NONE) pfs_get_path(rt_val_str(make_str(".", 1)), "scandir", "path", 0, &path);
+    if (n == 0 || rt_val_is_none(a[0])) pfs_get_path(rt_val_str(make_str(".", 1)), "scandir", "path", 0, &path);
     else pfs_get_path(a[0], "scandir", "path", 1, &path);
     DIR *d = NULL;
     if (path.is_fd) {
@@ -442,10 +442,10 @@ static rt_val posix_fork(rt_val *a, int64_t n)
 
 static char **pfs_argv(rt_val v, const char *fname)
 {
-    if (v.tag != RT_T_LIST && v.tag != RT_T_TUPLE) rt_fail_fmt("TypeError", "%s() arg 2 must be tuple or list", fname);
-    int64_t len = v.tag == RT_T_LIST ? v.v.l->len : v.v.t->len;
-    if (v.tag == RT_T_LIST && v.v.l->kind != RT_LIST_VAL) rt_list_box(v.v.l);
-    const rt_val *items = v.tag == RT_T_LIST ? v.v.l->u.v : v.v.t->items;
+    if (!rt_val_is_list(v) && !rt_val_is_tuple(v)) rt_fail_fmt("TypeError", "%s() arg 2 must be tuple or list", fname);
+    int64_t len = rt_val_is_list(v) ? rt_val_list_ptr(v)->len : rt_val_tuple_ptr(v)->len;
+    if (rt_val_is_list(v) && rt_val_list_ptr(v)->kind != RT_LIST_VAL) rt_list_box(rt_val_list_ptr(v));
+    const rt_val *items = rt_val_is_list(v) ? rt_val_list_ptr(v)->u.v : rt_val_tuple_ptr(v)->items;
     if (len < 1) rt_fail_fmt("ValueError", "%s() arg 2 must not be empty", fname);
     char **argv = rt_alloc((size_t)(len + 1) * sizeof *argv);
     for (int64_t i = 0; i < len; i++) {
@@ -474,13 +474,13 @@ static rt_val posix_execve(rt_val *a, int64_t n)
     pfs_path path;
     pfs_get_path(a[0], "execve", "path", 0, &path);
     char **argv = pfs_argv(a[1], "execve");
-    if (a[2].tag != RT_T_DICT) rt_fail("TypeError", "execve: environment must be a mapping object");
-    rt_dict *d = a[2].v.d;
+    if (!rt_val_is_dict(a[2])) rt_fail("TypeError", "execve: environment must be a mapping object");
+    rt_dict *d = rt_val_dict_ptr(a[2]);
     char **envp = rt_alloc((size_t)(d->len + 1) * sizeof *envp);
     int64_t k = 0;
     for (int64_t i = 0; i < d->nent; i++) {
         const rt_dict_entry *e = &d->ent[i];
-        if (e->key.tag == RT_T_DUMMY) continue;
+        if (rt_val_is_dummy(e->key)) continue;
         pfs_path key, val;
         pfs_get_path(e->key, "execve", "environment key", 0, &key);
         pfs_get_path(e->value, "execve", "environment value", 0, &val);
@@ -566,7 +566,7 @@ static rt_val posix_open(rt_val *a, int64_t n)
     pfs_path p;
     pfs_get_path(a[0], "open", "path", 0, &p);
     int flags = pfs_int_arg(a[1]);
-    int mode = (n > 2 && a[2].tag != RT_T_DUMMY) ? pfs_int_arg(a[2]) : 0777;
+    int mode = (n > 2 && !rt_val_is_dummy(a[2])) ? pfs_int_arg(a[2]) : 0777;
     int fd;
     do {
         fd = has_dfd ? openat(dfd, p.p, flags | O_CLOEXEC, mode) : open(p.p, flags | O_CLOEXEC, mode);
@@ -584,9 +584,9 @@ static rt_val posix_read(rt_val *a, int64_t n)
 {
     pfs_argc("read", n, 2, 2);
     int fd = pfs_int_arg(a[0]);
-    if (a[1].tag != RT_T_INT && a[1].tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
-    if (a[1].v.i < 0) pfs_error(EINVAL, rt_val_none(), rt_val_none());
-    size_t len = (size_t)a[1].v.i;
+    if (!rt_val_is_int(a[1]) && !rt_val_is_bool(a[1])) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[1]));
+    if (rt_val_i48(a[1]) < 0) pfs_error(EINVAL, rt_val_none(), rt_val_none());
+    size_t len = (size_t)rt_val_i48(a[1]);
     char *buf = rt_alloc(len ? len : 1);
     ssize_t got;
     do {
@@ -600,11 +600,11 @@ static rt_val posix_write(rt_val *a, int64_t n)
     pfs_argc("write", n, 2, 2);
     int fd = pfs_int_arg(a[0]);
     if (!RT_BYTESLIKE_P(a[1])) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[1]));
-    const unsigned char *ptr = a[1].v.by->p;
-    int64_t blen = a[1].v.by->len;
+    const unsigned char *ptr = rt_val_bytes_ptr(a[1])->p;
+    int64_t blen = rt_val_bytes_ptr(a[1])->len;
     if (by_strided(a[1])) {
         unsigned char *tmp = blen > 0 ? (unsigned char *)rt_alloc_atomic((size_t)blen) : NULL;
-        for (int64_t i = 0; i < blen; i++) tmp[i] = a[1].v.by->p[i * a[1].v.by->stride];
+        for (int64_t i = 0; i < blen; i++) tmp[i] = rt_val_bytes_ptr(a[1])->p[i * rt_val_bytes_ptr(a[1])->stride];
         ptr = tmp;
     }
     ssize_t put;
@@ -654,7 +654,7 @@ static rt_val posix_listdir(rt_val *a, int64_t n)
 {
     pfs_argc("listdir", n, 0, 1);
     pfs_path p;
-    if (n == 0 || a[0].tag == RT_T_NONE) { p.p = "."; p.is_bytes = false; p.orig = cstr_val("."); }
+    if (n == 0 || rt_val_is_none(a[0])) { p.p = "."; p.is_bytes = false; p.orig = cstr_val("."); }
     else pfs_get_path(a[0], "listdir", "path", 0, &p);
     DIR *d = opendir(p.p);
     if (!d) pfs_error(errno, p.orig, rt_val_none());
@@ -669,7 +669,7 @@ static rt_val posix_listdir(rt_val *a, int64_t n)
     return rt_val_list(out);
 }
 static const char *const pfs_open_pnames[] = { "path", "flags", "mode", "dir_fd" };
-static rt_val pfs_open_dflts[1] = { { RT_T_INT, { 0777 } } };
+static rt_val pfs_open_dflts[1] = { RT_VAL_INT_INIT(0777) };
 static const uint8_t pfs_open_kwdef[1] = { 1 };
 static const rt_sig pfs_open_sig = { .nposonly = 0, .nkwonly = 1, .kwhasdef = pfs_open_kwdef };
 static rt_func posixf_open = { .fn = posix_open, .name = "open", .nparams = 3, .ndefaults = 1, .defaults = pfs_open_dflts, .pnames = pfs_open_pnames, .sig = &pfs_open_sig };
@@ -689,7 +689,7 @@ static rt_class pfs_terminal_size_class;
 static rt_val pfs_ts_init(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "os.terminal_size() takes 1 argument (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_terminal_size_class))
+    if (!rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &pfs_terminal_size_class))
         rt_fail("TypeError", "descriptor '__init__' requires an 'os.terminal_size' object");
     rt_iter it = rt_val_iter(a[1]);
     rt_val item;
@@ -700,20 +700,20 @@ static rt_val pfs_ts_init(rt_val *a, int64_t n)
         cnt++;
     }
     if (cnt != 2) rt_fail_fmt("TypeError", "os.terminal_size() takes a 2-sequence (%lld-sequence given)", (long long)cnt);
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
     po->payload = rt_val_tuple(rt_tuple_from(2, vals));
-    pfs_put(a[0].v.o, "columns", vals[0]);
-    pfs_put(a[0].v.o, "lines", vals[1]);
+    pfs_put(rt_val_obj_ptr(a[0]), "columns", vals[0]);
+    pfs_put(rt_val_obj_ptr(a[0]), "lines", vals[1]);
     return rt_val_none();
 }
 
 static rt_val pfs_ts_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_terminal_size_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &pfs_terminal_size_class))
         rt_fail("TypeError", "descriptor '__repr__' requires an 'os.terminal_size' object");
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
-    rt_val c = po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 2 ? po->payload.v.t->items[0] : rt_val_int(0);
-    rt_val l = po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 2 ? po->payload.v.t->items[1] : rt_val_int(0);
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
+    rt_val c = rt_val_is_tuple(po->payload) && rt_val_tuple_ptr(po->payload)->len >= 2 ? rt_val_tuple_ptr(po->payload)->items[0] : rt_val_int(0);
+    rt_val l = rt_val_is_tuple(po->payload) && rt_val_tuple_ptr(po->payload)->len >= 2 ? rt_val_tuple_ptr(po->payload)->items[1] : rt_val_int(0);
     rt_str cr = rt_val_repr(c);
     rt_str lr = rt_val_repr(l);
     size_t mark = g_sb.len;
@@ -746,7 +746,7 @@ static rt_class pfs_uname_result_class;
 static rt_val pfs_uname_init(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "posix.uname_result() takes 1 argument (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_uname_result_class))
+    if (!rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &pfs_uname_result_class))
         rt_fail("TypeError", "descriptor '__init__' requires a 'posix.uname_result' object");
     rt_iter it = rt_val_iter(a[1]);
     rt_val item, vals[5];
@@ -756,29 +756,29 @@ static rt_val pfs_uname_init(rt_val *a, int64_t n)
         cnt++;
     }
     if (cnt != 5) rt_fail_fmt("TypeError", "posix.uname_result() takes a 5-sequence (%lld-sequence given)", (long long)cnt);
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
     po->payload = rt_val_tuple(rt_tuple_from(5, vals));
-    pfs_put(a[0].v.o, "sysname", vals[0]);
-    pfs_put(a[0].v.o, "nodename", vals[1]);
-    pfs_put(a[0].v.o, "release", vals[2]);
-    pfs_put(a[0].v.o, "version", vals[3]);
-    pfs_put(a[0].v.o, "machine", vals[4]);
+    pfs_put(rt_val_obj_ptr(a[0]), "sysname", vals[0]);
+    pfs_put(rt_val_obj_ptr(a[0]), "nodename", vals[1]);
+    pfs_put(rt_val_obj_ptr(a[0]), "release", vals[2]);
+    pfs_put(rt_val_obj_ptr(a[0]), "version", vals[3]);
+    pfs_put(rt_val_obj_ptr(a[0]), "machine", vals[4]);
     return rt_val_none();
 }
 
 static rt_val pfs_uname_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &pfs_uname_result_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &pfs_uname_result_class))
         rt_fail("TypeError", "descriptor '__repr__' requires a 'posix.uname_result' object");
     static const char *const fnames[5] = { "sysname", "nodename", "release", "version", "machine" };
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
     size_t mark = g_sb.len;
     sb_puts("posix.uname_result(");
     for (int i = 0; i < 5; i++) {
         if (i > 0) sb_puts(", ");
         sb_puts(fnames[i]);
         sb_putc('=');
-        rt_val fv = (po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 5) ? po->payload.v.t->items[i] : sys_cstr("");
+        rt_val fv = (rt_val_is_tuple(po->payload) && rt_val_tuple_ptr(po->payload)->len >= 5) ? rt_val_tuple_ptr(po->payload)->items[i] : sys_cstr("");
         rt_str fr = rt_val_repr(fv);
         sb_put(fr.p, (size_t)fr.len);
     }

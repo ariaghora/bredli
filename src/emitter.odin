@@ -54,7 +54,8 @@ em_use_native_mod :: proc(name: string) {
 EM_CHECK_NUM_HELPER :: `/* a Value stored into a number slot: it must be a number whose tag the slot allows (mask bits as NUM_INT 1, NUM_FLOAT 2, NUM_BOOL 4) */
 static rt_num em_check_num(rt_val v, unsigned mask) {
     rt_num n = rt_val_as_num(v);
-    if (((1u << (n.tag == RT_T_BIG ? 0u : (unsigned)n.tag)) & mask) == 0) {
+    uint8_t tg = rt_val_tag(n);
+    if (((1u << (tg == RT_T_BIG ? 0u : (unsigned)tg)) & mask) == 0) {
         rt_fail("TypeError", "a number of another type than the annotation allows");
     }
     return n;
@@ -1094,7 +1095,7 @@ em_i64_val :: proc(v: string, t: Type_Id) -> string {
 	if strings.has_prefix(v, "rt_pi(") && strings.has_suffix(v, ")") {
 		return fmt.tprintf("(%s)", v[6:len(v) - 1])
 	}
-	return fmt.tprintf("(%s).v.i", v)
+	return fmt.tprintf("rt_val_i64(%s)", v)
 }
 
 em_int_from :: proc(v: string, t: Type_Id, r := IR_TOP) -> string {
@@ -1109,7 +1110,7 @@ em_int_from :: proc(v: string, t: Type_Id, r := IR_TOP) -> string {
 	case .Num:
 		return fmt.tprintf("rt_num_to_int(%s)", v)
 	case .Value:
-		return fmt.tprintf("(%s.tag == RT_T_BOOL ? %s.v.i : rt_val_as_int(%s))", v, v, v)
+		return fmt.tprintf("(rt_val_is_bool(%s) ? rt_val_i48(%s) : rt_val_as_int(%s))", v, v, v)
 	}
 	em_internal(0, "an index or count that is not an int")
 }
@@ -1121,15 +1122,15 @@ em_zero :: proc(t: Type_Id) -> string {
 	case .Bool:
 		return "false"
 	case .Int:
-		return "{ RT_T_INT, { 0 } }"
+		return "{ 0 }"
 	case .Float:
 		return "0.0"
 	case .Str:
 		return "{ 0, 0 }"
 	case .Num:
-		return "{ RT_NUM_INT, { 0 } }"
+		return "{ 0 }"
 	case .Value:
-		return "{ RT_T_NONE, { 0 } }"
+		return "{ RT_VAL_NONE_BITS }"
 	case .List, .Dict, .Tuple, .Instance, .Class_Obj:
 		return "NULL"
 	}
@@ -2350,7 +2351,7 @@ em_loop_open :: proc(it: u32) -> Em_Loop {
 		em_tmp += 1
 		rn := fmt.tprintf("t%d", em_tmp)
 		if all_i64 {
-			em_ln("rt_int ", rn, "a = (", start, ").v.i, ", rn, "b = (", stop, ").v.i, ", rn, "c = (", step, ").v.i;")
+			em_ln("rt_int ", rn, "a = rt_val_i64(", start, "), ", rn, "b = rt_val_i64(", stop, "), ", rn, "c = rt_val_i64(", step, ");")
 			em_ln("uint64_t ", rn, "len = rt_range_len(", rn, "a, ", rn, "b, ", rn, "c);")
 			em_tmp += 1
 			k := fmt.tprintf("t%d", em_tmp)
@@ -2360,10 +2361,10 @@ em_loop_open :: proc(it: u32) -> Em_Loop {
 		}
 		em_ln("rt_pint ", rn, "a = ", start, ", ", rn, "b = ", stop, ", ", rn, "c = ", step, ";")
 		em_ln("uint64_t ", rn, "len = rt_rng_len(", rn, "a, ", rn, "b, ", rn, "c);")
-		em_ln("int ", rn, "big = (", rn, "a.tag | ", rn, "b.tag | ", rn, "c.tag) != 0;")
+		em_ln("int ", rn, "big = !rt_val_all_int3(", rn, "a, ", rn, "b, ", rn, "c);")
 		em_tmp += 1
 		k := fmt.tprintf("t%d", em_tmp)
-		fast := fmt.tprintf("rt_pi(rt_range_at(%sa.v.i, %sc.v.i, %s))", rn, rn, k)
+		fast := fmt.tprintf("rt_val_int_inline(rt_range_at(rt_val_i48(%sa), rt_val_i48(%sc), %s))", rn, rn, k)
 		big := fmt.tprintf("rt_rng_big_at(%sa, %sc, %s)", rn, rn, k)
 		cond := fmt.tprintf("(%sbig ? %s : %s)", rn, big, fast)
 		for i in 0 ..< len(em_range_loops) {
@@ -2504,11 +2505,11 @@ em_comprehension :: proc(n: Node) -> string {
 	} else {
 		elem := em_lower(n.a)
 		if is_set {
-			em_ln("rt_set_add(", res, ".v.st, ", em_box(elem, nodes[n.a].type), ");")
+			em_ln("rt_set_add(rt_val_set_ptr(", res, "), ", em_box(elem, nodes[n.a].type), ");")
 		} else {
 			et := nodes[n.a].type
 			if et == TY_INT && ir_is_i64(ir_range_of(n.a)) {
-				em_ln("rt_list_append_i64(", res, ", (", elem, ").v.i);")
+				em_ln("rt_list_append_i64(", res, ", rt_val_i64(", elem, "));")
 			} else {
 				em_ln("rt_list_append(", res, ", ", em_box(elem, et), ");")
 			}
@@ -2553,10 +2554,10 @@ em_set_display :: proc(n: Node, iterated: bool) -> string {
 			if nodes[item].kind == .Starred {
 				operand := nodes[item].a
 				v := em_lower(operand)
-				em_ln("rt_set_update(", s, ".v.st, ", em_box(v, nodes[operand].type), ");")
+				em_ln("rt_set_update(rt_val_set_ptr(", s, "), ", em_box(v, nodes[operand].type), ");")
 			} else {
 				v := em_lower(item)
-				em_ln("rt_set_add(", s, ".v.st, ", em_box(v, nodes[item].type), ");")
+				em_ln("rt_set_add(rt_val_set_ptr(", s, "), ", em_box(v, nodes[item].type), ");")
 			}
 		}
 		return s
@@ -3096,10 +3097,10 @@ em_compare_expr :: proc(op: Op, a: string, at: Type_Id, b: string, bt: Type_Id, 
 		if ak == .None && bk == .None {
 			test = "true"
 		} else if ak == .None && bk == .Value {
-			test = fmt.tprintf("(%s.tag == RT_T_NONE)", b)
+			test = fmt.tprintf("rt_val_is_none(%s)", b)
 			runtime = true
 		} else if bk == .None && ak == .Value {
-			test = fmt.tprintf("(%s.tag == RT_T_NONE)", a)
+			test = fmt.tprintf("rt_val_is_none(%s)", a)
 			runtime = true
 		}
 		if runtime {
@@ -3522,7 +3523,7 @@ em_call :: proc(n: Node) -> string {
 		return em_temp(TY_VALUE, fmt.tprintf("rt_closure_new(%s, %s, %s, %s)", em_box(f, nodes[args[0]].type), em_box(env, nodes[args[1]].type),
 			em_box(dflt, nodes[args[2]].type), emf_c_lit(intern_get(nodes[args[3]].a))))
 	case .Cell:
-		return em_temp(TY_LIST, "rt_cell_new().v.l")
+		return em_temp(TY_LIST, "rt_val_list_ptr(rt_cell_new())")
 	case .Property:
 		vals: [4]string
 		for i in 0 ..< 4 {
@@ -3781,7 +3782,7 @@ em_method_call :: proc(n: Node) -> string {
 			if rk == .List && len(args) == 1 {
 				at := nodes[args[0]].type
 				if at == TY_INT && ir_is_i64(ir_range_of(args[0])) {
-					em_ln("rt_list_append_i64(", recv, ", (", atoms[0], ").v.i);")
+					em_ln("rt_list_append_i64(", recv, ", rt_val_i64(", atoms[0], "));")
 				} else {
 					em_ln("rt_list_append(", recv, ", ", em_box(atoms[0], at), ");")
 				}
@@ -3927,7 +3928,7 @@ em_print :: proc(n: Node) -> string {
 					def_s := "RT_STR(\" \")" if is_sep else "RT_STR(\"\\n\")"
 					knm := "sep" if is_sep else "end"
 					t := em_temp(TY_STR, def_s)
-					em_ln("if ((", v, ").tag == RT_T_STR) ", t, " = *(", v, ").v.s; else if ((", v, ").tag != RT_T_NONE) rt_fail(\"TypeError\", \"", knm, " must be None or a string\");")
+					em_ln("if (rt_val_is_str(", v, ")) ", t, " = *rt_val_str_ptr(", v, "); else if (!rt_val_is_none(", v, ")) rt_fail(\"TypeError\", \"", knm, " must be None or a string\");")
 					if is_sep {
 						psep = t
 					} else {
@@ -3960,7 +3961,7 @@ em_print :: proc(n: Node) -> string {
 			def_s := "RT_STR(\" \")" if is_sep else "RT_STR(\"\\n\")"
 			knm := "sep" if is_sep else "end"
 			t := em_temp(TY_STR, def_s)
-			em_ln("if ((", v, ").tag == RT_T_STR) ", t, " = *(", v, ").v.s; else if ((", v, ").tag != RT_T_NONE) rt_fail(\"TypeError\", \"", knm, " must be None or a string\");")
+			em_ln("if (rt_val_is_str(", v, ")) ", t, " = *rt_val_str_ptr(", v, "); else if (!rt_val_is_none(", v, ")) rt_fail(\"TypeError\", \"", knm, " must be None or a string\");")
 			if is_sep {
 				sep = t
 			} else {
@@ -4548,20 +4549,20 @@ em_aug_update :: proc(n: Node, cur: string, ct: Type_Id, v: string, vt: Type_Id)
 	if (n.op == .Add || (n.op == .Mul && repeat_ok)) && ck == .Value {
 		if n.op == .Add {
 			if vt == TY_INT || vt == TY_VALUE || vt == TY_NUM {
-				em_ln("if ((", cur, ".tag | ", v, ".tag) == 0) {")
+				em_ln("if (rt_val_both_int(", cur, ", ", v, ")) {")
 				em_ind += 1
 				em_ln(cur, " = ", em_ifn("rt_iadd"), "(", cur, ", ", v, ");")
 				em_ind -= 1
-				em_ln("} else if (", cur, ".tag == RT_T_LIST) {")
+				em_ln("} else if (rt_val_is_list(", cur, ")) {")
 			} else {
-				em_ln("if (", cur, ".tag == RT_T_LIST) {")
+				em_ln("if (rt_val_is_list(", cur, ")) {")
 			}
 			em_ind += 1
-			em_ln("rt_list_extend(", cur, ".v.l, ", em_box(v, vt), ");")
+			em_ln("rt_list_extend(rt_val_list_ptr(", cur, "), ", em_box(v, vt), ");")
 		} else {
-			em_ln("if (", cur, ".tag == RT_T_LIST) {")
+			em_ln("if (rt_val_is_list(", cur, ")) {")
 			em_ind += 1
-			em_aug_repeat(fmt.tprintf("%s.v.l", cur), v, vt)
+			em_aug_repeat(fmt.tprintf("rt_val_list_ptr(%s)", cur), v, vt)
 		}
 		em_ind -= 1
 		em_ln("} else {")
@@ -4807,11 +4808,11 @@ emc_cast_def :: proc(cid: u32) -> string {
 	return strings.concatenate(
 		{
 			"static ", st, " *cls_", cls, "_cast(rt_val v) {\n",
-			"    if (v.tag != RT_T_OBJ || v.v.o->cls != &cls_", cls, "_desc) {\n",
+			"    if (!rt_val_is_obj(v) || rt_val_obj_ptr(v)->cls != &cls_", cls, "_desc) {\n",
 			"        rt_str got = rt_val_type_name(v);\n",
 			"        rt_fail_fmt(\"TypeError\", \"expected ", intern_get(ci.display_name), ", got %.*s\", (int)got.len, got.p);\n",
 			"    }\n",
-			"    return (", st, " *)v.v.o;\n",
+			"    return (", st, " *)rt_val_obj_ptr(v);\n",
 			"}\n",
 		},
 		context.temp_allocator,

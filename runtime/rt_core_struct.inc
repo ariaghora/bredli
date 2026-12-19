@@ -188,7 +188,7 @@ static uint64_t st_get_u(const unsigned char *src, int64_t nbytes, int le)
 
 static rt_val st_to_intlike(rt_val v)
 {
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT)) {
             return v;
         }
@@ -207,7 +207,7 @@ static rt_val st_to_intlike(rt_val v)
 
 static int64_t st_as_offset(rt_val v)
 {
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT)) {
             /* unwrapped int subclass */
         } else {
@@ -222,18 +222,19 @@ static int64_t st_as_offset(rt_val v)
             }
         }
     }
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+    rt_int out;
+    if (rt_big_to_i64(v, &out)) return out;
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
 }
 
 static int64_t st_as_signed(rt_val v, int64_t lo, int64_t hi, char code)
 {
     v = st_to_intlike(v);
-    if (v.tag == RT_T_BIG) {
+    int64_t x;
+    if (!rt_big_to_i64(v, &x)) {
         st_error_fmt("'%c' format requires %lld <= number <= %lld", code, (long long)lo, (long long)hi);
     }
-    int64_t x = v.v.i;
     if (x < lo || x > hi) {
         st_error_fmt("'%c' format requires %lld <= number <= %lld", code, (long long)lo, (long long)hi);
     }
@@ -243,15 +244,15 @@ static int64_t st_as_signed(rt_val v, int64_t lo, int64_t hi, char code)
 static uint64_t st_as_unsigned(rt_val v, uint64_t hi, char code)
 {
     v = st_to_intlike(v);
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-        if (v.v.i < 0 || (uint64_t)v.v.i > hi) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+        if (rt_val_i48(v) < 0 || (uint64_t)rt_val_i48(v) > hi) {
             st_error_fmt("'%c' format requires 0 <= number <= %llu", code, (unsigned long long)hi);
         }
-        return (uint64_t)v.v.i;
+        return (uint64_t)rt_val_i48(v);
     }
     /* RT_T_BIG */
-    if (!v.v.bg->neg && v.v.bg->n <= 2) {
-        uint64_t u = (uint64_t)v.v.bg->d[0] | (v.v.bg->n == 2 ? ((uint64_t)v.v.bg->d[1] << 32) : UINT64_C(0));
+    if (!rt_val_big_ptr(v)->neg && rt_val_big_ptr(v)->n <= 2) {
+        uint64_t u = (uint64_t)rt_val_big_ptr(v)->d[0] | (rt_val_big_ptr(v)->n == 2 ? ((uint64_t)rt_val_big_ptr(v)->d[1] << 32) : UINT64_C(0));
         if (u <= hi) return u;
     }
     st_error_fmt("'%c' format requires 0 <= number <= %llu", code, (unsigned long long)hi);
@@ -273,23 +274,23 @@ static double st_big_to_double_safe(rt_val v)
 
 static double st_as_double(rt_val v)
 {
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (double)v.v.i;
-    if (v.tag == RT_T_BIG) return st_big_to_double_safe(v);
-    if (v.tag == RT_T_OBJ) {
-        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_FLOAT)) return v.v.f;
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (double)rt_val_i48(v);
+    if (rt_val_is_big(v)) return st_big_to_double_safe(v);
+    if (rt_val_is_obj(v)) {
+        if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_FLOAT)) return rt_val_flt(v);
         if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT)) {
-            return v.tag == RT_T_BIG ? st_big_to_double_safe(v) : (double)v.v.i;
+            return rt_val_is_big(v) ? st_big_to_double_safe(v) : (double)rt_val_i48(v);
         }
         rt_val r;
         if (rt_obj_special(v, "__float__", NULL, 0, &r)) {
-            if (r.tag == RT_T_FLOAT) return r.v.f;
-            if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_FLOAT)) return r.v.f;
+            if (rt_val_is_float(r)) return rt_val_flt(r);
+            if (rt_val_is_obj(r) && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_FLOAT)) return rt_val_flt(r);
             rt_fail_fmt("TypeError", "%s.__float__() must return a float, not %s", tag_name(v), tag_name(r));
         }
         if (rt_obj_special(v, "__index__", NULL, 0, &r)) {
-            if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) return (double)r.v.i;
-            if (r.tag == RT_T_BIG) return st_big_to_double_safe(r);
+            if (rt_val_is_int(r) || rt_val_is_bool(r)) return (double)rt_val_i48(r);
+            if (rt_val_is_big(r)) return st_big_to_double_safe(r);
             rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(r));
         }
     }
@@ -298,27 +299,27 @@ static double st_as_double(rt_val v)
 
 static void st_as_complex(rt_val v, double *re_out, double *im_out)
 {
-    if (v.tag == RT_T_COMPLEX) {
-        *re_out = v.v.cx->re;
-        *im_out = v.v.cx->im;
+    if (rt_val_is_complex(v)) {
+        *re_out = rt_val_complex_ptr(v)->re;
+        *im_out = rt_val_complex_ptr(v)->im;
         return;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&v, RT_T_COMPLEX)) {
-            *re_out = v.v.cx->re;
-            *im_out = v.v.cx->im;
+            *re_out = rt_val_complex_ptr(v)->re;
+            *im_out = rt_val_complex_ptr(v)->im;
             return;
         }
         rt_val r;
         if (rt_obj_special(v, "__complex__", NULL, 0, &r)) {
-            if (r.tag == RT_T_COMPLEX) {
-                *re_out = r.v.cx->re;
-                *im_out = r.v.cx->im;
+            if (rt_val_is_complex(r)) {
+                *re_out = rt_val_complex_ptr(r)->re;
+                *im_out = rt_val_complex_ptr(r)->im;
                 return;
             }
-            if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_COMPLEX)) {
-                *re_out = r.v.cx->re;
-                *im_out = r.v.cx->im;
+            if (rt_val_is_obj(r) && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_COMPLEX)) {
+                *re_out = rt_val_complex_ptr(r)->re;
+                *im_out = rt_val_complex_ptr(r)->im;
                 return;
             }
             rt_fail_fmt("TypeError", "__complex__ returned non-complex (type %s)", tag_name(r));
@@ -403,17 +404,17 @@ static rt_str st_extract_fmt(rt_val fmt_v)
     const char *raw = NULL;
     int64_t raw_len = 0;
     rt_val u = fmt_v;
-    if (u.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_obj(u) && rt_cls_ops) {
         if (!rt_cls_ops->pl_unwrap_tag(&u, RT_T_STR)) {
             rt_cls_ops->pl_unwrap_tag(&u, RT_T_BYTES);
         }
     }
-    if (u.tag == RT_T_STR) {
-        raw = u.v.s->p;
-        raw_len = u.v.s->len;
-    } else if (u.tag == RT_T_BYTES) {
-        raw = (const char *)u.v.by->p;
-        raw_len = u.v.by->len;
+    if (rt_val_is_str(u)) {
+        raw = rt_val_str_ptr(u)->p;
+        raw_len = rt_val_str_ptr(u)->len;
+    } else if (rt_val_is_bytes(u)) {
+        raw = (const char *)rt_val_bytes_ptr(u)->p;
+        raw_len = rt_val_bytes_ptr(u)->len;
     } else {
         rt_fail_fmt("TypeError", "Struct() argument 1 must be a str or bytes object, not %s", tag_name(fmt_v));
     }
@@ -534,7 +535,7 @@ static rt_struct_obj *st_get_cached(rt_val fmt_v)
     if (!st_cache) st_cache = rt_dict_new();
     rt_val found;
     if (rt_dict_lookup(st_cache, key, &found)) {
-        return (rt_struct_obj *)found.v.o;
+        return (rt_struct_obj *)rt_val_obj_ptr(found);
     }
 
     rt_struct_obj *s = (rt_struct_obj *)rt_obj_new(&st_struct_class, sizeof(rt_struct_obj));
@@ -552,16 +553,16 @@ static rt_struct_obj *st_get_cached(rt_val fmt_v)
 static void st_pack_one_bytes(unsigned char *dst, rt_val v, int64_t count, char code)
 {
     rt_val u = v;
-    if (u.tag == RT_T_OBJ && rt_cls_ops) {
+    if (rt_val_is_obj(u) && rt_cls_ops) {
         if (!rt_cls_ops->pl_unwrap_tag(&u, RT_T_BYTES)) {
             rt_cls_ops->pl_unwrap_tag(&u, RT_T_BYTEARRAY);
         }
     }
-    if (u.tag != RT_T_BYTES && u.tag != RT_T_BYTEARRAY) {
+    if (!rt_val_is_bytes(u) && !rt_val_is_bytearray(u)) {
         st_error("argument for 's' must be a bytes object");
     }
-    const unsigned char *src = u.v.by->p;
-    int64_t slen = u.v.by->len;
+    const unsigned char *src = rt_val_bytes_ptr(u)->p;
+    int64_t slen = rt_val_bytes_ptr(u)->len;
 
     if (code == 's') {
         int64_t copy_n = slen < count ? slen : count;
@@ -607,11 +608,11 @@ static void st_pack_buf(const rt_struct_obj *s, unsigned char *out, rt_val *vals
         case 'c':
             for (int64_t k = 0; k < e->count; k++) {
                 rt_val v = vals[arg_i++];
-                if (v.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_BYTES);
-                if (v.tag != RT_T_BYTES || v.v.by->len != 1) {
+                if (rt_val_is_obj(v) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_BYTES);
+                if (!rt_val_is_bytes(v) || rt_val_bytes_ptr(v)->len != 1) {
                     st_error("char format requires a bytes object of length 1");
                 }
-                dst[k] = v.v.by->p[0];
+                dst[k] = rt_val_bytes_ptr(v)->p[0];
             }
             break;
         case '?':
@@ -731,11 +732,11 @@ static rt_val st_do_pack(const rt_struct_obj *s, rt_val *vals, int64_t nvals)
 
 static rt_val st_do_pack_into(const rt_struct_obj *s, rt_val buf_v, rt_val off_v, rt_val *vals, int64_t nvals, int arg_idx)
 {
-    if (buf_v.tag != RT_T_BYTEARRAY && !(buf_v.tag == RT_T_MEMVIEW && !buf_v.v.by->ro && !by_strided(buf_v))) {
+    if (!rt_val_is_bytearray(buf_v) && !(rt_val_is_memview(buf_v) && !rt_val_bytes_ptr(buf_v)->ro && !by_strided(buf_v))) {
         rt_fail_fmt("TypeError", "pack_into() argument %d must be read-write bytes-like object, not %s", arg_idx, tag_name(buf_v));
     }
-    unsigned char *dst = buf_v.v.by->p;
-    int64_t buf_len = buf_v.v.by->len;
+    unsigned char *dst = rt_val_bytes_ptr(buf_v)->p;
+    int64_t buf_len = rt_val_bytes_ptr(buf_v)->len;
     int64_t orig_offset = st_as_offset(off_v);
     int64_t offset = orig_offset;
     if (offset < 0) offset += buf_len;
@@ -770,8 +771,8 @@ static void st_need_ro_buf(rt_val v, const unsigned char **p_out, int64_t *n_out
         rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(v));
     }
     if (by_strided(v)) by_not_contiguous();
-    *p_out = v.v.by->p;
-    *n_out = v.v.by->len;
+    *p_out = rt_val_bytes_ptr(v)->p;
+    *n_out = rt_val_bytes_ptr(v)->len;
 }
 
 static rt_val st_unpack_buf(const rt_struct_obj *s, const unsigned char *in)
@@ -935,10 +936,10 @@ static rt_val st_do_unpack_from(const rt_struct_obj *s, rt_val buf_v, rt_val off
 
 static rt_st_iter *st_iter_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &st_iter_class)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &st_iter_class)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_struct.unpack_iterator' object", meth);
     }
-    return (rt_st_iter *)a[0].v.o;
+    return (rt_st_iter *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val st_iter_iter(rt_val *a, int64_t n)
@@ -953,8 +954,8 @@ static rt_val st_iter_next(rt_val *a, int64_t n)
     if (!it->st || it->index >= it->buf_len) {
         rt_fail("StopIteration", "");
     }
-    const unsigned char *p = it->buf.v.by->p;
-    int64_t cur_len = it->buf.v.by->len;
+    const unsigned char *p = rt_val_bytes_ptr(it->buf)->p;
+    int64_t cur_len = rt_val_bytes_ptr(it->buf)->len;
     if (it->index + it->st->size > cur_len) {
         it->index = it->buf_len;
         rt_fail("StopIteration", "");
@@ -998,10 +999,10 @@ static rt_val st_do_iter_unpack(rt_struct_obj *s, rt_val buf_v)
 
 static rt_struct_obj *st_struct_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &st_struct_class)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &st_struct_class)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_struct.Struct' object", meth);
     }
-    return (rt_struct_obj *)a[0].v.o;
+    return (rt_struct_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val st_s_init(rt_val *a, int64_t n)
@@ -1135,7 +1136,7 @@ static rt_val st_mod_clearcache(rt_val *a, int64_t n)
 
 /* ---------- class descriptors & module registration ---------- */
 
-static rt_val st_zero_default[1] = { { RT_T_INT, { .i = 0 } } };
+static rt_val st_zero_default[1] = { RT_VAL_INT_INIT(0) };
 static const rt_sig st_pos1_sig = { .nposonly = 1, .nkwonly = 0, .varargs = 0, .varkw = 0 };
 
 static const char *const st_init_pnames[] = { "self", "format" };

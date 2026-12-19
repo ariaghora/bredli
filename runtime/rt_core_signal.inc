@@ -56,14 +56,14 @@ static void sig_ensure_init(void)
 
 static int64_t sig_to_int(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return v.v.i;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return rt_val_i48(v);
+    if (rt_val_is_obj(v)) {
         rt_val out;
-        if (obj_dunder(v, "__index__", NULL, 0, &out) && (out.tag == RT_T_INT || out.tag == RT_T_BOOL)) {
-            return out.v.i;
+        if (obj_dunder(v, "__index__", NULL, 0, &out) && (rt_val_is_int(out) || rt_val_is_bool(out))) {
+            return rt_val_i48(out);
         }
-        if (obj_dunder(v, "__int__", NULL, 0, &out) && (out.tag == RT_T_INT || out.tag == RT_T_BOOL)) {
-            return out.v.i;
+        if (obj_dunder(v, "__int__", NULL, 0, &out) && (rt_val_is_int(out) || rt_val_is_bool(out))) {
+            return rt_val_i48(out);
         }
     }
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
@@ -71,9 +71,9 @@ static int64_t sig_to_int(rt_val v)
 
 static double sig_to_double(rt_val v)
 {
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) return (double)v.v.i;
-    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) return (double)rt_val_i48(v);
+    if (rt_val_is_big(v)) return rt_big_to_double(v);
     rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(v));
 }
 
@@ -87,8 +87,8 @@ static int sig_check_num(int64_t sig)
 
 static bool sig_is_callable(rt_val v)
 {
-    if (v.tag == RT_T_FUNC || v.tag == RT_T_BOUND || v.tag == RT_T_CLASS) return true;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_func(v) || rt_val_is_bound(v) || rt_val_is_class(v)) return true;
+    if (rt_val_is_obj(v)) {
         rt_val tmp;
         return attr_lookup(v, rt_name_c("__call__"), &tmp);
     }
@@ -140,14 +140,14 @@ static rt_val sig_signal(rt_val *a, int64_t n)
 
     int is_int = 0;
     int64_t h_int = -1;
-    if (handler.tag == RT_T_INT || handler.tag == RT_T_BOOL) {
+    if (rt_val_is_int(handler) || rt_val_is_bool(handler)) {
         is_int = 1;
-        h_int = handler.v.i;
-    } else if (handler.tag == RT_T_OBJ) {
+        h_int = rt_val_i48(handler);
+    } else if (rt_val_is_obj(handler)) {
         rt_val idx;
-        if (obj_dunder(handler, "__index__", NULL, 0, &idx) && (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL)) {
+        if (obj_dunder(handler, "__index__", NULL, 0, &idx) && (rt_val_is_int(idx) || rt_val_is_bool(idx))) {
             is_int = 1;
-            h_int = idx.v.i;
+            h_int = rt_val_i48(idx);
         }
     }
 
@@ -248,7 +248,7 @@ static rt_val sig_valid_signals(rt_val *a, int64_t n)
 #if defined(__linux__)
         if (i == 32 || i == 33) continue;
 #endif
-        rt_set_add(s.v.st, rt_val_int(i));
+        rt_set_add(rt_val_set_ptr(s), rt_val_int(i));
     }
     return s;
 }
@@ -292,7 +292,7 @@ static rt_val sig_sigset_to_set(const sigset_t *set)
 {
     rt_val out = rt_set_empty(0);
     for (int i = 1; i < RT_NSIG; i++) {
-        if (sigismember(set, i) == 1) rt_set_add(out.v.st, rt_val_int(i));
+        if (sigismember(set, i) == 1) rt_set_add(rt_val_set_ptr(out), rt_val_int(i));
     }
     return out;
 }

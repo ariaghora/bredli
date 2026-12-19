@@ -233,7 +233,7 @@ rt_str rt_int_to_str(rt_int v)
     return make_str(b, fmt_int(v, b));
 }
 rt_str rt_float_to_str(rt_float v) { char b[48]; return make_str(b, fmt_float(v, b)); }
-rt_str rt_pint_to_str(rt_pint a) { return a.tag == RT_T_BIG ? rt_big_to_str_hook(a) : rt_int_to_str(a.v.i); }
+rt_str rt_pint_to_str(rt_pint a) { return rt_val_is_big(a) ? rt_big_to_str_hook(a) : rt_int_to_str(rt_val_i48(a)); }
 
 /* ---------- string -> number ---------- */
 

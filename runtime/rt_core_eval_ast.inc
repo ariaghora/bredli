@@ -179,10 +179,10 @@ static void ev_fstr_push_lit_ast(rt_list *vals, rt_str s, const EvNode *parent)
     if (s.len == 0) return;
     if (vals->len > 0) {
         rt_val last = rt_list_item(vals, vals->len - 1);
-        if (last.tag == RT_T_OBJ && last.v.o->cls == rt_ast_class(RT_AST_CONSTANT)) {
+        if (rt_val_is_obj(last) && rt_val_obj_ptr(last)->cls == rt_ast_class(RT_AST_CONSTANT)) {
             rt_val lv;
-            if (rt_obj_extra_get(last.v.o, rt_name_c("value"), &lv) && lv.tag == RT_T_STR) {
-                rt_str merged = rt_str_concat(*lv.v.s, s);
+            if (rt_obj_extra_get(rt_val_obj_ptr(last), rt_name_c("value"), &lv) && rt_val_is_str(lv)) {
+                rt_str merged = rt_str_concat(*rt_val_str_ptr(lv), s);
                 rt_ast_set_field(last, "value", rt_val_str(merged));
                 return;
             }
@@ -904,28 +904,28 @@ static rt_val ev_root_to_ast(EvNode *root, int mode)
 static int ev_ast_get_line(rt_val node)
 {
     rt_val v = rt_val_getattr_default(node, rt_name_c("lineno"), rt_val_int(1));
-    return (v.tag == RT_T_INT && v.v.i > 0) ? (int)v.v.i : 1;
+    return (rt_val_is_int(v) && rt_val_i48(v) > 0) ? (int)rt_val_i48(v) : 1;
 }
 
 static const char *ev_ast_get_cstr_req(rt_val node, const char *attr)
 {
     rt_val v = rt_val_getattr(node, rt_name_c(attr));
-    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", "expected str for AST field '%s'", attr);
-    return ev_strndup(v.v.s->p, (size_t)v.v.s->len);
+    if (!rt_val_is_str(v)) rt_fail_fmt("TypeError", "expected str for AST field '%s'", attr);
+    return ev_strndup(rt_val_str_ptr(v)->p, (size_t)rt_val_str_ptr(v)->len);
 }
 
 static const char *ev_ast_get_cstr_opt(rt_val node, const char *attr)
 {
     rt_val v = rt_val_getattr_default(node, rt_name_c(attr), rt_val_none());
-    if (v.tag == RT_T_NONE) return NULL;
-    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", "expected str or None for AST field '%s'", attr);
-    return ev_strndup(v.v.s->p, (size_t)v.v.s->len);
+    if (rt_val_is_none(v)) return NULL;
+    if (!rt_val_is_str(v)) rt_fail_fmt("TypeError", "expected str or None for AST field '%s'", attr);
+    return ev_strndup(rt_val_str_ptr(v)->p, (size_t)rt_val_str_ptr(v)->len);
 }
 
 static EvOp ev_ast_to_op(rt_val op)
 {
-    if (op.tag != RT_T_OBJ) rt_fail("TypeError", "expected AST operator node");
-    rt_class *c = op.v.o->cls;
+    if (!rt_val_is_obj(op)) rt_fail("TypeError", "expected AST operator node");
+    rt_class *c = rt_val_obj_ptr(op)->cls;
     if (c == rt_ast_class(RT_AST_ADD)) return EV_OP_ADD;
     if (c == rt_ast_class(RT_AST_SUB)) return EV_OP_SUB;
     if (c == rt_ast_class(RT_AST_MULT)) return EV_OP_MUL;
@@ -964,11 +964,11 @@ static EvNode *ev_ast_to_stmt(rt_val v);
 static EvNode *ev_ast_list_to_suite(rt_val lst, int line)
 {
     EvNode *su = ev_node(EV_N_SUITE, line);
-    if (lst.tag != RT_T_LIST || lst.v.l->len == 0) return su;
-    int len = (int)lst.v.l->len;
+    if (!rt_val_is_list(lst) || rt_val_list_ptr(lst)->len == 0) return su;
+    int len = (int)rt_val_list_ptr(lst)->len;
     EvNode **items = (EvNode **)rt_alloc((size_t)len * sizeof(EvNode *));
     for (int i = 0; i < len; i++) {
-        items[i] = ev_ast_to_stmt(rt_list_item(lst.v.l, i));
+        items[i] = ev_ast_to_stmt(rt_list_item(rt_val_list_ptr(lst), i));
     }
     su->u.seq.items = items;
     su->u.seq.len = len;
@@ -990,13 +990,13 @@ static EvParams ev_ast_to_params(rt_val av)
     rt_val kwarg = rt_val_getattr_default(av, rt_name_c("kwarg"), rt_val_none());
     rt_val defs = rt_val_getattr_default(av, rt_name_c("defaults"), rt_val_none());
 
-    int npo = (posonly.tag == RT_T_LIST) ? (int)posonly.v.l->len : 0;
-    int na = (args.tag == RT_T_LIST) ? (int)args.v.l->len : 0;
-    int nko = (kwonly.tag == RT_T_LIST) ? (int)kwonly.v.l->len : 0;
-    int ndef = (defs.tag == RT_T_LIST) ? (int)defs.v.l->len : 0;
-    int nkdef = (kw_defs.tag == RT_T_LIST) ? (int)kw_defs.v.l->len : 0;
-    int has_va = (vararg.tag != RT_T_NONE);
-    int has_ka = (kwarg.tag != RT_T_NONE);
+    int npo = (rt_val_is_list(posonly)) ? (int)rt_val_list_ptr(posonly)->len : 0;
+    int na = (rt_val_is_list(args)) ? (int)rt_val_list_ptr(args)->len : 0;
+    int nko = (rt_val_is_list(kwonly)) ? (int)rt_val_list_ptr(kwonly)->len : 0;
+    int ndef = (rt_val_is_list(defs)) ? (int)rt_val_list_ptr(defs)->len : 0;
+    int nkdef = (rt_val_is_list(kw_defs)) ? (int)rt_val_list_ptr(kw_defs)->len : 0;
+    int has_va = (!rt_val_is_none(vararg));
+    int has_ka = (!rt_val_is_none(kwarg));
 
     int total = npo + na + has_va + nko + has_ka;
     if (total == 0) return ps;
@@ -1010,21 +1010,21 @@ static EvParams ev_ast_to_params(rt_val av)
     ps.nkwonly = nko;
 
     for (int i = 0; i < npo; i++) {
-        rt_val a = rt_list_item(posonly.v.l, i);
+        rt_val a = rt_list_item(rt_val_list_ptr(posonly), i);
         ps.items[ps.len].name = ev_ast_get_cstr_req(a, "arg");
         ps.items[ps.len].kind = 0;
         if (i >= def_start && (i - def_start) < ndef) {
-            ps.items[ps.len].dflt = ev_ast_to_expr(rt_list_item(defs.v.l, i - def_start));
+            ps.items[ps.len].dflt = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(defs), i - def_start));
         }
         ps.len++;
     }
     for (int i = 0; i < na; i++) {
-        rt_val a = rt_list_item(args.v.l, i);
+        rt_val a = rt_list_item(rt_val_list_ptr(args), i);
         int pi = npo + i;
         ps.items[ps.len].name = ev_ast_get_cstr_req(a, "arg");
         ps.items[ps.len].kind = 1;
         if (pi >= def_start && (pi - def_start) < ndef) {
-            ps.items[ps.len].dflt = ev_ast_to_expr(rt_list_item(defs.v.l, pi - def_start));
+            ps.items[ps.len].dflt = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(defs), pi - def_start));
         }
         ps.len++;
     }
@@ -1035,12 +1035,12 @@ static EvParams ev_ast_to_params(rt_val av)
         ps.len++;
     }
     for (int i = 0; i < nko; i++) {
-        rt_val a = rt_list_item(kwonly.v.l, i);
+        rt_val a = rt_list_item(rt_val_list_ptr(kwonly), i);
         ps.items[ps.len].name = ev_ast_get_cstr_req(a, "arg");
         ps.items[ps.len].kind = 3;
         if (i < nkdef) {
-            rt_val kd = rt_list_item(kw_defs.v.l, i);
-            if (kd.tag != RT_T_NONE) ps.items[ps.len].dflt = ev_ast_to_expr(kd);
+            rt_val kd = rt_list_item(rt_val_list_ptr(kw_defs), i);
+            if (!rt_val_is_none(kd)) ps.items[ps.len].dflt = ev_ast_to_expr(kd);
         }
         ps.len++;
     }
@@ -1055,8 +1055,8 @@ static EvParams ev_ast_to_params(rt_val av)
 
 static EvCallArg *ev_ast_to_call_args(rt_val args_v, rt_val kws_v, int *out_n)
 {
-    int na = (args_v.tag == RT_T_LIST) ? (int)args_v.v.l->len : 0;
-    int nk = (kws_v.tag == RT_T_LIST) ? (int)kws_v.v.l->len : 0;
+    int na = (rt_val_is_list(args_v)) ? (int)rt_val_list_ptr(args_v)->len : 0;
+    int nk = (rt_val_is_list(kws_v)) ? (int)rt_val_list_ptr(kws_v)->len : 0;
     int total = na + nk;
     *out_n = total;
     if (total == 0) return NULL;
@@ -1064,8 +1064,8 @@ static EvCallArg *ev_ast_to_call_args(rt_val args_v, rt_val kws_v, int *out_n)
     memset(out, 0, (size_t)total * sizeof(EvCallArg));
     int idx = 0;
     for (int i = 0; i < na; i++) {
-        rt_val it = rt_list_item(args_v.v.l, i);
-        if (it.tag == RT_T_OBJ && it.v.o->cls == rt_ast_class(RT_AST_STARRED)) {
+        rt_val it = rt_list_item(rt_val_list_ptr(args_v), i);
+        if (rt_val_is_obj(it) && rt_val_obj_ptr(it)->cls == rt_ast_class(RT_AST_STARRED)) {
             out[idx].is_star = 1;
             out[idx].val = ev_ast_to_expr(rt_val_getattr(it, rt_name_c("value")));
         } else {
@@ -1074,7 +1074,7 @@ static EvCallArg *ev_ast_to_call_args(rt_val args_v, rt_val kws_v, int *out_n)
         idx++;
     }
     for (int i = 0; i < nk; i++) {
-        rt_val kw = rt_list_item(kws_v.v.l, i);
+        rt_val kw = rt_list_item(rt_val_list_ptr(kws_v), i);
         const char *kname = ev_ast_get_cstr_opt(kw, "arg");
         if (kname) {
             out[idx].kw = kname;
@@ -1089,25 +1089,25 @@ static EvCallArg *ev_ast_to_call_args(rt_val args_v, rt_val kws_v, int *out_n)
 
 static EvCompClause *ev_ast_to_comp_clauses(rt_val gens_v, int *out_n, int *out_async)
 {
-    int ng = (gens_v.tag == RT_T_LIST) ? (int)gens_v.v.l->len : 0;
+    int ng = (rt_val_is_list(gens_v)) ? (int)rt_val_list_ptr(gens_v)->len : 0;
     *out_n = ng;
     int any_async = 0;
     if (ng == 0) { *out_async = 0; return NULL; }
     EvCompClause *cs = (EvCompClause *)rt_alloc((size_t)ng * sizeof(EvCompClause));
     memset(cs, 0, (size_t)ng * sizeof(EvCompClause));
     for (int i = 0; i < ng; i++) {
-        rt_val g = rt_list_item(gens_v.v.l, i);
+        rt_val g = rt_list_item(rt_val_list_ptr(gens_v), i);
         cs[i].target = ev_ast_to_expr(rt_val_getattr(g, rt_name_c("target")));
         cs[i].iter = ev_ast_to_expr(rt_val_getattr(g, rt_name_c("iter")));
         rt_val ifs_v = rt_val_getattr_default(g, rt_name_c("ifs"), rt_val_none());
-        if (ifs_v.tag == RT_T_LIST && ifs_v.v.l->len > 0) {
-            int ni = (int)ifs_v.v.l->len;
+        if (rt_val_is_list(ifs_v) && rt_val_list_ptr(ifs_v)->len > 0) {
+            int ni = (int)rt_val_list_ptr(ifs_v)->len;
             cs[i].ifs = (EvNode **)rt_alloc((size_t)ni * sizeof(EvNode *));
             cs[i].nifs = ni;
-            for (int j = 0; j < ni; j++) cs[i].ifs[j] = ev_ast_to_expr(rt_list_item(ifs_v.v.l, j));
+            for (int j = 0; j < ni; j++) cs[i].ifs[j] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(ifs_v), j));
         }
         rt_val ia = rt_val_getattr_default(g, rt_name_c("is_async"), rt_val_int(0));
-        cs[i].is_async = (ia.tag == RT_T_INT && ia.v.i != 0) ? 1 : 0;
+        cs[i].is_async = (rt_val_is_int(ia) && rt_val_i48(ia) != 0) ? 1 : 0;
         if (cs[i].is_async) any_async = 1;
     }
     *out_async = any_async;
@@ -1117,7 +1117,7 @@ static EvCompClause *ev_ast_to_comp_clauses(rt_val gens_v, int *out_n, int *out_
 static EvNode *ev_ast_to_expr(rt_val v)
 {
     if (!rt_ast_is_node(v)) rt_fail("TypeError", "expected AST expression node");
-    rt_class *c = v.v.o->cls;
+    rt_class *c = rt_val_obj_ptr(v)->cls;
     int line = ev_ast_get_line(v);
 
     if (c == rt_ast_class(RT_AST_CONSTANT)) {
@@ -1133,11 +1133,11 @@ static EvNode *ev_ast_to_expr(rt_val v)
                        (c == rt_ast_class(RT_AST_TUPLE)) ? EV_N_TUPLE : EV_N_SET;
         EvNode *n = ev_node(k, line);
         rt_val elts = rt_val_getattr(v, rt_name_c("elts"));
-        if (elts.tag == RT_T_LIST && elts.v.l->len > 0) {
-            int len = (int)elts.v.l->len;
+        if (rt_val_is_list(elts) && rt_val_list_ptr(elts)->len > 0) {
+            int len = (int)rt_val_list_ptr(elts)->len;
             n->u.seq.items = (EvNode **)rt_alloc((size_t)len * sizeof(EvNode *));
             n->u.seq.len = len;
-            for (int i = 0; i < len; i++) n->u.seq.items[i] = ev_ast_to_expr(rt_list_item(elts.v.l, i));
+            for (int i = 0; i < len; i++) n->u.seq.items[i] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(elts), i));
         }
         return n;
     }
@@ -1145,15 +1145,15 @@ static EvNode *ev_ast_to_expr(rt_val v)
         EvNode *n = ev_node(EV_N_DICT, line);
         rt_val ks = rt_val_getattr(v, rt_name_c("keys"));
         rt_val vs = rt_val_getattr(v, rt_name_c("values"));
-        if (ks.tag == RT_T_LIST && vs.tag == RT_T_LIST) {
-            int len = (int)ks.v.l->len;
+        if (rt_val_is_list(ks) && rt_val_is_list(vs)) {
+            int len = (int)rt_val_list_ptr(ks)->len;
             if (len > 0) {
                 n->u.dict.entries = (EvDictEntry *)rt_alloc((size_t)len * sizeof(EvDictEntry));
                 n->u.dict.len = len;
                 for (int i = 0; i < len; i++) {
-                    rt_val kv = rt_list_item(ks.v.l, i);
-                    n->u.dict.entries[i].key = (kv.tag == RT_T_NONE) ? NULL : ev_ast_to_expr(kv);
-                    n->u.dict.entries[i].val = ev_ast_to_expr(rt_list_item(vs.v.l, i));
+                    rt_val kv = rt_list_item(rt_val_list_ptr(ks), i);
+                    n->u.dict.entries[i].key = (rt_val_is_none(kv)) ? NULL : ev_ast_to_expr(kv);
+                    n->u.dict.entries[i].val = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(vs), i));
                 }
             }
         }
@@ -1175,13 +1175,13 @@ static EvNode *ev_ast_to_expr(rt_val v)
     if (c == rt_ast_class(RT_AST_BOOL_OP)) {
         EvOp op = ev_ast_to_op(rt_val_getattr(v, rt_name_c("op")));
         rt_val vals = rt_val_getattr(v, rt_name_c("values"));
-        if (vals.tag != RT_T_LIST || vals.v.l->len < 2) rt_fail("ValueError", "BoolOp requires at least 2 values");
-        EvNode *acc = ev_ast_to_expr(rt_list_item(vals.v.l, 0));
-        for (int64_t i = 1; i < vals.v.l->len; i++) {
+        if (!rt_val_is_list(vals) || rt_val_list_ptr(vals)->len < 2) rt_fail("ValueError", "BoolOp requires at least 2 values");
+        EvNode *acc = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(vals), 0));
+        for (int64_t i = 1; i < rt_val_list_ptr(vals)->len; i++) {
             EvNode *n = ev_node(EV_N_BOOLOP, line);
             n->u.op.op = op;
             n->u.op.a = acc;
-            n->u.op.b = ev_ast_to_expr(rt_list_item(vals.v.l, i));
+            n->u.op.b = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(vals), i));
             acc = n;
         }
         return acc;
@@ -1191,13 +1191,13 @@ static EvNode *ev_ast_to_expr(rt_val v)
         n->u.cmp.left = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("left")));
         rt_val ops = rt_val_getattr(v, rt_name_c("ops"));
         rt_val comps = rt_val_getattr(v, rt_name_c("comparators"));
-        int len = (ops.tag == RT_T_LIST) ? (int)ops.v.l->len : 0;
+        int len = (rt_val_is_list(ops)) ? (int)rt_val_list_ptr(ops)->len : 0;
         n->u.cmp.ops = (EvOp *)rt_alloc_atomic((size_t)(len > 0 ? len : 1) * sizeof(EvOp));
         n->u.cmp.comparators = (EvNode **)rt_alloc((size_t)(len > 0 ? len : 1) * sizeof(EvNode *));
         n->u.cmp.len = len;
         for (int i = 0; i < len; i++) {
-            n->u.cmp.ops[i] = ev_ast_to_op(rt_list_item(ops.v.l, i));
-            n->u.cmp.comparators[i] = ev_ast_to_expr(rt_list_item(comps.v.l, i));
+            n->u.cmp.ops[i] = ev_ast_to_op(rt_list_item(rt_val_list_ptr(ops), i));
+            n->u.cmp.comparators[i] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(comps), i));
         }
         return n;
     }
@@ -1231,9 +1231,9 @@ static EvNode *ev_ast_to_expr(rt_val v)
         rt_val lo = rt_val_getattr_default(v, rt_name_c("lower"), rt_val_none());
         rt_val hi = rt_val_getattr_default(v, rt_name_c("upper"), rt_val_none());
         rt_val st = rt_val_getattr_default(v, rt_name_c("step"), rt_val_none());
-        if (lo.tag != RT_T_NONE) n->u.slice.lower = ev_ast_to_expr(lo);
-        if (hi.tag != RT_T_NONE) n->u.slice.upper = ev_ast_to_expr(hi);
-        if (st.tag != RT_T_NONE) n->u.slice.step = ev_ast_to_expr(st);
+        if (!rt_val_is_none(lo)) n->u.slice.lower = ev_ast_to_expr(lo);
+        if (!rt_val_is_none(hi)) n->u.slice.upper = ev_ast_to_expr(hi);
+        if (!rt_val_is_none(st)) n->u.slice.step = ev_ast_to_expr(st);
         return n;
     }
     if (c == rt_ast_class(RT_AST_CALL)) {
@@ -1276,7 +1276,7 @@ static EvNode *ev_ast_to_expr(rt_val v)
     if (c == rt_ast_class(RT_AST_YIELD)) {
         EvNode *n = ev_node(EV_N_YIELD, line);
         rt_val yv = rt_val_getattr_default(v, rt_name_c("value"), rt_val_none());
-        if (yv.tag != RT_T_NONE) n->u.op.a = ev_ast_to_expr(yv);
+        if (!rt_val_is_none(yv)) n->u.op.a = ev_ast_to_expr(yv);
         return n;
     }
     if (c == rt_ast_class(RT_AST_YIELD_FROM)) {
@@ -1292,23 +1292,23 @@ static EvNode *ev_ast_to_expr(rt_val v)
     if (c == rt_ast_class(RT_AST_JOINED_STR)) {
         EvNode *n = ev_node(EV_N_JOINED_STR, line);
         rt_val vs = rt_val_getattr(v, rt_name_c("values"));
-        if (vs.tag == RT_T_LIST && vs.v.l->len > 0) {
-            int len = (int)vs.v.l->len;
+        if (rt_val_is_list(vs) && rt_val_list_ptr(vs)->len > 0) {
+            int len = (int)rt_val_list_ptr(vs)->len;
             EvFStrPart *ps = (EvFStrPart *)rt_alloc((size_t)len * sizeof(EvFStrPart));
             memset(ps, 0, (size_t)len * sizeof(EvFStrPart));
             for (int i = 0; i < len; i++) {
-                rt_val it = rt_list_item(vs.v.l, i);
-                if (it.tag == RT_T_OBJ && it.v.o->cls == rt_ast_class(RT_AST_CONSTANT)) {
+                rt_val it = rt_list_item(rt_val_list_ptr(vs), i);
+                if (rt_val_is_obj(it) && rt_val_obj_ptr(it)->cls == rt_ast_class(RT_AST_CONSTANT)) {
                     rt_val cv = rt_val_getattr(it, rt_name_c("value"));
                     ps[i].is_expr = 0;
-                    ps[i].lit = (cv.tag == RT_T_STR) ? *cv.v.s : RT_STR("");
+                    ps[i].lit = (rt_val_is_str(cv)) ? *rt_val_str_ptr(cv) : RT_STR("");
                 } else {
                     ps[i].is_expr = 1;
                     ps[i].expr = ev_ast_to_expr(rt_val_getattr(it, rt_name_c("value")));
                     rt_val cv = rt_val_getattr_default(it, rt_name_c("conversion"), rt_val_int(-1));
-                    ps[i].conv = (cv.tag == RT_T_INT && cv.v.i > 0) ? (int)cv.v.i : 0;
+                    ps[i].conv = (rt_val_is_int(cv) && rt_val_i48(cv) > 0) ? (int)rt_val_i48(cv) : 0;
                     rt_val sp = rt_val_getattr_default(it, rt_name_c("format_spec"), rt_val_none());
-                    if (sp.tag != RT_T_NONE) ps[i].spec = ev_ast_to_expr(sp);
+                    if (!rt_val_is_none(sp)) ps[i].spec = ev_ast_to_expr(sp);
                 }
             }
             n->u.fstr.parts = ps;
@@ -1322,7 +1322,7 @@ static EvNode *ev_ast_to_expr(rt_val v)
 static EvNode *ev_ast_to_stmt(rt_val v)
 {
     if (!rt_ast_is_node(v)) rt_fail("TypeError", "expected AST statement node");
-    rt_class *c = v.v.o->cls;
+    rt_class *c = rt_val_obj_ptr(v)->cls;
     int line = ev_ast_get_line(v);
 
     if (c == rt_ast_class(RT_AST_EXPR_STMT)) {
@@ -1336,31 +1336,31 @@ static EvNode *ev_ast_to_stmt(rt_val v)
     if (c == rt_ast_class(RT_AST_RETURN)) {
         EvNode *n = ev_node(EV_N_RETURN, line);
         rt_val rv = rt_val_getattr_default(v, rt_name_c("value"), rt_val_none());
-        if (rv.tag != RT_T_NONE) n->u.op.a = ev_ast_to_expr(rv);
+        if (!rt_val_is_none(rv)) n->u.op.a = ev_ast_to_expr(rv);
         return n;
     }
     if (c == rt_ast_class(RT_AST_RAISE)) {
         EvNode *n = ev_node(EV_N_RAISE, line);
         rt_val ev = rt_val_getattr_default(v, rt_name_c("exc"), rt_val_none());
         rt_val cv = rt_val_getattr_default(v, rt_name_c("cause"), rt_val_none());
-        if (ev.tag != RT_T_NONE) n->u.op.a = ev_ast_to_expr(ev);
-        if (cv.tag != RT_T_NONE) n->u.op.b = ev_ast_to_expr(cv);
+        if (!rt_val_is_none(ev)) n->u.op.a = ev_ast_to_expr(ev);
+        if (!rt_val_is_none(cv)) n->u.op.b = ev_ast_to_expr(cv);
         return n;
     }
     if (c == rt_ast_class(RT_AST_ASSERT)) {
         EvNode *n = ev_node(EV_N_ASSERT, line);
         n->u.op.a = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("test")));
         rt_val mv = rt_val_getattr_default(v, rt_name_c("msg"), rt_val_none());
-        if (mv.tag != RT_T_NONE) n->u.op.b = ev_ast_to_expr(mv);
+        if (!rt_val_is_none(mv)) n->u.op.b = ev_ast_to_expr(mv);
         return n;
     }
     if (c == rt_ast_class(RT_AST_ASSIGN)) {
         EvNode *n = ev_node(EV_N_ASSIGN, line);
         rt_val tgs = rt_val_getattr(v, rt_name_c("targets"));
-        int nt = (tgs.tag == RT_T_LIST) ? (int)tgs.v.l->len : 0;
+        int nt = (rt_val_is_list(tgs)) ? (int)rt_val_list_ptr(tgs)->len : 0;
         n->u.assign.targets = (EvNode **)rt_alloc((size_t)(nt > 0 ? nt : 1) * sizeof(EvNode *));
         n->u.assign.ntargets = nt;
-        for (int i = 0; i < nt; i++) n->u.assign.targets[i] = ev_ast_to_expr(rt_list_item(tgs.v.l, i));
+        for (int i = 0; i < nt; i++) n->u.assign.targets[i] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(tgs), i));
         n->u.assign.val = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("value")));
         return n;
     }
@@ -1376,16 +1376,16 @@ static EvNode *ev_ast_to_stmt(rt_val v)
         n->u.ann.target = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("target")));
         n->u.ann.ann = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("annotation")));
         rt_val val = rt_val_getattr_default(v, rt_name_c("value"), rt_val_none());
-        if (val.tag != RT_T_NONE) n->u.ann.val = ev_ast_to_expr(val);
+        if (!rt_val_is_none(val)) n->u.ann.val = ev_ast_to_expr(val);
         return n;
     }
     if (c == rt_ast_class(RT_AST_DELETE)) {
         EvNode *n = ev_node(EV_N_DEL, line);
         rt_val tgs = rt_val_getattr(v, rt_name_c("targets"));
-        int nt = (tgs.tag == RT_T_LIST) ? (int)tgs.v.l->len : 0;
+        int nt = (rt_val_is_list(tgs)) ? (int)rt_val_list_ptr(tgs)->len : 0;
         n->u.seq.items = (EvNode **)rt_alloc((size_t)(nt > 0 ? nt : 1) * sizeof(EvNode *));
         n->u.seq.len = nt;
-        for (int i = 0; i < nt; i++) n->u.seq.items[i] = ev_ast_to_expr(rt_list_item(tgs.v.l, i));
+        for (int i = 0; i < nt; i++) n->u.seq.items[i] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(tgs), i));
         return n;
     }
     if (c == rt_ast_class(RT_AST_IF) || c == rt_ast_class(RT_AST_WHILE)) {
@@ -1393,7 +1393,7 @@ static EvNode *ev_ast_to_stmt(rt_val v)
         n->u.ifstmt.test = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("test")));
         n->u.ifstmt.body = ev_ast_list_to_suite(rt_val_getattr(v, rt_name_c("body")), line);
         rt_val oe = rt_val_getattr_default(v, rt_name_c("orelse"), rt_val_none());
-        if (oe.tag == RT_T_LIST && oe.v.l->len > 0) n->u.ifstmt.orelse = ev_ast_list_to_suite(oe, line);
+        if (rt_val_is_list(oe) && rt_val_list_ptr(oe)->len > 0) n->u.ifstmt.orelse = ev_ast_list_to_suite(oe, line);
         return n;
     }
     if (c == rt_ast_class(RT_AST_FOR) || c == rt_ast_class(RT_AST_ASYNC_FOR)) {
@@ -1402,22 +1402,22 @@ static EvNode *ev_ast_to_stmt(rt_val v)
         n->u.forstmt.iter = ev_ast_to_expr(rt_val_getattr(v, rt_name_c("iter")));
         n->u.forstmt.body = ev_ast_list_to_suite(rt_val_getattr(v, rt_name_c("body")), line);
         rt_val oe = rt_val_getattr_default(v, rt_name_c("orelse"), rt_val_none());
-        if (oe.tag == RT_T_LIST && oe.v.l->len > 0) n->u.forstmt.orelse = ev_ast_list_to_suite(oe, line);
+        if (rt_val_is_list(oe) && rt_val_list_ptr(oe)->len > 0) n->u.forstmt.orelse = ev_ast_list_to_suite(oe, line);
         return n;
     }
     if (c == rt_ast_class(RT_AST_TRY)) {
         EvNode *n = ev_node(EV_N_TRY, line);
         n->u.trystmt.body = ev_ast_list_to_suite(rt_val_getattr(v, rt_name_c("body")), line);
         rt_val hs = rt_val_getattr_default(v, rt_name_c("handlers"), rt_val_none());
-        if (hs.tag == RT_T_LIST && hs.v.l->len > 0) {
-            int nh = (int)hs.v.l->len;
+        if (rt_val_is_list(hs) && rt_val_list_ptr(hs)->len > 0) {
+            int nh = (int)rt_val_list_ptr(hs)->len;
             n->u.trystmt.handlers = (EvHandler *)rt_alloc((size_t)nh * sizeof(EvHandler));
             memset(n->u.trystmt.handlers, 0, (size_t)nh * sizeof(EvHandler));
             n->u.trystmt.nhandlers = nh;
             for (int i = 0; i < nh; i++) {
-                rt_val h = rt_list_item(hs.v.l, i);
+                rt_val h = rt_list_item(rt_val_list_ptr(hs), i);
                 rt_val ht = rt_val_getattr_default(h, rt_name_c("type"), rt_val_none());
-                if (ht.tag != RT_T_NONE) n->u.trystmt.handlers[i].type = ev_ast_to_expr(ht);
+                if (!rt_val_is_none(ht)) n->u.trystmt.handlers[i].type = ev_ast_to_expr(ht);
                 const char *hn = ev_ast_get_cstr_opt(h, "name");
                 n->u.trystmt.handlers[i].name = hn;
                 if (hn) n->u.trystmt.handlers[i].name_node = ev_name_node(hn, ev_ast_get_line(h));
@@ -1425,22 +1425,22 @@ static EvNode *ev_ast_to_stmt(rt_val v)
             }
         }
         rt_val oe = rt_val_getattr_default(v, rt_name_c("orelse"), rt_val_none());
-        if (oe.tag == RT_T_LIST && oe.v.l->len > 0) n->u.trystmt.orelse = ev_ast_list_to_suite(oe, line);
+        if (rt_val_is_list(oe) && rt_val_list_ptr(oe)->len > 0) n->u.trystmt.orelse = ev_ast_list_to_suite(oe, line);
         rt_val fb = rt_val_getattr_default(v, rt_name_c("finalbody"), rt_val_none());
-        if (fb.tag == RT_T_LIST && fb.v.l->len > 0) n->u.trystmt.finalbody = ev_ast_list_to_suite(fb, line);
+        if (rt_val_is_list(fb) && rt_val_list_ptr(fb)->len > 0) n->u.trystmt.finalbody = ev_ast_list_to_suite(fb, line);
         return n;
     }
     if (c == rt_ast_class(RT_AST_WITH) || c == rt_ast_class(RT_AST_ASYNC_WITH)) {
         EvNode *n = ev_node(c == rt_ast_class(RT_AST_ASYNC_WITH) ? EV_N_ASYNC_WITH : EV_N_WITH, line);
         rt_val items = rt_val_getattr(v, rt_name_c("items"));
-        int ni = (items.tag == RT_T_LIST) ? (int)items.v.l->len : 0;
+        int ni = (rt_val_is_list(items)) ? (int)rt_val_list_ptr(items)->len : 0;
         n->u.withstmt.items = (EvWithItem *)rt_alloc((size_t)(ni > 0 ? ni : 1) * sizeof(EvWithItem));
         n->u.withstmt.nitems = ni;
         for (int i = 0; i < ni; i++) {
-            rt_val wi = rt_list_item(items.v.l, i);
+            rt_val wi = rt_list_item(rt_val_list_ptr(items), i);
             n->u.withstmt.items[i].ctx = ev_ast_to_expr(rt_val_getattr(wi, rt_name_c("context_expr")));
             rt_val ov = rt_val_getattr_default(wi, rt_name_c("optional_vars"), rt_val_none());
-            n->u.withstmt.items[i].target = (ov.tag != RT_T_NONE) ? ev_ast_to_expr(ov) : NULL;
+            n->u.withstmt.items[i].target = (!rt_val_is_none(ov)) ? ev_ast_to_expr(ov) : NULL;
         }
         n->u.withstmt.body = ev_ast_list_to_suite(rt_val_getattr(v, rt_name_c("body")), line);
         return n;
@@ -1448,13 +1448,13 @@ static EvNode *ev_ast_to_stmt(rt_val v)
     if (c == rt_ast_class(RT_AST_GLOBAL) || c == rt_ast_class(RT_AST_NONLOCAL)) {
         EvNode *n = ev_node(c == rt_ast_class(RT_AST_GLOBAL) ? EV_N_GLOBAL : EV_N_NONLOCAL, line);
         rt_val ns = rt_val_getattr(v, rt_name_c("names"));
-        int len = (ns.tag == RT_T_LIST) ? (int)ns.v.l->len : 0;
+        int len = (rt_val_is_list(ns)) ? (int)rt_val_list_ptr(ns)->len : 0;
         n->u.names.names = (const char **)rt_alloc((size_t)(len > 0 ? len : 1) * sizeof(const char *));
         n->u.names.len = len;
         for (int i = 0; i < len; i++) {
-            rt_val it = rt_list_item(ns.v.l, i);
-            if (it.tag != RT_T_STR) rt_fail("TypeError", "expected str in global/nonlocal names");
-            n->u.names.names[i] = ev_strndup(it.v.s->p, (size_t)it.v.s->len);
+            rt_val it = rt_list_item(rt_val_list_ptr(ns), i);
+            if (!rt_val_is_str(it)) rt_fail("TypeError", "expected str in global/nonlocal names");
+            n->u.names.names[i] = ev_strndup(rt_val_str_ptr(it)->p, (size_t)rt_val_str_ptr(it)->len);
         }
         return n;
     }
@@ -1466,11 +1466,11 @@ static EvNode *ev_ast_to_stmt(rt_val v)
         n->u.func.params = ev_ast_to_params(rt_val_getattr(v, rt_name_c("args")));
         n->u.func.body = ev_ast_list_to_suite(rt_val_getattr(v, rt_name_c("body")), line);
         rt_val decos = rt_val_getattr_default(v, rt_name_c("decorator_list"), rt_val_none());
-        if (decos.tag == RT_T_LIST && decos.v.l->len > 0) {
-            int nd = (int)decos.v.l->len;
+        if (rt_val_is_list(decos) && rt_val_list_ptr(decos)->len > 0) {
+            int nd = (int)rt_val_list_ptr(decos)->len;
             n->u.func.decos = (EvNode **)rt_alloc((size_t)nd * sizeof(EvNode *));
             n->u.func.ndecos = nd;
-            for (int i = 0; i < nd; i++) n->u.func.decos[i] = ev_ast_to_expr(rt_list_item(decos.v.l, i));
+            for (int i = 0; i < nd; i++) n->u.func.decos[i] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(decos), i));
         }
         n->u.func.is_async = (c == rt_ast_class(RT_AST_ASYNC_FUNCTION_DEF)) ? 1 : 0;
         return n;
@@ -1486,23 +1486,23 @@ static EvNode *ev_ast_to_stmt(rt_val v)
             &n->u.cls.nargs);
         n->u.cls.body = ev_ast_list_to_suite(rt_val_getattr(v, rt_name_c("body")), line);
         rt_val decos = rt_val_getattr_default(v, rt_name_c("decorator_list"), rt_val_none());
-        if (decos.tag == RT_T_LIST && decos.v.l->len > 0) {
-            int nd = (int)decos.v.l->len;
+        if (rt_val_is_list(decos) && rt_val_list_ptr(decos)->len > 0) {
+            int nd = (int)rt_val_list_ptr(decos)->len;
             n->u.cls.decos = (EvNode **)rt_alloc((size_t)nd * sizeof(EvNode *));
             n->u.cls.ndecos = nd;
-            for (int i = 0; i < nd; i++) n->u.cls.decos[i] = ev_ast_to_expr(rt_list_item(decos.v.l, i));
+            for (int i = 0; i < nd; i++) n->u.cls.decos[i] = ev_ast_to_expr(rt_list_item(rt_val_list_ptr(decos), i));
         }
         return n;
     }
     if (c == rt_ast_class(RT_AST_IMPORT)) {
         EvNode *n = ev_node(EV_N_IMPORT, line);
         rt_val ns = rt_val_getattr(v, rt_name_c("names"));
-        int na = (ns.tag == RT_T_LIST) ? (int)ns.v.l->len : 0;
+        int na = (rt_val_is_list(ns)) ? (int)rt_val_list_ptr(ns)->len : 0;
         n->u.imp.aliases = (EvAlias *)rt_alloc((size_t)(na > 0 ? na : 1) * sizeof(EvAlias));
         memset(n->u.imp.aliases, 0, (size_t)(na > 0 ? na : 1) * sizeof(EvAlias));
         n->u.imp.naliases = na;
         for (int i = 0; i < na; i++) {
-            rt_val al = rt_list_item(ns.v.l, i);
+            rt_val al = rt_list_item(rt_val_list_ptr(ns), i);
             const char *nm = ev_ast_get_cstr_req(al, "name");
             const char *asnm = ev_ast_get_cstr_opt(al, "asname");
             const char *dot = strchr(nm, '.');
@@ -1517,11 +1517,11 @@ static EvNode *ev_ast_to_stmt(rt_val v)
         EvNode *n = ev_node(EV_N_IMPORT_FROM, line);
         n->u.imp.module = ev_ast_get_cstr_opt(v, "module");
         rt_val lv = rt_val_getattr_default(v, rt_name_c("level"), rt_val_int(0));
-        n->u.imp.level = (lv.tag == RT_T_INT) ? (int)lv.v.i : 0;
+        n->u.imp.level = (rt_val_is_int(lv)) ? (int)rt_val_i48(lv) : 0;
         rt_val ns = rt_val_getattr(v, rt_name_c("names"));
-        int na = (ns.tag == RT_T_LIST) ? (int)ns.v.l->len : 0;
+        int na = (rt_val_is_list(ns)) ? (int)rt_val_list_ptr(ns)->len : 0;
         if (na == 1) {
-            rt_val al0 = rt_list_item(ns.v.l, 0);
+            rt_val al0 = rt_list_item(rt_val_list_ptr(ns), 0);
             const char *nm0 = ev_ast_get_cstr_req(al0, "name");
             if (strcmp(nm0, "*") == 0) {
                 n->u.imp.is_star = 1;
@@ -1532,7 +1532,7 @@ static EvNode *ev_ast_to_stmt(rt_val v)
         memset(n->u.imp.aliases, 0, (size_t)(na > 0 ? na : 1) * sizeof(EvAlias));
         n->u.imp.naliases = na;
         for (int i = 0; i < na; i++) {
-            rt_val al = rt_list_item(ns.v.l, i);
+            rt_val al = rt_list_item(rt_val_list_ptr(ns), i);
             const char *nm = ev_ast_get_cstr_req(al, "name");
             const char *asnm = ev_ast_get_cstr_opt(al, "asname");
             n->u.imp.aliases[i].name = nm;
@@ -1546,7 +1546,7 @@ static EvNode *ev_ast_to_stmt(rt_val v)
 
 static EvCode *ev_compile_from_ast(rt_val ast_node, const char *filename, int mode)
 {
-    rt_class *c = ast_node.v.o->cls;
+    rt_class *c = rt_val_obj_ptr(ast_node)->cls;
     EvNode *root = NULL;
     if (mode == EV_MODE_EVAL) {
         if (c != rt_ast_class(RT_AST_EXPRESSION)) {

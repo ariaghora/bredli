@@ -127,7 +127,7 @@ emg_any_all :: proc(n: Node) -> string {
 emg_set :: proc(n: Node, g: Node) -> string {
 	res := em_temp(TY_SET, fmt.tprintf("rt_set_empty(%d)", 1 if n.builtin == .Frozenset else 0))
 	depth, e, t := emg_open(g)
-	em_ln("rt_set_add(", res, ".v.st, ", em_box(e, t), ");")
+	em_ln("rt_set_add(rt_val_set_ptr(", res, "), ", em_box(e, t), ");")
 	emg_close(depth)
 	return res
 }

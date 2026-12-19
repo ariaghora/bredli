@@ -124,22 +124,22 @@ int64_t float_py_hash(double v)
 
 int64_t py_hash(rt_val v, const char **bad)
 {
-    switch (v.tag) {
-    case RT_T_INT: return int_py_hash(v.v.i);
-    case RT_T_BOOL: return v.v.i ? 1 : 0;
-    case RT_T_FLOAT: return float_py_hash(v.v.f);
-    case RT_T_COMPLEX: return rt_complex_ops->py_hash(v.v.cx);
+    switch (rt_val_tag(v)) {
+    case RT_T_INT: return int_py_hash(rt_val_i48(v));
+    case RT_T_BOOL: return rt_val_i48(v) ? 1 : 0;
+    case RT_T_FLOAT: return float_py_hash(rt_val_flt(v));
+    case RT_T_COMPLEX: return rt_complex_ops->py_hash(rt_val_complex_ptr(v));
     case RT_T_NONE: return 4238894112LL;
     case RT_T_BIG: return rt_big_hash(v);
     case RT_T_STR: {
-        const rt_str_box *sb = (const rt_str_box *)v.v.s;
+        const rt_str_box *sb = (const rt_str_box *)rt_val_str_ptr(v);
         if (sb->py_hash != -1) return sb->py_hash;
         int64_t h = str_py_hash(sb->s);
         ((rt_str_box *)(uintptr_t)sb)->py_hash = h;
         return h;
     }
     case RT_T_TUPLE: {
-        rt_tuple *t = v.v.t;
+        rt_tuple *t = rt_val_tuple_ptr(v);
         if (t->py_hash != -1) return t->py_hash;
         const uint64_t P1 = 11400714785074694791ULL, P2 = 14029467366897019727ULL, P5 = 2870177450012600261ULL;
         uint64_t acc = P5;
@@ -159,11 +159,11 @@ int64_t py_hash(rt_val v, const char **bad)
     }
     case RT_T_BYTES: return rt_bytes_ops->hash(v);
     case RT_T_MEMVIEW:
-        if (!v.v.by->ro) { *bad = "memoryview"; return 0; }
+        if (!rt_val_bytes_ptr(v)->ro) { *bad = "memoryview"; return 0; }
         return rt_bytes_ops->hash(v);
     case RT_T_SET:
-        if (!v.v.st->frozen) { *bad = "set"; return 0; }
-        return rt_set_ops->frozen_hash(v.v.st);
+        if (!rt_val_set_ptr(v)->frozen) { *bad = "set"; return 0; }
+        return rt_set_ops->frozen_hash(rt_val_set_ptr(v));
     case RT_T_OBJ: {
         int64_t ph;
         if (rt_cls_ops && rt_cls_ops->pl_obj_py_hash(v, bad, &ph)) return ph;

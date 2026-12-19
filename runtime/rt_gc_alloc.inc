@@ -36,8 +36,8 @@
 
 static const uint16_t gc_class_size[GC_NCLASSES] = {
     8,                                  /* 0: atomic-only 8-byte class */
-    16, 32, 48, 64, 80, 96, 112, 128,   /* 1..8 */
-    160, 192, 208, 224, 256,            /* 9..13 (208 fits 5-entry rt_dict_entry[5] = 200 B) */
+    16, 32, 48, 64, 80, 96, 112, 128,   /* 1..8 (128 fits 5-entry rt_dict_entry[5] = 120 B) */
+    160, 192, 208, 224, 256,            /* 9..13 (256 fits 10-entry rt_dict_entry[10] = 240 B) */
     320, 384, 448, 512,                 /* 14..17 */
     640, 768, 896, 1024,                /* 18..21 */
     1280, 1536, 1792, 2048              /* 22..25 */
@@ -719,7 +719,7 @@ void rt_gc_mark_subclasses_del(rt_class *base)
     if (cls_created) {
         for (int64_t i = 0; i < cls_created->len; i++) {
             rt_val cv = rt_list_item(cls_created, i);
-            if (cv.tag == RT_T_CLASS && !(cv.v.c->ready & RT_CLS_HAS_DEL) && rt_class_is_subclass(cv.v.c, base)) cv.v.c->ready |= RT_CLS_HAS_DEL;
+            if (rt_val_is_class(cv) && !(rt_val_class_ptr(cv)->ready & RT_CLS_HAS_DEL) && rt_class_is_subclass(rt_val_class_ptr(cv), base)) rt_val_class_ptr(cv)->ready |= RT_CLS_HAS_DEL;
         }
     }
 }

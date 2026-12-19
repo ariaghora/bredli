@@ -26,7 +26,7 @@ static rt_val sys_getfilesystemencodeerrors(rt_val *a, int64_t n)
 static rt_val sys_audit(rt_val *a, int64_t n)
 {
     if (n < 1) rt_fail_fmt("TypeError", "audit() missing 1 required positional argument: 'event'");
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "audit() argument 'event' must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "audit() argument 'event' must be str, not %s", tag_name(a[0]));
     return rt_val_none();
 }
 
@@ -40,10 +40,10 @@ static rt_val sys_get_cpu_count_config(rt_val *a, int64_t n)
 static rt_val sys_getframe(rt_val *a, int64_t n)
 {
     if (n > 1) rt_fail_fmt("TypeError", "_getframe expected at most 1 argument, got %lld", (long long)n);
-    if (n == 1 && !(a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL)) {
+    if (n == 1 && !(rt_val_is_int(a[0]) || rt_val_is_bool(a[0]))) {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
-    int64_t depth = (n == 1) ? (a[0].tag == RT_T_BOOL ? (a[0].v.b ? 1 : 0) : a[0].v.i) : 0;
+    int64_t depth = (n == 1) ? (rt_val_is_bool(a[0]) ? (rt_val_bval(a[0]) ? 1 : 0) : rt_val_i48(a[0])) : 0;
     rt_class_init(&sys_frame_class);
     rt_class_init(&sys_locals_class);
     rt_dict *fg = rt_dict_new();
@@ -65,7 +65,7 @@ static rt_val sys_getframe(rt_val *a, int64_t n)
 static rt_val sys_getframemodulename(rt_val *a, int64_t n)
 {
     if (n > 1) rt_fail_fmt("TypeError", "_getframemodulename expected at most 1 argument, got %lld", (long long)n);
-    if (n == 1 && !(a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL))
+    if (n == 1 && !(rt_val_is_int(a[0]) || rt_val_is_bool(a[0])))
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     return sys_cstr("__main__");
 }
@@ -73,7 +73,7 @@ static rt_val sys_getframemodulename(rt_val *a, int64_t n)
 static rt_val sys_intern(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "sys.intern() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "intern() argument must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "intern() argument must be str, not %s", tag_name(a[0]));
     return a[0];
 }
 
@@ -124,7 +124,7 @@ static rt_val sys_excepthook(rt_val *a, int64_t n)
 {
     if (n != 3) rt_fail_fmt("TypeError", "excepthook() takes exactly 3 arguments (%lld given)", (long long)n);
     rt_str s = rt_val_to_str(a[1]);
-    const char *tn = a[0].tag == RT_T_CLASS ? a[0].v.c->name : tag_name(a[1]);
+    const char *tn = rt_val_is_class(a[0]) ? rt_val_class_ptr(a[0])->name : tag_name(a[1]);
     if (s.len > 0) fprintf(stderr, "%s: %.*s\n", tn, (int)s.len, s.p);
     else fprintf(stderr, "%s\n", tn);
     return rt_val_none();
@@ -133,8 +133,8 @@ static rt_val sys_exc_info(rt_val *a, int64_t n)
 {
     (void)a;
     if (n != 0) rt_fail_fmt("TypeError", "exc_info() takes no arguments (%lld given)", (long long)n);
-    if (rt_handled.tag == RT_T_OBJ) {
-        rt_val items[3] = { rt_val_class(rt_handled.v.o->cls), rt_handled, rt_val_none() };
+    if (rt_val_is_obj(rt_handled)) {
+        rt_val items[3] = { rt_val_class(rt_val_obj_ptr(rt_handled)->cls), rt_handled, rt_val_none() };
         return rt_val_tuple(rt_tuple_from(3, items));
     }
     rt_val items[3] = { rt_val_none(), rt_val_none(), rt_val_none() };
@@ -144,19 +144,19 @@ static rt_val sys_exception(rt_val *a, int64_t n)
 {
     (void)a;
     if (n != 0) rt_fail_fmt("TypeError", "exception() takes no arguments (%lld given)", (long long)n);
-    return rt_handled.tag == RT_T_OBJ ? rt_handled : rt_val_none();
+    return rt_val_is_obj(rt_handled) ? rt_handled : rt_val_none();
 }
 static rt_val sys_exit(rt_val *a, int64_t n)
 {
     if (n > 1) rt_fail_fmt("TypeError", "exit expected at most 1 argument, got %lld", (long long)n);
     rt_val code = (n == 0) ? rt_val_none() : a[0];
-    rt_val e = (n == 0 || a[0].tag == RT_T_NONE) ? rt_exc_make(&rt_exc_SystemExit, 0, NULL)
+    rt_val e = (n == 0 || rt_val_is_none(a[0])) ? rt_exc_make(&rt_exc_SystemExit, 0, NULL)
                                                  : rt_exc_make(&rt_exc_SystemExit, 1, &a[0]);
-    ntab_put((ntab **)&e.v.o->extra, rt_name_c("code"), code);
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("code"), code);
     rt_raise_val(e);
 }
-static rt_val sys_trace_fn = { RT_T_NONE, { 0 } };
-static rt_val sys_profile_fn = { RT_T_NONE, { 0 } };
+static rt_val sys_trace_fn = RT_VAL_NONE_INIT;
+static rt_val sys_profile_fn = RT_VAL_NONE_INIT;
 static int sys_hooks_rooted;
 
 static void sys_root_hooks(void)
@@ -179,9 +179,9 @@ static rt_val sys_is_finalizing(rt_val *a, int64_t n)
 
 static bool sys_is_callable(rt_val v)
 {
-    if (v.tag == RT_T_FUNC || v.tag == RT_T_BOUND || v.tag == RT_T_CLASS) return true;
+    if (rt_val_is_func(v) || rt_val_is_bound(v) || rt_val_is_class(v)) return true;
     rt_val ignore;
-    return v.tag == RT_T_OBJ && mro_method(v.v.o->cls, rt_name_c("__call__"), &ignore);
+    return rt_val_is_obj(v) && mro_method(rt_val_obj_ptr(v)->cls, rt_name_c("__call__"), &ignore);
 }
 
 static rt_class *const sys_agh_bases[] = { &rt_type_tuple };
@@ -190,11 +190,11 @@ static int sys_agh_inited;
 
 static rt_val sys_agh_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &sys_agh_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &sys_agh_class))
         rt_fail("TypeError", "descriptor '__repr__' requires an 'asyncgen_hooks' object");
-    rt_pobj *po = (rt_pobj *)a[0].v.o;
-    rt_val fi = (po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 1) ? po->payload.v.t->items[0] : rt_val_none();
-    rt_val fin = (po->payload.tag == RT_T_TUPLE && po->payload.v.t->len >= 2) ? po->payload.v.t->items[1] : rt_val_none();
+    rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
+    rt_val fi = (rt_val_is_tuple(po->payload) && rt_val_tuple_ptr(po->payload)->len >= 1) ? rt_val_tuple_ptr(po->payload)->items[0] : rt_val_none();
+    rt_val fin = (rt_val_is_tuple(po->payload) && rt_val_tuple_ptr(po->payload)->len >= 2) ? rt_val_tuple_ptr(po->payload)->items[1] : rt_val_none();
     size_t mark = g_sb.len;
     sb_puts("asyncgen_hooks(firstiter=");
     rt_str r0 = rt_val_repr(fi);
@@ -208,7 +208,7 @@ static rt_val sys_agh_repr(rt_val *a, int64_t n)
 
 SYS_FUNC(sysf_agh_repr, sys_agh_repr, "asyncgen_hooks.__repr__");
 static rt_slot sys_agh_slots[] = {
-    { "__repr__", { RT_T_FUNC, { .fn = &sysf_agh_repr } }, 1, 0, NULL },
+    RT_SLOT_FN("__repr__", sysf_agh_repr),
 };
 static rt_class sys_agh_class = {
     .name = "asyncgen_hooks",
@@ -244,18 +244,18 @@ static rt_val sys_set_asyncgen_hooks(rt_val *a, int64_t n)
     (void)n;
     rt_val fi = a[0];
     rt_val fin = a[1];
-    if (fi.tag != RT_T_DUMMY && fi.tag != RT_T_NONE && !sys_is_callable(fi))
+    if (!rt_val_is_dummy(fi) && !rt_val_is_none(fi) && !sys_is_callable(fi))
         rt_fail_fmt("TypeError", "callable firstiter expected, got %s", tag_name(fi));
-    if (fin.tag != RT_T_DUMMY && fin.tag != RT_T_NONE && !sys_is_callable(fin))
+    if (!rt_val_is_dummy(fin) && !rt_val_is_none(fin) && !sys_is_callable(fin))
         rt_fail_fmt("TypeError", "callable finalizer expected, got %s", tag_name(fin));
     sys_root_hooks();
-    if (fi.tag != RT_T_DUMMY) rt_agen_firstiter = fi;
-    if (fin.tag != RT_T_DUMMY) rt_agen_finalizer = fin;
+    if (!rt_val_is_dummy(fi)) rt_agen_firstiter = fi;
+    if (!rt_val_is_dummy(fin)) rt_agen_finalizer = fin;
     return rt_val_none();
 }
 
 static const char *const sys_agh_pnames[] = { "firstiter", "finalizer" };
-static rt_val sys_agh_defaults[2] = { { RT_T_DUMMY, { 0 } }, { RT_T_DUMMY, { 0 } } };
+static rt_val sys_agh_defaults[2] = { RT_VAL_DUMMY_INIT, RT_VAL_DUMMY_INIT };
 static rt_func sysf_set_asyncgen_hooks = {
     .fn = sys_set_asyncgen_hooks, .name = "set_asyncgen_hooks",
     .nparams = 2, .ndefaults = 2, .defaults = sys_agh_defaults, .pnames = sys_agh_pnames,

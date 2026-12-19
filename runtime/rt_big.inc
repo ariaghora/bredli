@@ -12,8 +12,8 @@
 
 void bv_set(bview *v, rt_val x)
 {
-    if (x.tag == RT_T_BIG) { v->d = x.v.bg->d; v->n = x.v.bg->n; v->neg = x.v.bg->neg; return; }
-    rt_int i = x.v.i;
+    if (rt_val_is_big(x)) { v->d = rt_val_big_ptr(x)->d; v->n = rt_val_big_ptr(x)->n; v->neg = rt_val_big_ptr(x)->neg; return; }
+    rt_int i = rt_val_i48(x);
     uint64_t m = i < 0 ? (uint64_t)0 - (uint64_t)i : (uint64_t)i;
     v->neg = i < 0;
     v->buf[0] = (uint32_t)(m & BIG_MASK);
@@ -32,23 +32,56 @@ static rt_big *big_new(int64_t cap)
     return b;
 }
 
-/* b->d[0..n) holds a magnitude: strip the zero limbs at the top and return the int, as a plain int64 when it fits. */
+/* b->d[0..n) holds a magnitude: strip zero limbs and return inline RT_T_INT when it fits 48-bit signed int, else RT_T_BIG. */
 static rt_val big_norm(rt_big *b, int64_t n, int neg)
 {
     while (n > 0 && b->d[n - 1] == 0) n--;
-    if (n == 0) return rt_val_int(0);
+    if (n == 0) return rt_val_int_inline(0);
     if (n <= 2) {
         uint64_t m = (uint64_t)b->d[0] | (n == 2 ? (uint64_t)b->d[1] << 32 : 0);
-        if (!neg && m <= (uint64_t)INT64_MAX) return rt_val_int((rt_int)m);
-        if (neg && m <= (uint64_t)INT64_MAX) return rt_val_int(-(rt_int)m);
-        if (neg && m == (uint64_t)INT64_MAX + 1) return rt_val_int(INT64_MIN);
+        if (!neg && m <= (uint64_t)RT_INT48_MAX) return rt_val_int_inline((rt_int)m);
+        if (neg && m <= (uint64_t)RT_INT48_SIGN) return rt_val_int_inline(rt_wrap((uint64_t)0 - m));
     }
     b->n = n;
     b->neg = neg;
-    rt_val v;
-    v.tag = RT_T_BIG;
-    v.v.bg = b;
-    return v;
+    return rt_val_big(b);
+}
+
+rt_val rt_big_from_i64(rt_int i)
+{
+    if (rt_int_fits_i48(i)) return rt_val_int_inline(i);
+    int neg = i < 0;
+    uint64_t m = neg ? (uint64_t)0 - (uint64_t)i : (uint64_t)i;
+    rt_big *b = big_new(2);
+    b->d[0] = (uint32_t)(m & BIG_MASK);
+    b->d[1] = (uint32_t)(m >> 32);
+    b->n = b->d[1] ? 2 : 1;
+    b->neg = neg;
+    return rt_val_big(b);
+}
+
+bool rt_big_to_i64(rt_val v, rt_int *out)
+{
+    if (rt_val_is_int(v) || rt_val_is_bool(v)) { *out = rt_val_i48(v); return true; }
+    if (!rt_val_is_big(v)) return false;
+    const rt_big *b = rt_val_big_ptr(v);
+    if (b->n > 2) return false;
+    uint64_t m = (uint64_t)b->d[0] | (b->n == 2 ? (uint64_t)b->d[1] << 32 : 0);
+    if (!b->neg) {
+        if (m > (uint64_t)INT64_MAX) return false;
+        *out = (rt_int)m;
+        return true;
+    }
+    if (m > (uint64_t)INT64_MAX + 1u) return false;
+    *out = m == (uint64_t)INT64_MAX + 1u ? INT64_MIN : -(rt_int)m;
+    return true;
+}
+
+rt_int rt_big_to_i64_unchecked(rt_val v)
+{
+    rt_int i = 0;
+    rt_big_to_i64(v, &i);
+    return i;
 }
 
 rt_val big_from_mag(const uint32_t *d, int64_t n, int neg)      /* copies */
@@ -291,7 +324,7 @@ rt_val rt_big_abs(rt_val a)
 {
     bview x;
     bv_set(&x, a);
-    return x.neg ? big_from_mag(x.d, x.n, 0) : (a.tag == RT_T_BOOL ? rt_val_int(a.v.i) : a);
+    return x.neg ? big_from_mag(x.d, x.n, 0) : (rt_val_is_bool(a) ? rt_val_int(rt_val_i48(a)) : a);
 }
 
 void rt_big_divmod(rt_val a, rt_val b, rt_val *qo, rt_val *ro)             /* floor division, ZeroDivisionError */
@@ -331,18 +364,18 @@ rt_val rt_big_pow(rt_val base, rt_val exp)
 {
     bview bv;
     bv_set(&bv, base);
-    if (exp.tag == RT_T_BIG) {                                           /* only 0, 1 and -1 have a result that fits in memory */
+    if (rt_val_is_big(exp)) {                                           /* only 0, 1 and -1 have a result that fits in memory */
         if (bv.n == 0) return rt_val_int(0);
-        if (bv.n == 1 && bv.d[0] == 1) return bv.neg ? rt_val_int((exp.v.bg->d[0] & 1) ? -1 : 1) : rt_val_int(1);
+        if (bv.n == 1 && bv.d[0] == 1) return bv.neg ? rt_val_int((rt_val_big_ptr(exp)->d[0] & 1) ? -1 : 1) : rt_val_int(1);
         rt_fail("MemoryError", "");
     }
-    uint64_t e = (uint64_t)exp.v.i;
+    uint64_t e = (uint64_t)rt_val_i48(exp);
     if (e == 0) return rt_val_int(1);
     if (bv.n == 0) return rt_val_int(0);
     if (bv.n == 1 && bv.d[0] == 1) return bv.neg ? rt_val_int((e & 1) ? -1 : 1) : rt_val_int(1);
     if ((uint64_t)bv_bits(&bv) > (uint64_t)BIG_MAX_LIMBS * 32 / e) rt_fail("MemoryError", "");
     int top = bit_length_u64(e);
-    rt_val r = base.tag == RT_T_BOOL ? rt_val_int(base.v.i) : base;
+    rt_val r = rt_val_is_bool(base) ? rt_val_int(rt_val_i48(base)) : base;
     base = r;
     for (int i = top - 2; i >= 0; i--) {
         r = rt_big_mul(r, r);
@@ -357,11 +390,11 @@ rt_val rt_big_shl(rt_val a, rt_val n)
 {
     bview x;
     bv_set(&x, a);
-    if (n.tag != RT_T_BIG && n.v.i < 0) rt_fail("ValueError", "negative shift count");
-    if (n.tag == RT_T_BIG && n.v.bg->neg) rt_fail("ValueError", "negative shift count");
+    if (!rt_val_is_big(n) && rt_val_i48(n) < 0) rt_fail("ValueError", "negative shift count");
+    if (rt_val_is_big(n) && rt_val_big_ptr(n)->neg) rt_fail("ValueError", "negative shift count");
     if (x.n == 0) return rt_val_int(0);
-    if (n.tag == RT_T_BIG || n.v.i / 32 + x.n + 1 > BIG_MAX_LIMBS) rt_fail("OverflowError", "too many digits in integer");
-    int64_t s = n.v.i;
+    if (rt_val_is_big(n) || rt_val_i48(n) / 32 + x.n + 1 > BIG_MAX_LIMBS) rt_fail("OverflowError", "too many digits in integer");
+    int64_t s = rt_val_i48(n);
     rt_big *r = big_new(x.n + s / 32 + 1);
     int64_t len = mag_shl(r->d, x.d, x.n, s);
     return big_norm(r, len, x.neg);
@@ -371,13 +404,13 @@ rt_val rt_big_shr(rt_val a, rt_val n)
 {
     bview x;
     bv_set(&x, a);
-    if (n.tag != RT_T_BIG && n.v.i < 0) rt_fail("ValueError", "negative shift count");
-    if (n.tag == RT_T_BIG && n.v.bg->neg) rt_fail("ValueError", "negative shift count");
+    if (!rt_val_is_big(n) && rt_val_i48(n) < 0) rt_fail("ValueError", "negative shift count");
+    if (rt_val_is_big(n) && rt_val_big_ptr(n)->neg) rt_fail("ValueError", "negative shift count");
     if (x.n == 0) return rt_val_int(0);
-    if (n.tag == RT_T_BIG || n.v.i / 32 >= x.n) return rt_val_int(x.neg ? -1 : 0);
+    if (rt_val_is_big(n) || rt_val_i48(n) / 32 >= x.n) return rt_val_int(x.neg ? -1 : 0);
     rt_big *r = big_new(x.n);
     bool lost;
-    int64_t len = mag_shr(r->d, x.d, x.n, n.v.i, &lost);
+    int64_t len = mag_shr(r->d, x.d, x.n, rt_val_i48(n), &lost);
     if (x.neg && lost) {                                                  /* floor: -(|a| >> n) - 1 more when bits were lost */
         uint64_t c = 1;
         for (int64_t i = 0; i < len; i++) { c += r->d[i]; r->d[i] = (uint32_t)c; c >>= 32; }
@@ -448,7 +481,7 @@ int64_t rt_big_bit_count(rt_val a)
 
 int rt_big_cmp(rt_val a, rt_val b)                                        /* -1, 0, 1 */
 {
-    if (a.tag != RT_T_BIG && b.tag != RT_T_BIG) return a.v.i < b.v.i ? -1 : a.v.i > b.v.i ? 1 : 0;
+    if (!rt_val_is_big(a) && !rt_val_is_big(b)) return rt_val_i48(a) < rt_val_i48(b) ? -1 : rt_val_i48(a) > rt_val_i48(b) ? 1 : 0;
     bview x, y;
     bv_set(&x, a);
     bv_set(&y, b);
@@ -511,9 +544,10 @@ rt_val rt_big_from_double(double x)                                       /* the
 int rt_big_cmp_f(rt_val a, double f)                                      /* exact: -1, 0, 1, or 2 when f is NaN */
 {
     if (isnan(f)) return 2;
-    if (a.tag != RT_T_BIG) return rt_cmp_if(a.v.i, f);
+    rt_int ai;
+    if (rt_big_to_i64(a, &ai)) return rt_cmp_if(ai, f);
     if (isinf(f)) return f > 0 ? -1 : 1;
-    if (f > -9223372036854775808.0 && f < 9223372036854775808.0) return a.v.bg->neg ? -1 : 1;     /* |a| >= 2**63 > |f| */
+    if (f > -9223372036854775808.0 && f < 9223372036854775808.0) return rt_val_big_ptr(a)->neg ? -1 : 1;     /* |a| >= 2**63 > |f| */
     double t = trunc(f);
     int c = rt_big_cmp(a, rt_big_from_double(t));
     if (c != 0) return c;
@@ -675,7 +709,7 @@ rt_val rt_big_gcd(rt_val a, rt_val b)
 {
     a = rt_big_abs(a);
     b = rt_big_abs(b);
-    while (!(b.tag == RT_T_INT && b.v.i == 0)) {
+    while (!(rt_val_is_int(b) && rt_val_i48(b) == 0)) {
         rt_val t = rt_big_mod(a, b);
         a = b;
         b = t;
@@ -685,8 +719,8 @@ rt_val rt_big_gcd(rt_val a, rt_val b)
 
 rt_val rt_big_isqrt(rt_val n)                                              /* n >= 0; floor(sqrt(n)) by Newton's method */
 {
-    if (n.tag != RT_T_BIG) {
-        rt_int v = n.v.i;
+    if (!rt_val_is_big(n)) {
+        rt_int v = rt_val_i48(n);
         if (v < 2) return n;
         uint64_t s = (uint64_t)sqrt((double)v);
         while (s * s > (uint64_t)v) s--;
@@ -721,13 +755,13 @@ rt_val rt_big_factorial(rt_int n)                                          /* n 
 
 rt_pint rt_ifloordiv_s(rt_pint a, rt_pint b)
 {
-    if (b.tag == RT_T_INT && b.v.i == -1) return rt_big_neg(a);          /* INT64_MIN // -1 is a big */
+    if (rt_val_is_int(b) && rt_val_i48(b) == -1) return rt_big_neg(a);          /* INT64_MIN // -1 is a big */
     return rt_big_floordiv(a, b);                                         /* also the ZeroDivisionError */
 }
 
 rt_pint rt_imod_s(rt_pint a, rt_pint b)
 {
-    if (b.tag == RT_T_INT && b.v.i == -1) return rt_val_int(0);
+    if (rt_val_is_int(b) && rt_val_i48(b) == -1) return rt_val_int(0);
     return rt_big_mod(a, b);
 }
 
@@ -735,9 +769,9 @@ static bool pow_mul_fits(rt_int a, rt_int b, rt_int *out) { return rt_wide_to_i6
 
 rt_pint rt_ipow(rt_pint base, rt_pint exp)
 {
-    if ((base.tag | exp.tag) == 0) {
-        rt_int result = 1, b = base.v.i;
-        uint64_t e = (uint64_t)exp.v.i;
+    if ((rt_val_tag(base) | rt_val_tag(exp)) == 0) {
+        rt_int result = 1, b = rt_val_i48(base);
+        uint64_t e = (uint64_t)rt_val_i48(exp);
         bool ok = true;
         while (e && ok) {
             if ((e & 1) && !pow_mul_fits(result, b, &result)) ok = false;
@@ -752,7 +786,7 @@ rt_pint rt_ipow(rt_pint base, rt_pint exp)
 
 rt_float rt_itruediv(rt_pint a, rt_pint b)
 {
-    if ((a.tag | b.tag) == 0) return rt_truediv_int(a.v.i, b.v.i);
+    if ((rt_val_tag(a) | rt_val_tag(b)) == 0) return rt_truediv_int(rt_val_i48(a), rt_val_i48(b));
     return rt_big_truediv(a, b);
 }
 
@@ -784,10 +818,10 @@ rt_pint rt_range_len_big(rt_pint start, rt_pint stop, rt_pint step)       /* (|s
 
 uint64_t rt_pint_sat_u64(rt_pint n)                                       /* n >= 0 */
 {
-    if (n.tag != RT_T_BIG) return (uint64_t)n.v.i;
-    if (n.v.bg->n > 2) return UINT64_MAX;
-    uint64_t m = n.v.bg->d[0];                                            /* a big int is at least 2**63, so 1 or 2 limbs hold it exactly when it is below 2**64 */
-    if (n.v.bg->n == 2) m |= (uint64_t)n.v.bg->d[1] << 32;
+    if (!rt_val_is_big(n)) return (uint64_t)rt_val_i48(n);
+    if (rt_val_big_ptr(n)->n > 2) return UINT64_MAX;
+    uint64_t m = rt_val_big_ptr(n)->d[0];                                            /* a big int is at least 2**63, so 1 or 2 limbs hold it exactly when it is below 2**64 */
+    if (rt_val_big_ptr(n)->n == 2) m |= (uint64_t)rt_val_big_ptr(n)->d[1] << 32;
     return m;
 }
 

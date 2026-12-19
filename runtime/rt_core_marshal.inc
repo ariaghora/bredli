@@ -164,15 +164,15 @@ static void mar_w_object(mar_writer *w, rt_val v)
         rt_fail("ValueError", "Maximum marshal depth exceeded");
     }
 
-    switch (v.tag) {
+    switch (rt_val_tag(v)) {
     case RT_T_NONE:
         mar_w_byte(w, (unsigned char)MAR_TYPE_NONE);
         break;
     case RT_T_BOOL:
-        mar_w_byte(w, (unsigned char)(v.v.i ? MAR_TYPE_TRUE : MAR_TYPE_FALSE));
+        mar_w_byte(w, (unsigned char)(rt_val_i48(v) ? MAR_TYPE_TRUE : MAR_TYPE_FALSE));
         break;
     case RT_T_INT: {
-        int64_t x = v.v.i;
+        int64_t x = rt_val_i48(v);
         if (x >= INT32_MIN && x <= INT32_MAX) {
             mar_w_byte(w, (unsigned char)MAR_TYPE_INT);
             mar_w_u32(w, (uint32_t)(int32_t)x);
@@ -187,50 +187,50 @@ static void mar_w_object(mar_writer *w, rt_val v)
         break;
     }
     case RT_T_BIG: {
-        mar_w_long_limbs(w, v.v.bg->d, v.v.bg->n, v.v.bg->neg);
+        mar_w_long_limbs(w, rt_val_big_ptr(v)->d, rt_val_big_ptr(v)->n, rt_val_big_ptr(v)->neg);
         break;
     }
     case RT_T_FLOAT: {
         if (w->version > 1) {
             mar_w_byte(w, (unsigned char)MAR_TYPE_BINARY_FLOAT);
-            mar_w_double_le(w, v.v.f);
+            mar_w_double_le(w, rt_val_flt(v));
         } else {
             mar_w_byte(w, (unsigned char)MAR_TYPE_FLOAT);
-            mar_w_float_ascii(w, v.v.f);
+            mar_w_float_ascii(w, rt_val_flt(v));
         }
         break;
     }
     case RT_T_COMPLEX: {
         if (w->version > 1) {
             mar_w_byte(w, (unsigned char)MAR_TYPE_BINARY_COMPLEX);
-            mar_w_double_le(w, v.v.cx->re);
-            mar_w_double_le(w, v.v.cx->im);
+            mar_w_double_le(w, rt_val_complex_ptr(v)->re);
+            mar_w_double_le(w, rt_val_complex_ptr(v)->im);
         } else {
             mar_w_byte(w, (unsigned char)MAR_TYPE_COMPLEX);
-            mar_w_float_ascii(w, v.v.cx->re);
-            mar_w_float_ascii(w, v.v.cx->im);
+            mar_w_float_ascii(w, rt_val_complex_ptr(v)->re);
+            mar_w_float_ascii(w, rt_val_complex_ptr(v)->im);
         }
         break;
     }
     case RT_T_BYTES:
     case RT_T_BYTEARRAY:
     case RT_T_MEMVIEW: {
-        int64_t blen = v.v.by->len;
+        int64_t blen = rt_val_bytes_ptr(v)->len;
         if (blen > INT32_MAX) rt_fail("ValueError", "bytes too large to marshal");
         mar_w_byte(w, (unsigned char)MAR_TYPE_STRING);
         mar_w_u32(w, (uint32_t)blen);
         if (by_strided(v)) {
             for (int64_t i = 0; i < blen; i++) {
-                mar_w_byte(w, v.v.by->p[i * v.v.by->stride]);
+                mar_w_byte(w, rt_val_bytes_ptr(v)->p[i * rt_val_bytes_ptr(v)->stride]);
             }
         } else {
-            mar_w_bytes(w, v.v.by->p, blen);
+            mar_w_bytes(w, rt_val_bytes_ptr(v)->p, blen);
         }
         break;
     }
     case RT_T_STR: {
-        const char *p = v.v.s->p ? v.v.s->p : "";
-        int64_t len = v.v.s->len;
+        const char *p = rt_val_str_ptr(v)->p ? rt_val_str_ptr(v)->p : "";
+        int64_t len = rt_val_str_ptr(v)->len;
         if (len > INT32_MAX) rt_fail("ValueError", "str too large to marshal");
         if (w->version >= 3 && mar_str_is_ascii(p, len)) {
             if (len < 256) {
@@ -248,7 +248,7 @@ static void mar_w_object(mar_writer *w, rt_val v)
         break;
     }
     case RT_T_TUPLE: {
-        int64_t len = v.v.t->len;
+        int64_t len = rt_val_tuple_ptr(v)->len;
         if (len > INT32_MAX) rt_fail("ValueError", "tuple too large to marshal");
         if (w->version >= 4 && len < 256) {
             mar_w_byte(w, (unsigned char)MAR_TYPE_SMALL_TUPLE);
@@ -258,25 +258,25 @@ static void mar_w_object(mar_writer *w, rt_val v)
             mar_w_u32(w, (uint32_t)len);
         }
         for (int64_t i = 0; i < len; i++) {
-            mar_w_object(w, v.v.t->items[i]);
+            mar_w_object(w, rt_val_tuple_ptr(v)->items[i]);
         }
         break;
     }
     case RT_T_LIST: {
-        int64_t len = v.v.l->len;
+        int64_t len = rt_val_list_ptr(v)->len;
         if (len > INT32_MAX) rt_fail("ValueError", "list too large to marshal");
         mar_w_byte(w, (unsigned char)MAR_TYPE_LIST);
         mar_w_u32(w, (uint32_t)len);
         for (int64_t i = 0; i < len; i++) {
-            mar_w_object(w, rt_list_get(v.v.l, i));
+            mar_w_object(w, rt_list_get(rt_val_list_ptr(v), i));
         }
         break;
     }
     case RT_T_DICT: {
         mar_w_byte(w, (unsigned char)MAR_TYPE_DICT);
-        rt_dict *d = v.v.d;
+        rt_dict *d = rt_val_dict_ptr(v);
         for (int64_t i = 0; i < d->nent; i++) {
-            if (d->ent[i].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(d->ent[i].key)) continue;
             mar_w_object(w, d->ent[i].key);
             mar_w_object(w, d->ent[i].value);
         }
@@ -284,7 +284,7 @@ static void mar_w_object(mar_writer *w, rt_val v)
         break;
     }
     case RT_T_SET: {
-        rt_set *st = v.v.st;
+        rt_set *st = rt_val_set_ptr(v);
         int64_t len = st->used;
         if (len > INT32_MAX) rt_fail("ValueError", "set too large to marshal");
         mar_w_byte(w, (unsigned char)(st->frozen ? MAR_TYPE_FROZENSET : MAR_TYPE_SET));
@@ -297,7 +297,7 @@ static void mar_w_object(mar_writer *w, rt_val v)
         break;
     }
     case RT_T_CLASS: {
-        if (v.v.c == &rt_exc_StopIteration) {
+        if (rt_val_class_ptr(v) == &rt_exc_StopIteration) {
             mar_w_byte(w, (unsigned char)MAR_TYPE_STOPITER);
             break;
         }
@@ -308,7 +308,7 @@ static void mar_w_object(mar_writer *w, rt_val v)
             mar_w_byte(w, (unsigned char)MAR_TYPE_ELLIPSIS);
             break;
         }
-        if (v.v.o->cls == &rt_type_code) {
+        if (rt_val_obj_ptr(v)->cls == &rt_type_code) {
             if (!w->allow_code) rt_fail("ValueError", "marshalling code objects is disallowed");
             rt_fail("ValueError", "unmarshallable object");
         }
@@ -350,10 +350,10 @@ static void mar_r_read_exact(mar_reader *r, unsigned char *dst, int64_t n)
     if (!RT_BYTESLIKE_P(data)) {
         rt_fail_fmt("TypeError", "f.read() returned not bytes, got '%s'", tag_name(data));
     }
-    if (data.v.by->len < n) {
+    if (rt_val_bytes_ptr(data)->len < n) {
         rt_fail("EOFError", "EOF read where object expected");
     }
-    memcpy(dst, data.v.by->p, (size_t)n);
+    memcpy(dst, rt_val_bytes_ptr(data)->p, (size_t)n);
 }
 
 static unsigned char mar_r_byte(mar_reader *r)
@@ -436,7 +436,7 @@ static rt_val mar_r_object(mar_reader *r, int allow_null)
     case MAR_TYPE_NULL:
         if (allow_null) {
             r->depth--;
-            res.tag = RT_T_DUMMY;
+            res = rt_val_dummy();
             return res;
         }
         rt_fail("ValueError", "bad marshal data (NULL)");
@@ -583,7 +583,7 @@ static rt_val mar_r_object(mar_reader *r, int allow_null)
         if (ridx >= 0) r->refs[ridx] = res;
         for (;;) {
             rt_val k = mar_r_object(r, 1);
-            if (k.tag == RT_T_DUMMY) break;
+            if (rt_val_is_dummy(k)) break;
             rt_val val = mar_r_object(r, 0);
             rt_dict_set(d, k, val);
         }
@@ -598,9 +598,9 @@ static rt_val mar_r_object(mar_reader *r, int allow_null)
         rt_val s = rt_set_empty(0);
         if (ridx >= 0 && !frozen) r->refs[ridx] = s;
         for (int64_t i = 0; i < (int64_t)slen; i++) {
-            rt_set_add(s.v.st, mar_r_object(r, 0));
+            rt_set_add(rt_val_set_ptr(s), mar_r_object(r, 0));
         }
-        if (frozen) s.v.st->frozen = 1;
+        if (frozen) rt_val_set_ptr(s)->frozen = 1;
         res = s;
         if (ridx >= 0) r->refs[ridx] = res;
         break;
@@ -633,9 +633,9 @@ static rt_val mar_dumps(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 3) rt_fail_fmt("TypeError", "dumps() takes 1 or 2 positional arguments (%lld given)", (long long)n);
     int version = MAR_VERSION;
-    if (n >= 2 && a[1].tag != RT_T_DUMMY) version = (int)tm_int_arg(a[1]);
+    if (n >= 2 && !rt_val_is_dummy(a[1])) version = (int)tm_int_arg(a[1]);
     int allow_code = 1;
-    if (n >= 3 && a[2].tag != RT_T_DUMMY) allow_code = rt_val_truthy(a[2]);
+    if (n >= 3 && !rt_val_is_dummy(a[2])) allow_code = rt_val_truthy(a[2]);
 
     mar_writer w;
     memset(&w, 0, sizeof w);
@@ -652,20 +652,20 @@ static rt_val mar_loads(rt_val *a, int64_t n)
         rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[0]));
     }
     int allow_code = 1;
-    if (n >= 2 && a[1].tag != RT_T_DUMMY) allow_code = rt_val_truthy(a[1]);
+    if (n >= 2 && !rt_val_is_dummy(a[1])) allow_code = rt_val_truthy(a[1]);
 
     mar_reader r;
     memset(&r, 0, sizeof r);
     r.allow_code = allow_code;
     if (by_strided(a[0])) {
-        int64_t blen = a[0].v.by->len;
+        int64_t blen = rt_val_bytes_ptr(a[0])->len;
         unsigned char *tmp = blen > 0 ? (unsigned char *)rt_alloc_atomic((size_t)blen) : NULL;
-        for (int64_t i = 0; i < blen; i++) tmp[i] = a[0].v.by->p[i * a[0].v.by->stride];
+        for (int64_t i = 0; i < blen; i++) tmp[i] = rt_val_bytes_ptr(a[0])->p[i * rt_val_bytes_ptr(a[0])->stride];
         r.buf = tmp;
         r.len = blen;
     } else {
-        r.buf = a[0].v.by->p;
-        r.len = a[0].v.by->len;
+        r.buf = rt_val_bytes_ptr(a[0])->p;
+        r.len = rt_val_bytes_ptr(a[0])->len;
     }
     return mar_r_object(&r, 0);
 }
@@ -674,9 +674,9 @@ static rt_val mar_dump(rt_val *a, int64_t n)
 {
     if (n < 2 || n > 4) rt_fail_fmt("TypeError", "dump() takes 2 or 3 positional arguments (%lld given)", (long long)n);
     int version = MAR_VERSION;
-    if (n >= 3 && a[2].tag != RT_T_DUMMY) version = (int)tm_int_arg(a[2]);
+    if (n >= 3 && !rt_val_is_dummy(a[2])) version = (int)tm_int_arg(a[2]);
     int allow_code = 1;
-    if (n >= 4 && a[3].tag != RT_T_DUMMY) allow_code = rt_val_truthy(a[3]);
+    if (n >= 4 && !rt_val_is_dummy(a[3])) allow_code = rt_val_truthy(a[3]);
 
     rt_val write_fn = rt_val_getattr(a[1], rt_name_c("write"));
     mar_writer w;
@@ -693,7 +693,7 @@ static rt_val mar_load(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "load() takes 1 positional argument (%lld given)", (long long)n);
     int allow_code = 1;
-    if (n >= 2 && a[1].tag != RT_T_DUMMY) allow_code = rt_val_truthy(a[1]);
+    if (n >= 2 && !rt_val_is_dummy(a[1])) allow_code = rt_val_truthy(a[1]);
 
     rt_val read_fn = rt_val_getattr(a[0], rt_name_c("read"));
     mar_reader r;
@@ -705,7 +705,7 @@ static rt_val mar_load(rt_val *a, int64_t n)
 }
 
 static const char *const mar_dumps_pnames[] = { "value", "version", "allow_code" };
-static rt_val mar_dumps_defaults[] = { { RT_T_INT, { .i = MAR_VERSION } } };
+static rt_val mar_dumps_defaults[] = { RT_VAL_INT_INIT(MAR_VERSION) };
 static const uint8_t mar_kwdef1[] = { 1 };
 static const rt_sig mar_dumps_sig = { .nposonly = 2, .nkwonly = 1, .kwhasdef = mar_kwdef1 };
 static rt_func marf_dumps = {
@@ -721,7 +721,7 @@ static rt_func marf_loads = {
 };
 
 static const char *const mar_dump_pnames[] = { "value", "file", "version", "allow_code" };
-static rt_val mar_dump_defaults[] = { { RT_T_INT, { .i = MAR_VERSION } } };
+static rt_val mar_dump_defaults[] = { RT_VAL_INT_INIT(MAR_VERSION) };
 static const rt_sig mar_dump_sig = { .nposonly = 3, .nkwonly = 1, .kwhasdef = mar_kwdef1 };
 static rt_func marf_dump = {
     .fn = mar_dump, .name = "dump", .nparams = 3, .ndefaults = 1,

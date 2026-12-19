@@ -51,7 +51,7 @@ void sg_note(rt_val e, const char *msg)
     char *tc = arena_alloc(tl + 1), *nc = arena_alloc(nl + 1);
     memcpy(tc, t, tl); tc[tl] = 0;
     memcpy(nc, n, nl); nc[nl] = 0;
-    sg_exc = e.v.o;
+    sg_exc = rt_val_obj_ptr(e);
     sg_on_class = on_class;
     sg_type = tc;
     sg_name = nc;
@@ -84,10 +84,10 @@ static void sg_add_ntab(const char **cand, int *n, const ntab *t)
     if (t->dict) {                                  /* the instance gave out its __dict__: the dict holds the attributes */
         for (int64_t i = 0; i < t->dict->nent; i++) {
             const rt_val k = t->dict->ent[i].key;
-            if (k.tag != RT_T_STR) continue;
-            char *s = arena_alloc((size_t)k.v.s->len + 1);
-            memcpy(s, k.v.s->p, (size_t)k.v.s->len);
-            s[k.v.s->len] = 0;
+            if (!rt_val_is_str(k)) continue;
+            char *s = arena_alloc((size_t)rt_val_str_ptr(k)->len + 1);
+            memcpy(s, rt_val_str_ptr(k)->p, (size_t)rt_val_str_ptr(k)->len);
+            s[rt_val_str_ptr(k)->len] = 0;
             sg_add(cand, n, s);
         }
         return;
@@ -114,9 +114,9 @@ static const char *sg_best(void)
             sg_add_ntab(cand, &n, (const ntab *)m->extra);
             if (sg_on_class) continue;
             for (int32_t i = 0; i < m->nfields; i++)
-                if (sg_recv.tag != RT_T_OBJ || field_present(sg_recv.v.o, &m->fields[i])) sg_add(cand, &n, m->fields[i].name);
+                if (!rt_val_is_obj(sg_recv) || field_present(rt_val_obj_ptr(sg_recv), &m->fields[i])) sg_add(cand, &n, m->fields[i].name);
         }
-        if (!sg_on_class && sg_recv.tag == RT_T_OBJ) sg_add_ntab(cand, &n, (const ntab *)sg_recv.v.o->extra);
+        if (!sg_on_class && rt_val_is_obj(sg_recv)) sg_add_ntab(cand, &n, (const ntab *)rt_val_obj_ptr(sg_recv)->extra);
     } else if (!sg_on_class) {
         sg_add_table(cand, &n, sg_type);
     }
@@ -157,7 +157,7 @@ static const char *sg_twin(void)
 const char *sg_suffix(rt_val exc, char *buf, size_t cap)
 {
     buf[0] = 0;
-    if (exc.tag != RT_T_OBJ || exc.v.o != sg_exc) return buf;
+    if (!rt_val_is_obj(exc) || rt_val_obj_ptr(exc) != sg_exc) return buf;
     const char *best = sg_best();
     if (best) snprintf(buf, cap, ". Did you mean '.%s' instead of '.%s'?", best, sg_name);
     else if (sg_twin()) snprintf(buf, cap, ". Did you mean to use a '%s' object?", sg_twin());
@@ -219,7 +219,7 @@ static void dir_add_ntab(dir_buf *b, const ntab *t)
     if (t->dict) {
         for (int64_t i = 0; i < t->dict->nent; i++) {
             const rt_val k = t->dict->ent[i].key;
-            if (k.tag == RT_T_STR) dir_push_str(b, *k.v.s);
+            if (rt_val_is_str(k)) dir_push_str(b, *rt_val_str_ptr(k));
         }
         return;
     }
@@ -282,39 +282,39 @@ static void dir_add_class_mro(dir_buf *b, rt_class *c, bool is_inst)
 rt_val rt_dir_default(rt_val x)
 {
     dir_buf b = { NULL, 0, 0 };
-    if (x.tag == RT_T_OBJ) {
-        rt_class *c = x.v.o->cls;
+    if (rt_val_is_obj(x)) {
+        rt_class *c = rt_val_obj_ptr(x)->cls;
         if (rt_class_is_subclass(c, &rt_native_module_class)) {
-            dir_add_ntab(&b, (const ntab *)x.v.o->extra);
+            dir_add_ntab(&b, (const ntab *)rt_val_obj_ptr(x)->extra);
             return dir_finish(&b);
         }
         dir_add_class_mro(&b, c, true);
         for (int32_t k = 0; k < c->nmro; k++) {
             rt_class *m = c->mro[k];
             for (int32_t i = 0; i < m->nfields; i++)
-                if (field_present(x.v.o, &m->fields[i])) dir_push_cstr(&b, m->fields[i].name);
+                if (field_present(rt_val_obj_ptr(x), &m->fields[i])) dir_push_cstr(&b, m->fields[i].name);
         }
-        dir_add_ntab(&b, (const ntab *)x.v.o->extra);
+        dir_add_ntab(&b, (const ntab *)rt_val_obj_ptr(x)->extra);
         return dir_finish(&b);
     }
-    if (x.tag == RT_T_CLASS) {
-        dir_add_class_mro(&b, x.v.c, false);
+    if (rt_val_is_class(x)) {
+        dir_add_class_mro(&b, rt_val_class_ptr(x), false);
         return dir_finish(&b);
     }
     if (!dir_add_table(&b, tag_name(x))) {
         dir_add_table(&b, "object_inst");
-        if (x.tag == RT_T_FUNC) {
+        if (rt_val_is_func(x)) {
             static const char *const fn_attrs[] = {
                 "__annotations__", "__call__", "__closure__", "__code__", "__defaults__", "__dict__",
                 "__doc__", "__globals__", "__kwdefaults__", "__module__", "__name__", "__qualname__", NULL
             };
             for (const char *const *p = fn_attrs; *p; p++) dir_push_cstr(&b, *p);
-            ntab **ft = func_attrs(x.v.fn, false);
+            ntab **ft = func_attrs(rt_val_func_ptr(x), false);
             if (ft && *ft) dir_add_ntab(&b, *ft);
-        } else if (x.tag == RT_T_BOUND) {
+        } else if (rt_val_is_bound(x)) {
             static const char *const bm_attrs[] = { "__call__", "__func__", "__self__", NULL };
             for (const char *const *p = bm_attrs; *p; p++) dir_push_cstr(&b, *p);
-        } else if (x.tag == RT_T_MEMVIEW) {
+        } else if (rt_val_is_memview(x)) {
             static const char *const mv_attrs[] = {
                 "c_contiguous", "cast", "contiguous", "f_contiguous", "format", "hex", "itemsize",
                 "nbytes", "ndim", "obj", "readonly", "release", "shape", "strides", "suboffsets",
@@ -330,10 +330,10 @@ rt_val rt_dir_val(rt_val x)
 {
     rt_val res;
     if (obj_dunder_nm(x, rt_wk(RT_WK_DIR), NULL, 0, &res)) return dir_from_iterable(res);
-    if (x.tag == RT_T_OBJ && rt_class_is_subclass(x.v.o->cls, &rt_native_module_class)) {
-        rt_val dflt = { RT_T_DUMMY, { 0 } };
+    if (rt_val_is_obj(x) && rt_class_is_subclass(rt_val_obj_ptr(x)->cls, &rt_native_module_class)) {
+        rt_val dflt = RT_VAL_DUMMY_INIT;
         rt_val mfn = rt_val_getattr_default(x, rt_wk(RT_WK_DIR), dflt);
-        if (mfn.tag != RT_T_DUMMY) {
+        if (!rt_val_is_dummy(mfn)) {
             res = rt_val_call(mfn, NULL, 0);
             return dir_from_iterable(res);
         }

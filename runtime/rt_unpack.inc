@@ -6,16 +6,16 @@ int rt_unpack_mode = 0;
 
 rt_list *rt_unpack(rt_val x, int64_t n, int64_t star)
 {
-    if (star < 0 && x.tag == RT_T_TUPLE) {
-        const rt_tuple *t = x.v.t;
+    if (star < 0 && rt_val_is_tuple(x)) {
+        const rt_tuple *t = rt_val_tuple_ptr(x);
         if (t->len < n) rt_fail_fmt("ValueError", "not enough values to unpack (expected %lld, got %lld)", (long long)n, (long long)t->len);
         if (t->len > n) rt_fail_fmt("ValueError", "too many values to unpack (expected %lld, got %lld)", (long long)n, (long long)t->len);
         rt_list *out = rt_list_new_cap(n > 0 ? n : 1);
         if (n > 0) { memcpy(out->u.v, t->items, (size_t)n * sizeof(rt_val)); out->len = n; }
         return out;
     }
-    if (star < 0 && x.tag == RT_T_LIST) {
-        const rt_list *l = x.v.l;
+    if (star < 0 && rt_val_is_list(x)) {
+        const rt_list *l = rt_val_list_ptr(x);
         if (l->len < n) rt_fail_fmt("ValueError", "not enough values to unpack (expected %lld, got %lld)", (long long)n, (long long)l->len);
         if (l->len > n) rt_fail_fmt("ValueError", "too many values to unpack (expected %lld, got %lld)", (long long)n, (long long)l->len);
         rt_list *out = rt_list_new_cap(n > 0 ? n : 1);
@@ -37,8 +37,8 @@ rt_list *rt_unpack(rt_val x, int64_t n, int64_t star)
         if (k < n)
             rt_fail_fmt("ValueError", "not enough values to unpack (expected %lld, got %lld)", (long long)n, (long long)k);
         if (rt_iter_next(&it, &v)) {
-            if (x.tag == RT_T_LIST || x.tag == RT_T_TUPLE || x.tag == RT_T_DICT) {
-                int64_t total = x.tag == RT_T_LIST ? x.v.l->len : x.tag == RT_T_TUPLE ? x.v.t->len : x.v.d->len;
+            if (rt_val_is_list(x) || rt_val_is_tuple(x) || rt_val_is_dict(x)) {
+                int64_t total = rt_val_is_list(x) ? rt_val_list_ptr(x)->len : rt_val_is_tuple(x) ? rt_val_tuple_ptr(x)->len : rt_val_dict_ptr(x)->len;
                 rt_fail_fmt("ValueError", "too many values to unpack (expected %lld, got %lld)", (long long)n, (long long)total);
             }
             rt_fail_fmt("ValueError", "too many values to unpack (expected %lld)", (long long)n);

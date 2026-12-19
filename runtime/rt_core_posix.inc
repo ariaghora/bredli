@@ -48,20 +48,20 @@ static void nm_build_errno(rt_obj *m)
 static rt_val posix_exit(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "_exit() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_INT && a[0].tag != RT_T_BOOL) {
+    if (!rt_val_is_int(a[0]) && !rt_val_is_bool(a[0])) {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
-    _Exit((int)a[0].v.i);
+    _Exit((int)rt_val_i48(a[0]));
 }
 
 static rt_val posix_urandom(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "urandom() takes exactly 1 argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_INT && a[0].tag != RT_T_BOOL) {
+    if (!rt_val_is_int(a[0]) && !rt_val_is_bool(a[0])) {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
-    if (a[0].v.i < 0) rt_fail("ValueError", "size cannot be negative");
-    size_t len = (size_t)a[0].v.i;
+    if (rt_val_i48(a[0]) < 0) rt_fail("ValueError", "size cannot be negative");
+    size_t len = (size_t)rt_val_i48(a[0]);
     unsigned char *buf = rt_alloc(len ? len : 1);
     FILE *f = fopen("/dev/urandom", "rb");
     if (!f || (len && fread(buf, 1, len, f) != len)) {
@@ -75,14 +75,14 @@ static rt_val posix_urandom(rt_val *a, int64_t n)
 static rt_val posix_strerror(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "strerror() takes exactly 1 argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_INT && a[0].tag != RT_T_BOOL) {
+    if (!rt_val_is_int(a[0]) && !rt_val_is_bool(a[0])) {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
-    if (a[0].v.i < INT_MIN || a[0].v.i > INT_MAX) rt_fail("OverflowError", "Python int too large to convert to C int");
-    return sys_cstr(strerror((int)a[0].v.i));
+    if (rt_val_i48(a[0]) < INT_MIN || rt_val_i48(a[0]) > INT_MAX) rt_fail("OverflowError", "Python int too large to convert to C int");
+    return sys_cstr(strerror((int)rt_val_i48(a[0])));
 }
 
-static bool posix_callable(rt_val v) { return v.tag == RT_T_FUNC || v.tag == RT_T_BOUND || v.tag == RT_T_CLASS || v.tag == RT_T_OBJ; }
+static bool posix_callable(rt_val v) { return rt_val_is_func(v) || rt_val_is_bound(v) || rt_val_is_class(v) || rt_val_is_obj(v); }
 
 static char **posix_environ_raw(void)
 {
@@ -129,8 +129,8 @@ static rt_str posix_fsbytes(rt_str s)   /* UTF-8 with surrogateescape, NUL termi
 
 static rt_str posix_arg_fsbytes(rt_val v, const char *what)
 {
-    if (v.tag == RT_T_BYTES) return (rt_str){ (const char *)v.v.by->p, v.v.by->len };
-    if (v.tag == RT_T_STR) return posix_fsbytes(*v.v.s);
+    if (rt_val_is_bytes(v)) return (rt_str){ (const char *)rt_val_bytes_ptr(v)->p, rt_val_bytes_ptr(v)->len };
+    if (rt_val_is_str(v)) return posix_fsbytes(*rt_val_str_ptr(v));
     rt_fail_fmt("TypeError", "%s, not %s", what, tag_name(v));
 }
 
@@ -468,19 +468,19 @@ static rt_val posix_sysconf(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "sysconf() takes exactly one argument (%lld given)", (long long)n);
     int name = 0;
-    if (a[0].tag == RT_T_STR) {
+    if (rt_val_is_str(a[0])) {
         bool found = false;
         for (size_t i = 0; posix_sysconf_table[i].name != NULL; i++) {
-            if ((size_t)a[0].v.s->len == strlen(posix_sysconf_table[i].name) &&
-                memcmp(a[0].v.s->p, posix_sysconf_table[i].name, (size_t)a[0].v.s->len) == 0) {
+            if ((size_t)rt_val_str_ptr(a[0])->len == strlen(posix_sysconf_table[i].name) &&
+                memcmp(rt_val_str_ptr(a[0])->p, posix_sysconf_table[i].name, (size_t)rt_val_str_ptr(a[0])->len) == 0) {
                 name = posix_sysconf_table[i].value;
                 found = true;
                 break;
             }
         }
         if (!found) rt_fail("ValueError", "unrecognized configuration name");
-    } else if (a[0].tag == RT_T_INT || a[0].tag == RT_T_BOOL) {
-        int64_t v = a[0].tag == RT_T_BOOL ? (a[0].v.b ? 1 : 0) : a[0].v.i;
+    } else if (rt_val_is_int(a[0]) || rt_val_is_bool(a[0])) {
+        int64_t v = rt_val_is_bool(a[0]) ? (rt_val_bval(a[0]) ? 1 : 0) : rt_val_i48(a[0]);
         if (v < INT_MIN || v > INT_MAX) rt_fail("OverflowError", "Python int too large to convert to C int");
         name = (int)v;
     } else {
@@ -499,8 +499,8 @@ static rt_val posix_sysconf(rt_val *a, int64_t n)
 
 static bool posix_path_arg(rt_val v, const char **p, int64_t *n, int *is_bytes)
 {
-    if (v.tag == RT_T_STR) { *p = v.v.s->p; *n = v.v.s->len; *is_bytes = 0; return true; }
-    if (v.tag == RT_T_BYTES) { *p = (const char *)v.v.by->p; *n = v.v.by->len; *is_bytes = 1; return true; }
+    if (rt_val_is_str(v)) { *p = rt_val_str_ptr(v)->p; *n = rt_val_str_ptr(v)->len; *is_bytes = 0; return true; }
+    if (rt_val_is_bytes(v)) { *p = (const char *)rt_val_bytes_ptr(v)->p; *n = rt_val_bytes_ptr(v)->len; *is_bytes = 1; return true; }
     return false;
 }
 
@@ -585,20 +585,20 @@ static rt_val posix_register_at_fork(rt_val *a, int64_t n)
     (void)n;
     bool any = false;
     for (int i = 0; i < 3; i++) {
-        if (a[i].tag == RT_T_DUMMY || a[i].tag == RT_T_NONE) continue;
+        if (rt_val_is_dummy(a[i]) || rt_val_is_none(a[i])) continue;
         any = true;
         if (!posix_callable(a[i])) rt_fail_fmt("TypeError", "'%s' must be callable, not %s", names[i], tag_name(a[i]));
     }
     if (!any) rt_fail("TypeError", "At least one argument is required.");
-    if (a[0].tag != RT_T_DUMMY && a[0].tag != RT_T_NONE) {              /* kept for posix.fork: `before` runs in reverse order of registration */
+    if (!rt_val_is_dummy(a[0]) && !rt_val_is_none(a[0])) {              /* kept for posix.fork: `before` runs in reverse order of registration */
         if (!pfs_fork_before) { pfs_fork_before = rt_list_new(); rt_gc_add_root(&pfs_fork_before, sizeof pfs_fork_before); }
         rt_list_append(pfs_fork_before, a[0]);
     }
-    if (a[1].tag != RT_T_DUMMY && a[1].tag != RT_T_NONE) {
+    if (!rt_val_is_dummy(a[1]) && !rt_val_is_none(a[1])) {
         if (!pfs_fork_child) { pfs_fork_child = rt_list_new(); rt_gc_add_root(&pfs_fork_child, sizeof pfs_fork_child); }
         rt_list_append(pfs_fork_child, a[1]);
     }
-    if (a[2].tag != RT_T_DUMMY && a[2].tag != RT_T_NONE) {
+    if (!rt_val_is_dummy(a[2]) && !rt_val_is_none(a[2])) {
         if (!pfs_fork_parent) { pfs_fork_parent = rt_list_new(); rt_gc_add_root(&pfs_fork_parent, sizeof pfs_fork_parent); }
         rt_list_append(pfs_fork_parent, a[2]);
     }

@@ -85,11 +85,11 @@ rt_list *rt_list_from(int64_t n, const rt_val *items)
     if (n <= 0) return rt_list_new();
     bool all_int = true;
     for (int64_t k = 0; k < n; k++) {
-        if (items[k].tag != RT_T_INT) { all_int = false; break; }
+        if (!rt_val_is_int(items[k])) { all_int = false; break; }
     }
     if (all_int) {
         rt_list *l = rt_list_new_int_cap(n);
-        for (int64_t k = 0; k < n; k++) l->u.i[k] = items[k].v.i;
+        for (int64_t k = 0; k < n; k++) l->u.i[k] = rt_val_i48(items[k]);
         l->len = n;
         return l;
     }
@@ -126,7 +126,7 @@ rt_list *rt_list_copy(const rt_list *l)
 void rt_list_append_slow(rt_list *l, rt_val v)
 {
     if (l->kind == RT_LIST_EMPTY) {
-        if (v.tag == RT_T_INT) { list_reserve_int(l, 1); l->u.i[l->len++] = v.v.i; return; }
+        if (rt_val_is_int(v)) { list_reserve_int(l, 1); l->u.i[l->len++] = rt_val_i48(v); return; }
         list_reserve_val(l, 1);
         rt_val *dst = &l->u.v[l->len++];
         *dst = v;
@@ -134,7 +134,7 @@ void rt_list_append_slow(rt_list *l, rt_val v)
         return;
     }
     if (l->kind == RT_LIST_INT) {
-        if (v.tag == RT_T_INT) { list_reserve_int(l, l->len + 1); l->u.i[l->len++] = v.v.i; return; }
+        if (rt_val_is_int(v)) { list_reserve_int(l, l->len + 1); l->u.i[l->len++] = rt_val_i48(v); return; }
         rt_list_box(l);
     }
     if (l->len == l->cap) list_reserve_val(l, l->len + 1);
@@ -153,7 +153,7 @@ void rt_list_set_slow(rt_list *l, rt_int i, rt_val v)
 {
     if (!index_ok(&i, l->len)) rt_fail("IndexError", "list assignment index out of range");
     if (l->kind == RT_LIST_INT) {
-        if (v.tag == RT_T_INT) { l->u.i[i] = v.v.i; return; }
+        if (rt_val_is_int(v)) { l->u.i[i] = rt_val_i48(v); return; }
         rt_list_box(l);
     }
     l->u.v[i] = v;
@@ -251,8 +251,8 @@ rt_list *rt_list_repeat(rt_list *l, rt_int n)
 void rt_list_extend(rt_list *l, rt_val iterable)
 {
     list_hint_check(iterable);
-    if (iterable.tag == RT_T_LIST) {
-        rt_list *s = iterable.v.l;
+    if (rt_val_is_list(iterable)) {
+        rt_list *s = rt_val_list_ptr(iterable);
         int64_t n = s->len;
         if (n == 0) return;
         if ((l->kind == RT_LIST_EMPTY || l->kind == RT_LIST_INT) && s->kind == RT_LIST_INT) {
@@ -272,16 +272,16 @@ void rt_list_extend(rt_list *l, rt_val iterable)
         l->len += n;
         return;
     }
-    if (iterable.tag == RT_T_TUPLE) {
-        rt_tuple *t = iterable.v.t;
+    if (rt_val_is_tuple(iterable)) {
+        rt_tuple *t = rt_val_tuple_ptr(iterable);
         int64_t n = t->len;
         if (n == 0) return;
         if (l->kind == RT_LIST_EMPTY || l->kind == RT_LIST_INT) {
             bool all_int = true;
-            for (int64_t k = 0; k < n; k++) if (t->items[k].tag != RT_T_INT) { all_int = false; break; }
+            for (int64_t k = 0; k < n; k++) if (!rt_val_is_int(t->items[k])) { all_int = false; break; }
             if (all_int) {
                 list_reserve_int(l, l->len + n);
-                for (int64_t k = 0; k < n; k++) l->u.i[l->len + k] = t->items[k].v.i;
+                for (int64_t k = 0; k < n; k++) l->u.i[l->len + k] = rt_val_i48(t->items[k]);
                 l->len += n;
                 return;
             }
@@ -346,8 +346,8 @@ void rt_list_delslice(rt_list *l, int64_t start, int64_t step, int64_t cnt)
 
 rt_bool rt_list_contains(rt_list *l, rt_val x)
 {
-    if (l->kind == RT_LIST_INT && (x.tag == RT_T_INT || x.tag == RT_T_BOOL)) {
-        rt_int t = x.v.i;
+    if (l->kind == RT_LIST_INT && (rt_val_is_int(x) || rt_val_is_bool(x))) {
+        rt_int t = rt_val_i48(x);
         for (int64_t i = 0; i < l->len; i++) if (l->u.i[i] == t) return true;
         return false;
     }
@@ -462,29 +462,27 @@ int64_t mix64(uint64_t x)
     return (int64_t)x;
 }
 
-uint64_t val_ident(rt_val v)                           /* the identity payload of a value: a pointer or the scalar bits */
+uint64_t val_ident(rt_val v)                           /* the identity payload of a value: NaN-boxed 64-bit representation */
 {
-    uint64_t u;
-    memcpy(&u, &v.v, sizeof u);
-    return u;
+    return v.bits;
 }
 
 int64_t val_hash(rt_val v, const char **bad)          /* *bad = type name of an unhashable (sub)object */
 {
-    switch (v.tag) {
-    case RT_T_INT: case RT_T_BOOL: return mix64((uint64_t)v.v.i);
+    switch (rt_val_tag(v)) {
+    case RT_T_INT: case RT_T_BOOL: return mix64((uint64_t)rt_val_i48(v));
     case RT_T_BIG: return mix64((uint64_t)rt_big_hash(v));
     case RT_T_FLOAT: {
-        double f = v.v.f;
-        if (f == floor(f) && f >= -9223372036854775808.0 && f < 9223372036854775808.0) return mix64((uint64_t)(int64_t)f);
+        double f = rt_val_flt(v);
+        if (f == floor(f) && f >= (double)RT_INT48_MIN && f <= (double)RT_INT48_MAX) return mix64((uint64_t)(int64_t)f);
         if (f == floor(f) && isfinite(f)) return mix64((uint64_t)float_py_hash(f));   /* equals a big int: it must hash like one */
         uint64_t u;
         memcpy(&u, &f, sizeof u);
         return mix64(u ^ 0x5bd1e995u);
     }
     case RT_T_COMPLEX:
-        if (v.v.cx->im == 0.0) return val_hash(rt_val_float(v.v.cx->re), bad);
-        return mix64((uint64_t)rt_complex_ops->py_hash(v.v.cx));
+        if (rt_val_complex_ptr(v)->im == 0.0) return val_hash(rt_val_float(rt_val_complex_ptr(v)->re), bad);
+        return mix64((uint64_t)rt_complex_ops->py_hash(rt_val_complex_ptr(v)));
     case RT_T_NONE: return 0x3243F6A8885A308DLL;
     case RT_T_STR: return mix64((uint64_t)py_hash(v, bad));
     case RT_T_TUPLE: {
@@ -495,16 +493,16 @@ int64_t val_hash(rt_val v, const char **bad)          /* *bad = type name of an 
     case RT_T_OBJ: return rt_obj_hash(v, bad);
     case RT_T_BYTES: return mix64((uint64_t)rt_bytes_ops->hash(v));
     case RT_T_MEMVIEW:
-        if (!v.v.by->ro) { *bad = "memoryview"; return 0; }
+        if (!rt_val_bytes_ptr(v)->ro) { *bad = "memoryview"; return 0; }
         return mix64((uint64_t)rt_bytes_ops->hash(v));
-    case RT_T_CLASS: return mix64((uint64_t)(uintptr_t)v.v.c);
-    case RT_T_FUNC: return mix64((uint64_t)(uintptr_t)v.v.fn);
+    case RT_T_CLASS: return mix64((uint64_t)(uintptr_t)rt_val_class_ptr(v));
+    case RT_T_FUNC: return mix64((uint64_t)(uintptr_t)rt_val_func_ptr(v));
     case RT_T_SET:
-        if (!v.v.st->frozen) { *bad = tag_name(v); return 0; }
-        return mix64((uint64_t)rt_set_ops->frozen_hash(v.v.st));
-    case RT_T_BOUND: return mix64(val_ident(v.v.m->self) * 31 + val_ident(v.v.m->fn));
+        if (!rt_val_set_ptr(v)->frozen) { *bad = tag_name(v); return 0; }
+        return mix64((uint64_t)rt_set_ops->frozen_hash(rt_val_set_ptr(v)));
+    case RT_T_BOUND: return mix64(val_ident(rt_val_bound_ptr(v)->self) * 31 + val_ident(rt_val_bound_ptr(v)->fn));
     case RT_T_RANGE: {
-        const rt_range *r = v.v.r;
+        const rt_range *r = rt_val_range_ptr(v);
         if (r->big) {                                           /* the true length, start and step, so that equal ranges hash alike */
             rt_pint st, sp, stp;
             range_bounds(r, &st, &sp, &stp);
@@ -538,11 +536,14 @@ static int64_t dict_key_hash(rt_val key)
 void dict_alloc(rt_dict *d, int64_t sz)                  /* sz: power of two >= 8; len is kept by the caller */
 {
     if (sz > ((int64_t)1 << 30)) rt_fail("MemoryError", "");
+    int64_t cap = sz * 2 / 3;
+    rt_dict_entry *ent = rt_alloc_kind((size_t)cap * sizeof(rt_dict_entry), RT_GCK_DICT_ENT);
+    int32_t *idx = rt_alloc_atomic((size_t)sz * sizeof(int32_t));
+    memset(idx, 0xFF, (size_t)sz * sizeof(int32_t));           /* -1: empty */
     d->mask = sz - 1;
-    d->cap = sz * 2 / 3;
-    d->ent = rt_alloc_kind((size_t)d->cap * sizeof(rt_dict_entry), RT_GCK_DICT_ENT);
-    d->idx = rt_alloc_atomic((size_t)sz * sizeof(int32_t));
-    memset(d->idx, 0xFF, (size_t)sz * sizeof(int32_t));        /* -1: empty */
+    d->cap = cap;
+    d->ent = ent;
+    d->idx = idx;
     d->nent = 0;
     rt_gc_wb(d);
 }
@@ -577,7 +578,7 @@ static void dict_resize(rt_dict *d, int64_t used)
     rt_dict_entry *old = d->ent;
     int64_t n = d->nent;
     dict_alloc(d, sz);
-    for (int64_t i = 0; i < n; i++) if (old[i].key.tag != RT_T_DUMMY) dict_place_raw(d, old[i].key, old[i].hash, old[i].value);
+    for (int64_t i = 0; i < n; i++) if (!rt_val_is_dummy(old[i].key)) dict_place_raw(d, old[i].key, old[i].hash, old[i].value);
 }
 
 int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot)   /* entry index or -1 */
@@ -604,13 +605,12 @@ int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot)   /* entry 
 static inline bool dict_entry_matches_name(const rt_dict_entry *e, const rt_name *n)
 {
     if (e->hash != n->dict_hash) return false;
-    if (e->key.tag == RT_T_STR) {
-        const rt_str *ks = e->key.v.s;
+    if (rt_val_is_str(e->key)) {
+        const rt_str *ks = rt_val_str_ptr(e->key);
         return ks == &n->s || (ks->len == n->s.len && (n->s.len == 0 || memcmp(ks->p, n->s.p, (size_t)n->s.len) == 0));
     }
-    if (e->key.tag == RT_T_OBJ) {
-        rt_val k = { RT_T_STR, { 0 } };
-        k.v.s = &n->s;
+    if (rt_val_is_obj(e->key)) {
+        rt_val k = rt_val_str_ptr_val(&n->s);
         return rt_val_eq(e->key, k);
     }
     return false;
@@ -655,8 +655,7 @@ void dict_set_name(rt_dict *d, const rt_name *n, rt_val v)
         if (ix >= 0) { d->ent[ix].value = v; rt_gc_wb_val(&d->ent[ix], v); return; }
         if (d->nent >= d->cap) dict_resize(d, d->len);
     }
-    rt_val key = { RT_T_STR, { 0 } };
-    key.v.s = &n->s;
+    rt_val key = rt_val_str_ptr_val(&n->s);
     dict_place_raw(d, key, h, v);
     d->len++;
 }
@@ -667,8 +666,7 @@ rt_bool dict_delete_name(rt_dict *d, const rt_name *n)
     int64_t ix = dict_find_name(d, n, &slot);
     if (ix < 0) return false;
     d->idx[slot] = -2;
-    d->ent[ix].key.tag = RT_T_DUMMY;
-    d->ent[ix].key.v.i = 0;
+    d->ent[ix].key = rt_val_dummy();
     d->ent[ix].value = rt_val_none();
     d->len--;
     return true;
@@ -696,7 +694,7 @@ rt_val rt_dict_get(rt_dict *d, rt_val key)
 void dict_set_raw(rt_dict *d, rt_val key, rt_val v)
 {
     int64_t h = dict_key_hash(key);
-    int kk = key.tag == RT_T_STR ? 1 : 2;
+    int kk = rt_val_is_str(key) ? 1 : 2;
     if (d->keykind == 0) d->keykind = kk;
     else if (d->keykind == 1 && kk == 2) { if (d->ent) dict_resize(d, d->len); d->keykind = 2; }   /* CPython converts a str-keyed dict on the first other key, growing it to used*3 */
     if (!d->ent) {
@@ -716,8 +714,7 @@ void dict_delete_raw(rt_dict *d, rt_val key)
     int64_t ix = dict_find(d, key, dict_key_hash(key), &slot);
     if (ix < 0) key_error(key);
     d->idx[slot] = -2;                                           /* dummy: probing continues over it */
-    d->ent[ix].key.tag = RT_T_DUMMY;
-    d->ent[ix].key.v.i = 0;
+    d->ent[ix].key = rt_val_dummy();
     d->ent[ix].value = rt_val_none();
     d->len--;
 }
@@ -739,10 +736,7 @@ static rt_val make_view(rt_dict *d, int kind)
     rt_view *w = rt_alloc_kind_uninit(sizeof *w, RT_GCK_PTR0);
     w->d = d;
     w->kind = kind;
-    rt_val v;
-    v.tag = RT_T_VIEW;
-    v.v.w = w;
-    return v;
+    return rt_val_view(w);
 }
 
 rt_val rt_dict_keys(rt_dict *d) { return make_view(d, RT_VIEW_KEYS); }
@@ -758,10 +752,7 @@ rt_val rt_val_range(rt_int start, rt_int stop, rt_int step)
     rt_range *r = rt_alloc(sizeof *r);
     r->start = start; r->stop = stop; r->step = step; r->big = NULL;
     r->len = len;
-    rt_val v;
-    v.tag = RT_T_RANGE;
-    v.v.r = r;
-    return v;
+    return rt_val_range_ptr_val(r);
 }
 
 /* ---------- iteration ---------- */
@@ -794,19 +785,19 @@ rt_iter rt_dict_iter(rt_dict *d) { return dict_iter_kind(d, RT_IT_KEYS); }
 
 rt_pint rt_range_arg(rt_val v)                                           /* a range() argument held in a Value or a Num */
 {
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         if (rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
-        if (v.tag == RT_T_OBJ) {
+        if (rt_val_is_obj(v)) {
             rt_val idx;
             if (obj_dunder_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &idx)) {
-                if (idx.tag == RT_T_INT || idx.tag == RT_T_BIG) return idx;
-                if (idx.tag == RT_T_BOOL) return rt_val_int(idx.v.i);
+                if (rt_val_is_int(idx) || rt_val_is_big(idx)) return idx;
+                if (rt_val_is_bool(idx)) return rt_val_int(rt_val_i48(idx));
                 rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));
             }
         }
     }
-    if (v.tag == RT_T_INT || v.tag == RT_T_BIG) return v;
-    if (v.tag == RT_T_BOOL) return rt_val_int(v.v.i);
+    if (rt_val_is_int(v) || rt_val_is_big(v)) return v;
+    if (rt_val_is_bool(v)) return rt_val_int(rt_val_i48(v));
     rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(v));
 }
 
@@ -817,10 +808,7 @@ rt_val rt_val_range_lazy(rt_pint start, rt_pint stop, rt_pint step)
     r->len = rt_pint_sat_u64(rt_range_len_big(start, stop, step));
     r->big = rt_alloc(3 * sizeof(rt_val));
     r->big[0] = start; r->big[1] = stop; r->big[2] = step;
-    rt_val v;
-    v.tag = RT_T_RANGE;
-    v.v.r = r;
-    return v;
+    return rt_val_range_ptr_val(r);
 }
 
 rt_val rt_val_range_big(rt_pint start, rt_pint stop, rt_pint step)
@@ -860,23 +848,23 @@ rt_iter rt_range_iter(rt_int start, rt_int stop, rt_int step)
 
 rt_iter rt_val_iter(rt_val x)
 {
-    switch (x.tag) {
-    case RT_T_LIST: return rt_list_iter(x.v.l);
-    case RT_T_TUPLE: return rt_tuple_iter(x.v.t);
-    case RT_T_STR: return rt_str_iter(*x.v.s);
-    case RT_T_DICT: return rt_dict_iter(x.v.d);
-    case RT_T_SET: return rt_set_ops->iter(x.v.st);
+    switch (rt_val_tag(x)) {
+    case RT_T_LIST: return rt_list_iter(rt_val_list_ptr(x));
+    case RT_T_TUPLE: return rt_tuple_iter(rt_val_tuple_ptr(x));
+    case RT_T_STR: return rt_str_iter(*rt_val_str_ptr(x));
+    case RT_T_DICT: return rt_dict_iter(rt_val_dict_ptr(x));
+    case RT_T_SET: return rt_set_ops->iter(rt_val_set_ptr(x));
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: return rt_bytes_ops->iter(x);
     case RT_T_VIEW:
-        return dict_iter_kind(x.v.w->d, x.v.w->kind == RT_VIEW_KEYS ? RT_IT_KEYS : x.v.w->kind == RT_VIEW_VALUES ? RT_IT_VALUES : RT_IT_ITEMS);
+        return dict_iter_kind(rt_val_view_ptr(x)->d, rt_val_view_ptr(x)->kind == RT_VIEW_KEYS ? RT_IT_KEYS : rt_val_view_ptr(x)->kind == RT_VIEW_VALUES ? RT_IT_VALUES : RT_IT_ITEMS);
     case RT_T_RANGE: {
         rt_iter it = iter_blank(RT_IT_RANGE);
-        if (x.v.r->big) return rt_range_iter_big(x.v.r->big[0], x.v.r->big[1], x.v.r->big[2]);
-        it.start = x.v.r->start; it.step = x.v.r->step; it.n = (int64_t)x.v.r->len;
+        if (rt_val_range_ptr(x)->big) return rt_range_iter_big(rt_val_range_ptr(x)->big[0], rt_val_range_ptr(x)->big[1], rt_val_range_ptr(x)->big[2]);
+        it.start = rt_val_range_ptr(x)->start; it.step = rt_val_range_ptr(x)->step; it.n = (int64_t)rt_val_range_ptr(x)->len;
         return it;
     }
     default:
-        if (x.tag == RT_T_OBJ || x.tag == RT_T_CLASS) return rt_obj_iter(x);
+        if (rt_val_is_obj(x) || rt_val_is_class(x)) return rt_obj_iter(x);
         if (rt_unpack_mode) rt_fail_fmt("TypeError", "cannot unpack non-iterable %s object", tag_name(x));
         rt_fail_fmt("TypeError", "'%s' object is not iterable", tag_name(x));
     }
@@ -918,7 +906,7 @@ rt_bool rt_iter_next(rt_iter *it, rt_val *out)
     case RT_IT_KEYS: case RT_IT_VALUES: case RT_IT_ITEMS: {
         rt_dict *d = it->u.d;
         if (it->used != d->len) rt_fail("RuntimeError", "dictionary changed size during iteration");
-        while (it->pos < d->nent && d->ent[it->pos].key.tag == RT_T_DUMMY) it->pos++;
+        while (it->pos < d->nent && rt_val_is_dummy(d->ent[it->pos].key)) it->pos++;
         if (it->pos >= d->nent) { it->kind = RT_IT_DONE; return false; }
         if (it->n == 0) rt_fail("RuntimeError", "dictionary keys changed during iteration");
         it->n--;

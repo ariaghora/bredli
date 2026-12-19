@@ -50,19 +50,19 @@ rt_iter rt_iter_reversed_range(rt_int start, rt_int stop, rt_int step)
 rt_iter rt_iter_reversed(rt_val x)
 {
     rt_iter it;
-    switch (x.tag) {
+    switch (rt_val_tag(x)) {
     case RT_T_LIST:
         it = iter_blank(RT_IT_REV_LIST);
-        it.u.l = x.v.l;
-        it.pos = x.v.l->len - 1;
+        it.u.l = rt_val_list_ptr(x);
+        it.pos = rt_val_list_ptr(x)->len - 1;
         return it;
     case RT_T_TUPLE:
         it = iter_blank(RT_IT_REV_TUPLE);
-        it.u.t = x.v.t;
-        it.pos = x.v.t->len - 1;
+        it.u.t = rt_val_tuple_ptr(x);
+        it.pos = rt_val_tuple_ptr(x)->len - 1;
         return it;
     case RT_T_STR: {
-        rt_list *chars = rt_val_as_list(rt_iter_collect(rt_str_iter(*x.v.s)));
+        rt_list *chars = rt_val_as_list(rt_iter_collect(rt_str_iter(*rt_val_str_ptr(x))));
         it = iter_blank(RT_IT_REV_LIST);
         it.u.l = chars;
         it.pos = chars->len - 1;
@@ -76,22 +76,22 @@ rt_iter rt_iter_reversed(rt_val x)
         return it;
     }
     case RT_T_RANGE:
-        if (x.v.r->big) return rt_iter_reversed_range_big(x.v.r->big[0], x.v.r->big[1], x.v.r->big[2]);
-        return rt_iter_reversed_range(x.v.r->start, x.v.r->stop, x.v.r->step);
+        if (rt_val_range_ptr(x)->big) return rt_iter_reversed_range_big(rt_val_range_ptr(x)->big[0], rt_val_range_ptr(x)->big[1], rt_val_range_ptr(x)->big[2]);
+        return rt_iter_reversed_range(rt_val_range_ptr(x)->start, rt_val_range_ptr(x)->stop, rt_val_range_ptr(x)->step);
     case RT_T_DICT:
     case RT_T_VIEW: {
-        rt_dict *d = x.tag == RT_T_DICT ? x.v.d : x.v.w->d;
+        rt_dict *d = rt_val_is_dict(x) ? rt_val_dict_ptr(x) : rt_val_view_ptr(x)->d;
         it = iter_blank(RT_IT_REV_DICT);
         it.u.d = d;
         it.used = d->len;
         it.pos = d->nent - 1;
-        it.step = x.tag == RT_T_DICT ? RT_VIEW_KEYS : x.v.w->kind;
+        it.step = rt_val_is_dict(x) ? RT_VIEW_KEYS : rt_val_view_ptr(x)->kind;
         return it;
     }
     case RT_T_OBJ: {
         rt_val rev;
         if (obj_dunder_nm(x, rt_wk(RT_WK_REVERSED), NULL, 0, &rev)) return rt_val_iter(rev);
-        if (rt_cls_ops && rt_cls_ops->pl_obj_kind(x)) return rt_iter_reversed(((rt_pobj *)x.v.o)->payload);      /* an instance of a class that derives from list, tuple, str, dict ... */
+        if (rt_cls_ops && rt_cls_ops->pl_obj_kind(x)) return rt_iter_reversed(((rt_pobj *)rt_val_obj_ptr(x))->payload);      /* an instance of a class that derives from list, tuple, str, dict ... */
         rt_fail_fmt("TypeError", "'%s' object is not reversible", tag_name(x));
     }
     case RT_T_CLASS: {
@@ -175,7 +175,7 @@ static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)
         if (it->used != d->len) { it->used = -1; rt_fail("RuntimeError", "dictionary changed size during iteration"); }
         int64_t i = it->pos;
         if (i >= d->nent) i = d->nent - 1;
-        while (i >= 0 && d->ent[i].key.tag == RT_T_DUMMY) i--;
+        while (i >= 0 && rt_val_is_dummy(d->ent[i].key)) i--;
         if (i < 0) { it->kind = RT_IT_DONE; return false; }
         it->pos = i - 1;
         const rt_dict_entry *e = &d->ent[i];
@@ -213,7 +213,7 @@ void rt_minmax_init(rt_minmax_acc *a, rt_val key, rt_bool is_max)
     a->key = key;
     a->have = false;
     a->is_max = is_max;
-    a->keyed = key.tag != RT_T_NONE;
+    a->keyed = !rt_val_is_none(key);
 }
 
 void rt_minmax_step(rt_minmax_acc *a, rt_val x)
@@ -241,13 +241,13 @@ rt_val rt_minmax_done(rt_minmax_acc *a, rt_bool has_default, rt_val dflt)
 /* min(iterable, key=key, default=dflt) / max(...): the first of equal items wins (CPython replaces only on a strict < / >). */
 rt_val rt_minmax_key(rt_val iterable, rt_val key, rt_bool is_max, rt_bool has_default, rt_val dflt)
 {
-    if (iterable.tag == RT_T_LIST && iterable.v.l->kind == RT_LIST_INT && key.tag == RT_T_NONE) {
-        int64_t n = iterable.v.l->len;
+    if (rt_val_is_list(iterable) && rt_val_list_ptr(iterable)->kind == RT_LIST_INT && rt_val_is_none(key)) {
+        int64_t n = rt_val_list_ptr(iterable)->len;
         if (n == 0) {
             if (has_default) return dflt;
             rt_fail("ValueError", is_max ? "max() iterable argument is empty" : "min() iterable argument is empty");
         }
-        const rt_int *p = iterable.v.l->u.i;
+        const rt_int *p = rt_val_list_ptr(iterable)->u.i;
         rt_int best = p[0];
         if (is_max) { for (int64_t k = 1; k < n; k++) if (p[k] > best) best = p[k]; }
         else { for (int64_t k = 1; k < n; k++) if (p[k] < best) best = p[k]; }
@@ -273,11 +273,11 @@ static rt_val key_abs(rt_val *a, int64_t n) { (void)n; return rt_val_abs(a[0]); 
 static rt_val key_str(rt_val *a, int64_t n) { (void)n; return rt_val_str(rt_val_to_str(a[0])); }
 static rt_val key_repr(rt_val *a, int64_t n) { (void)n; return rt_val_str(rt_val_repr(a[0])); }
 static rt_val key_bool(rt_val *a, int64_t n) { (void)n; return rt_val_bool(rt_val_truthy(a[0])); }
-static rt_func key_len_fn = { key_len, "len", 1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
-static rt_func key_abs_fn = { key_abs, "abs", 1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
-static rt_func key_str_fn = { key_str, "str", 1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
-static rt_func key_repr_fn = { key_repr, "repr", 1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
-static rt_func key_bool_fn = { key_bool, "bool", 1, 0, NULL, NULL, { 0, { 0 } }, 0, NULL, 0 };
+static rt_func key_len_fn = { key_len, "len", 1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
+static rt_func key_abs_fn = { key_abs, "abs", 1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
+static rt_func key_str_fn = { key_str, "str", 1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
+static rt_func key_repr_fn = { key_repr, "repr", 1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
+static rt_func key_bool_fn = { key_bool, "bool", 1, 0, NULL, NULL, RT_VAL_INT_INIT(0), 0, NULL, 0 };
 
 rt_val rt_key_builtin(const char *name)
 {
@@ -293,10 +293,10 @@ static rt_val rt_minmax_call(rt_val *a, int64_t n, rt_bool is_max)
     /* rt_sig: nparams=0, nkwonly=2 (key, default), varargs=1 (*args) -> a[0]=key, a[1]=default, a[2]=args tuple */
     (void)n;
     const char *fn = is_max ? "max" : "min";
-    rt_val key = (a[0].tag != RT_T_DUMMY) ? a[0] : rt_val_none();
-    rt_bool has_default = (a[1].tag != RT_T_DUMMY);
+    rt_val key = (!rt_val_is_dummy(a[0])) ? a[0] : rt_val_none();
+    rt_bool has_default = (!rt_val_is_dummy(a[1]));
     rt_val dflt = has_default ? a[1] : rt_val_none();
-    rt_tuple *args = a[2].v.t;
+    rt_tuple *args = rt_val_tuple_ptr(a[2]);
     if (args->len == 0) rt_fail_fmt("TypeError", "%s expected at least 1 argument, got 0", fn);
     if (args->len == 1) return rt_minmax_key(args->items[0], key, is_max, has_default, dflt);
     if (has_default) rt_fail_fmt("TypeError", "Cannot specify a default for %s() with multiple positional arguments", fn);

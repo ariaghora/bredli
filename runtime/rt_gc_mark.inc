@@ -102,6 +102,7 @@ static void gc_mark_large(uintptr_t addr)
 
 static void gc_mark_ptr(uintptr_t addr)
 {
+    if ((addr >> 49) == 1u) addr &= (uintptr_t)RT_PTR_MASK;
     if (addr < gc_mark_min || addr >= gc_mark_max) return;
     if (gc_flat_complete && gc_mark_fbits) {
         uintptr_t foff = addr - gc_flat_base;
@@ -208,6 +209,7 @@ static void gc_scan_range(const void *base, size_t size)
         for (size_t i = 0; i < n; i++) {
             uintptr_t w;
             memcpy(&w, p + i * sizeof(uintptr_t), sizeof w);
+            if ((w >> 49) == 1u) w &= (uintptr_t)RT_PTR_MASK;
             if (w - lo >= span) continue;
             uintptr_t foff = w - fbase;
             if (foff < fspan) {
@@ -230,6 +232,7 @@ static void gc_scan_range(const void *base, size_t size)
     for (size_t i = 0; i < n; i++) {
         uintptr_t w;
         memcpy(&w, p + i * sizeof(uintptr_t), sizeof w);
+        if ((w >> 49) == 1u) w &= (uintptr_t)RT_PTR_MASK;
         if (w - lo < span) gc_mark_ptr(w);
     }
 }
@@ -284,8 +287,8 @@ static inline void gc_mark_word_ctx(const gc_scan_ctx *c, uintptr_t w)
 
 static inline void gc_mark_val_ctx(const gc_scan_ctx *c, rt_val v)
 {
-    if ((unsigned)(v.tag - RT_T_STR) <= (unsigned)(RT_T_COMPLEX - RT_T_STR)) {
-        gc_mark_word_ctx(c, (uintptr_t)v.v.s);
+    if (rt_val_is_ptr(v)) {
+        gc_mark_word_ctx(c, (uintptr_t)rt_val_ptr(v));
     }
 }
 

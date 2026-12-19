@@ -34,8 +34,8 @@ bool (*rt_ctypes_get_buf)(rt_val v, unsigned char **p, int64_t *len, int *ro);
 rt_val rt_cls_ns_stack[64];
 int rt_cls_ns_top;
 int rt_finalizing;
-rt_val rt_agen_firstiter = { RT_T_NONE, { 0 } };
-rt_val rt_agen_finalizer = { RT_T_NONE, { 0 } };
+rt_val rt_agen_firstiter = RT_VAL_NONE_INIT;
+rt_val rt_agen_finalizer = RT_VAL_NONE_INIT;
 
 int rt_class_is_builtin(rt_class *c) { return (c->ready & RT_CLS_BUILTIN) != 0; }
 
@@ -580,13 +580,13 @@ size_t fmt_float(double x, char *out)
 }
 
 void rt_write_int(rt_int v) { char b[24]; out_bytes(b, fmt_int(v, b)); }
-void rt_write_pint(rt_pint a) { if (a.tag == RT_T_BIG) rt_write(rt_big_to_str_hook(a)); else rt_write_int(a.v.i); }
+void rt_write_pint(rt_pint a) { if (rt_val_is_big(a)) rt_write(rt_big_to_str_hook(a)); else rt_write_int(rt_val_i48(a)); }
 void rt_write_float(rt_float v) { char b[48]; out_bytes(b, fmt_float(v, b)); }
 
 void rt_write_num(rt_num a)
 {
-    if (a.tag == RT_NUM_FLOAT) rt_write_float(a.v.f);
-    else if (a.tag == RT_NUM_BOOL) rt_write_bool(a.v.i != 0);
+    if (rt_val_tag(a) == RT_NUM_FLOAT) rt_write_float(rt_val_flt(a));
+    else if (rt_val_tag(a) == RT_NUM_BOOL) rt_write_bool(rt_val_i48(a) != 0);
     else rt_write_pint(a);
 }
 

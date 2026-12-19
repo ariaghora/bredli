@@ -5,8 +5,8 @@
  * canopy raised before is now catchable. With no frame the exception is uncaught: the last traceback line goes to stderr, exit code 1. */
 
 rt_try *rt_try_top;
-rt_val rt_cur_exc = { RT_T_NONE, { 0 } };
-rt_val rt_handled = { RT_T_NONE, { 0 } };
+rt_val rt_cur_exc = RT_VAL_NONE_INIT;
+rt_val rt_handled = RT_VAL_NONE_INIT;
 
 static rt_field exc_fields[] = {
     RT_FIELD("args", offsetof(struct rt_exc, args), -1),
@@ -50,15 +50,15 @@ static const rt_name *ose_id(int k)
     return ose_names[k];
 }
 
-static bool ose_has(rt_val e, int k) { return ntab_find((const ntab *)e.v.o->extra, ose_id(k)) != NULL; }
+static bool ose_has(rt_val e, int k) { return ntab_find((const ntab *)rt_val_obj_ptr(e)->extra, ose_id(k)) != NULL; }
 
 static rt_val ose_get(rt_val e, int k)
 {
-    const ntab_ent *x = ntab_find((const ntab *)e.v.o->extra, ose_id(k));
+    const ntab_ent *x = ntab_find((const ntab *)rt_val_obj_ptr(e)->extra, ose_id(k));
     return x ? x->v : rt_val_none();
 }
 
-static void ose_put(rt_val e, int k, rt_val v) { ntab_put((ntab **)&e.v.o->extra, ose_id(k), v); }
+static void ose_put(rt_val e, int k, rt_val v) { ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, ose_id(k), v); }
 
 static void ose_blank(rt_val e)
 {
@@ -98,8 +98,8 @@ static const ose_map_ent ose_map[] = {            /* CPython's errnomap */
 
 static rt_class *ose_class_for(rt_val code)
 {
-    if (code.tag != RT_T_INT && code.tag != RT_T_BOOL) return &rt_exc_OSError;
-    for (size_t i = 0; i < sizeof ose_map / sizeof ose_map[0]; i++) if ((rt_int)ose_map[i].code == code.v.i) return ose_map[i].cls;
+    if (!rt_val_is_int(code) && !rt_val_is_bool(code)) return &rt_exc_OSError;
+    for (size_t i = 0; i < sizeof ose_map / sizeof ose_map[0]; i++) if ((rt_int)ose_map[i].code == rt_val_i48(code)) return ose_map[i].cls;
     return &rt_exc_OSError;
 }
 
@@ -112,25 +112,25 @@ static bool ose_use_init(rt_class *c)
     static const rt_name *init_name;
     if (!init_name) init_name = rt_name_c("__init__");
     rt_val fn;
-    return mro_method(c, init_name, &fn) && !(fn.tag == RT_T_FUNC && fn.v.fn->fn == oserror_init_fn);
+    return mro_method(c, init_name, &fn) && !(rt_val_is_func(fn) && rt_val_func_ptr(fn)->fn == oserror_init_fn);
 }
 
 /* oserror_parse_args + oserror_init for the arguments args[0..nargs-1] of the instance e */
 static void ose_fill(rt_val e, int64_t nargs, rt_val *args)
 {
-    struct rt_exc *x = (struct rt_exc *)e.v.o;
+    struct rt_exc *x = (struct rt_exc *)rt_val_obj_ptr(e);
     ose_blank(e);
     x->args = nargs > 0 ? rt_val_tuple(rt_tuple_from(nargs, args)) : rt_val_tuple(rt_tuple_empty());
     if (nargs < 2 || nargs > 5) return;
     rt_val fn = nargs > 2 ? args[2] : rt_val_none();
     rt_val fn2 = nargs > 4 ? args[4] : rt_val_none();
-    if (fn.tag != RT_T_NONE) {
-        if (e.v.o->cls == &rt_exc_BlockingIOError && (fn.tag == RT_T_INT || fn.tag == RT_T_BOOL || fn.tag == RT_T_FLOAT)) {
-            if (fn.tag == RT_T_FLOAT) rt_fail("TypeError", "'float' object cannot be interpreted as an integer");
-            ose_put(e, OSE_WRITTEN, rt_val_int(fn.v.i));          /* BlockingIOError's third argument: characters written */
+    if (!rt_val_is_none(fn)) {
+        if (rt_val_obj_ptr(e)->cls == &rt_exc_BlockingIOError && (rt_val_is_int(fn) || rt_val_is_bool(fn) || rt_val_is_float(fn))) {
+            if (rt_val_is_float(fn)) rt_fail("TypeError", "'float' object cannot be interpreted as an integer");
+            ose_put(e, OSE_WRITTEN, rt_val_int(rt_val_i48(fn)));          /* BlockingIOError's third argument: characters written */
         } else {
             ose_put(e, OSE_FILENAME, fn);
-            if (fn2.tag != RT_T_NONE) ose_put(e, OSE_FILENAME2, fn2);
+            if (!rt_val_is_none(fn2)) ose_put(e, OSE_FILENAME2, fn2);
             x->args = rt_val_tuple(rt_tuple_from(2, args));
         }
     }
@@ -180,7 +180,7 @@ rt_val exc_new_instance(rt_class *c, rt_val *args, int64_t nargs)      /* the al
     class_ready(c);
     if (rt_class_is_subclass(c, &rt_exc_OSError)) return oserror_new(c, args, nargs);
     rt_val e = exc_blank(c);
-    if (nargs > 0) ((struct rt_exc *)e.v.o)->args = rt_val_tuple(rt_tuple_from(nargs, args));
+    if (nargs > 0) ((struct rt_exc *)rt_val_obj_ptr(e))->args = rt_val_tuple(rt_tuple_from(nargs, args));
     if (rt_class_is_subclass(c, &rt_exc_ImportError)) {
         rt_raw_setattr(e, rt_name_c("name"), rt_val_none());
         rt_raw_setattr(e, rt_name_c("path"), rt_val_none());
@@ -193,9 +193,9 @@ rt_val exc_new_instance(rt_class *c, rt_val *args, int64_t nargs)      /* the al
 
 static struct rt_exc *exc_self(rt_val v)
 {
-    if (v.tag != RT_T_OBJ || !rt_class_is_subclass(v.v.o->cls, &rt_exc_BaseException))
+    if (!rt_val_is_obj(v) || !rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &rt_exc_BaseException))
         rt_fail_fmt("TypeError", "descriptor requires a 'BaseException' object but received '%s'", tag_name(v));
-    return (struct rt_exc *)v.v.o;
+    return (struct rt_exc *)rt_val_obj_ptr(v);
 }
 
 static rt_val exc_init_fn(rt_val *a, int64_t n)
@@ -209,10 +209,10 @@ static rt_val exc_init_fn(rt_val *a, int64_t n)
 static rt_str exc_str(rt_val self)
 {
     struct rt_exc *e = exc_self(self);
-    if (e->args.tag != RT_T_TUPLE) return rt_val_to_str(e->args);
-    const rt_tuple *t = e->args.v.t;
+    if (!rt_val_is_tuple(e->args)) return rt_val_to_str(e->args);
+    const rt_tuple *t = rt_val_tuple_ptr(e->args);
     if (t->len == 0) return (rt_str){ "", 0 };
-    if (t->len == 1) return rt_class_is_subclass(self.v.o->cls, &rt_exc_KeyError) ? rt_val_repr(t->items[0]) : rt_val_to_str(t->items[0]);
+    if (t->len == 1) return rt_class_is_subclass(rt_val_obj_ptr(self)->cls, &rt_exc_KeyError) ? rt_val_repr(t->items[0]) : rt_val_to_str(t->items[0]);
     return rt_val_to_str(e->args);
 }
 
@@ -220,10 +220,10 @@ static rt_str exc_repr(rt_val self)
 {
     struct rt_exc *e = exc_self(self);
     size_t mark = g_sb.len;
-    sb_puts(self.v.o->cls->name);
+    sb_puts(rt_val_obj_ptr(self)->cls->name);
     sb_putc('(');
-    if (e->args.tag == RT_T_TUPLE) {
-        const rt_tuple *t = e->args.v.t;
+    if (rt_val_is_tuple(e->args)) {
+        const rt_tuple *t = rt_val_tuple_ptr(e->args);
         for (int64_t i = 0; i < t->len; i++) {
             if (i) sb_puts(", ");
             rt_str r = rt_val_repr(t->items[i]);
@@ -243,7 +243,7 @@ static rt_val oserror_init_fn(rt_val *a, int64_t n)
 {
     if (n < 1) rt_fail("TypeError", "descriptor '__init__' of 'OSError' object needs an argument");
     (void)exc_self(a[0]);
-    if (ose_use_init(a[0].v.o->cls)) ose_fill(a[0], n - 1, a + 1);
+    if (ose_use_init(rt_val_obj_ptr(a[0])->cls)) ose_fill(a[0], n - 1, a + 1);
     return rt_val_none();
 }
 
@@ -255,19 +255,19 @@ static rt_str oserror_str(rt_val self)
     rt_str se = rt_val_to_str(ose_get(self, OSE_STRERROR));
     rt_val fn = ose_get(self, OSE_FILENAME), fn2 = ose_get(self, OSE_FILENAME2);
     rt_str fr = { "", 0 }, f2 = { "", 0 };
-    if (fn.tag != RT_T_NONE) {
+    if (!rt_val_is_none(fn)) {
         fr = rt_val_repr(fn);
-        if (fn2.tag != RT_T_NONE) f2 = rt_val_repr(fn2);
+        if (!rt_val_is_none(fn2)) f2 = rt_val_repr(fn2);
     }
     size_t mark = g_sb.len;
     sb_puts("[Errno ");
     sb_put(en.p, (size_t)en.len);
     sb_puts("] ");
     sb_put(se.p, (size_t)se.len);
-    if (fn.tag != RT_T_NONE) {
+    if (!rt_val_is_none(fn)) {
         sb_puts(": ");
         sb_put(fr.p, (size_t)fr.len);
-        if (fn2.tag != RT_T_NONE) {
+        if (!rt_val_is_none(fn2)) {
             sb_puts(" -> ");
             sb_put(f2.p, (size_t)f2.len);
         }
@@ -289,6 +289,7 @@ void rt_exc_init(void)
     rt_gc_add_root(&rt_cur_exc, sizeof rt_cur_exc);
     rt_gc_add_root(&rt_handled, sizeof rt_handled);
     rt_gc_add_root(ose_names, sizeof ose_names);
+    rt_gc_add_root(oserr_slots, sizeof oserr_slots);
     static rt_val (*const ofns[])(rt_val *, int64_t) = { oserror_init_fn, oserror_str_fn };
     static const char *const onames[] = { "__init__", "__str__" };
     static const char *const oquals[] = { "OSError.__init__", "OSError.__str__" };
@@ -339,8 +340,8 @@ static _Noreturn void uncaught(rt_val exc);
 
 static _Noreturn void raise_obj(rt_val exc, bool set_context)
 {
-    struct rt_exc *e = (struct rt_exc *)exc.v.o;
-    if (set_context && rt_handled.tag == RT_T_OBJ && rt_handled.v.o != exc.v.o) e->context = rt_handled;
+    struct rt_exc *e = (struct rt_exc *)rt_val_obj_ptr(exc);
+    if (set_context && rt_val_is_obj(rt_handled) && rt_val_obj_ptr(rt_handled) != rt_val_obj_ptr(exc)) e->context = rt_handled;
     if (!rt_try_top) uncaught(exc);
     rt_try *t = rt_try_top;
     rt_try_top = t->prev;
@@ -377,14 +378,14 @@ void rt_fail_key(rt_val key)
 
 static rt_val exc_normalize(rt_val x, const char *what)
 {
-    if (x.tag == RT_T_CLASS) {
-        class_ready(x.v.c);
-        if (x.v.c->is_exc) {
-            rt_val e = class_construct(x.v.c, NULL, 0);
-            if (e.tag == RT_T_OBJ && rt_class_is_subclass(e.v.o->cls, &rt_exc_BaseException)) return e;
-            rt_fail_fmt("TypeError", "calling %s should have returned an instance of BaseException, not %s", x.v.c->name, tag_name(e));
+    if (rt_val_is_class(x)) {
+        class_ready(rt_val_class_ptr(x));
+        if (rt_val_class_ptr(x)->is_exc) {
+            rt_val e = class_construct(rt_val_class_ptr(x), NULL, 0);
+            if (rt_val_is_obj(e) && rt_class_is_subclass(rt_val_obj_ptr(e)->cls, &rt_exc_BaseException)) return e;
+            rt_fail_fmt("TypeError", "calling %s should have returned an instance of BaseException, not %s", rt_val_class_ptr(x)->name, tag_name(e));
         }
-    } else if (x.tag == RT_T_OBJ && rt_class_is_subclass(x.v.o->cls, &rt_exc_BaseException)) {
+    } else if (rt_val_is_obj(x) && rt_class_is_subclass(rt_val_obj_ptr(x)->cls, &rt_exc_BaseException)) {
         return x;
     }
     rt_fail("TypeError", what);
@@ -396,8 +397,8 @@ void rt_raise_from(rt_val x, rt_val cause)
 {
     if (!rt_exc_inited) rt_exc_init();
     rt_val e = exc_normalize(x, "exceptions must derive from BaseException");
-    struct rt_exc *s = (struct rt_exc *)e.v.o;
-    if (cause.tag == RT_T_NONE) s->cause = cause;
+    struct rt_exc *s = (struct rt_exc *)rt_val_obj_ptr(e);
+    if (rt_val_is_none(cause)) s->cause = cause;
     else s->cause = exc_normalize(cause, "exception causes must derive from BaseException");
     s->suppress = rt_val_bool(true);
     raise_obj(e, true);
@@ -406,24 +407,24 @@ void rt_raise_from(rt_val x, rt_val cause)
 void rt_reraise(void)
 {
     if (!rt_exc_inited) rt_exc_init();
-    if (rt_handled.tag != RT_T_OBJ) rt_fail("RuntimeError", "No active exception to reraise");
+    if (!rt_val_is_obj(rt_handled)) rt_fail("RuntimeError", "No active exception to reraise");
     raise_obj(rt_handled, false);
 }
 
 void rt_raise_again(rt_val exc) { if (!rt_exc_inited) rt_exc_init(); raise_obj(exc, false); }
 
-rt_bool rt_exc_match(rt_val exc, rt_class *c) { return exc.tag == RT_T_OBJ && rt_class_is_subclass(exc.v.o->cls, c); }
+rt_bool rt_exc_match(rt_val exc, rt_class *c) { return rt_val_is_obj(exc) && rt_class_is_subclass(rt_val_obj_ptr(exc)->cls, c); }
 
 rt_bool rt_exc_match_val(rt_val exc, rt_val spec)
 {
     if (!rt_exc_inited) rt_exc_init();
-    if (spec.tag == RT_T_CLASS) {
-        class_ready(spec.v.c);
-        if (!spec.v.c->is_exc) rt_fail("TypeError", "catching classes that do not inherit from BaseException is not allowed");
-        return rt_exc_match(exc, spec.v.c);
+    if (rt_val_is_class(spec)) {
+        class_ready(rt_val_class_ptr(spec));
+        if (!rt_val_class_ptr(spec)->is_exc) rt_fail("TypeError", "catching classes that do not inherit from BaseException is not allowed");
+        return rt_exc_match(exc, rt_val_class_ptr(spec));
     }
-    if (spec.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < spec.v.t->len; i++) if (rt_exc_match_val(exc, spec.v.t->items[i])) return true;
+    if (rt_val_is_tuple(spec)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(spec)->len; i++) if (rt_exc_match_val(exc, rt_val_tuple_ptr(spec)->items[i])) return true;
         return false;
     }
     rt_fail("TypeError", "catching classes that do not inherit from BaseException is not allowed");
@@ -432,9 +433,9 @@ rt_bool rt_exc_match_val(rt_val exc, rt_val spec)
 rt_bool rt_val_isinstance_val(rt_val v, rt_val spec)
 {
     if (!rt_exc_inited) rt_exc_init();
-    if (spec.tag == RT_T_CLASS) return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, spec.v.c);
-    if (spec.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < spec.v.t->len; i++) if (rt_val_isinstance_val(v, spec.v.t->items[i])) return true;
+    if (rt_val_is_class(spec)) return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, rt_val_class_ptr(spec));
+    if (rt_val_is_tuple(spec)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(spec)->len; i++) if (rt_val_isinstance_val(v, rt_val_tuple_ptr(spec)->items[i])) return true;
         return false;
     }
     rt_fail("TypeError", "isinstance() arg 2 must be a type, a tuple of types, or a union");
@@ -445,17 +446,17 @@ rt_bool rt_val_isinstance_val(rt_val v, rt_val spec)
 static _Noreturn void uncaught(rt_val exc)
 {
     static int busy;
-    rt_class *c = exc.v.o->cls;
+    rt_class *c = rt_val_obj_ptr(exc)->cls;
     if (rt_io_flush_std_hook) rt_io_flush_std_hook();
     out_flush();
     if (rt_class_is_subclass(c, &rt_exc_SystemExit)) {
-        const rt_val args = ((struct rt_exc *)exc.v.o)->args;
+        const rt_val args = ((struct rt_exc *)rt_val_obj_ptr(exc))->args;
         int code = 0;
-        if (args.tag == RT_T_TUPLE && args.v.t->len == 1) {
-            rt_val a = args.v.t->items[0];
-            if (a.tag == RT_T_INT || a.tag == RT_T_BOOL) code = (int)(a.v.i & 0xff);
-            else if (a.tag != RT_T_NONE) { rt_str s = rt_val_to_str(a); fprintf(stderr, "%.*s\n", (int)s.len, s.p); code = 1; }
-        } else if (args.tag == RT_T_TUPLE && args.v.t->len > 1) {
+        if (rt_val_is_tuple(args) && rt_val_tuple_ptr(args)->len == 1) {
+            rt_val a = rt_val_tuple_ptr(args)->items[0];
+            if (rt_val_is_int(a) || rt_val_is_bool(a)) code = (int)(rt_val_i48(a) & 0xff);
+            else if (!rt_val_is_none(a)) { rt_str s = rt_val_to_str(a); fprintf(stderr, "%.*s\n", (int)s.len, s.p); code = 1; }
+        } else if (rt_val_is_tuple(args) && rt_val_tuple_ptr(args)->len > 1) {
             rt_str s = rt_val_to_str(args);
             fprintf(stderr, "%.*s\n", (int)s.len, s.p);
             code = 1;

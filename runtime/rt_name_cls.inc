@@ -190,15 +190,15 @@ const rt_name *rt_name_c(const char *s) { return rt_name_intern((rt_str){ s, (in
 
 const rt_name *rt_name_of_val(rt_val v)
 {
-    if (v.tag != RT_T_STR) rt_fail_fmt("TypeError", "attribute name must be string, not '%s'", tag_name(v));
-    return rt_name_intern(*v.v.s);
+    if (!rt_val_is_str(v)) rt_fail_fmt("TypeError", "attribute name must be string, not '%s'", tag_name(v));
+    return rt_name_intern(*rt_val_str_ptr(v));
 }
 
 /* ---------- name -> value tables (instance extra tables, class extra tables, function attributes) ---------- */
 
 const rt_name ntab_tomb = { { { { "", 0 }, -1 } }, -1, 0, 0, 0, 0 };
 static ntab_ent ntab_dscratch;                                      /* what ntab_find answers for a table in dict mode: a copy, valid until the next call */
-static rt_val ntab_key(const rt_name *n) { rt_val k = { RT_T_STR, { 0 } }; k.v.s = &n->s; return k; }   /* names are never freed: the key can point into one */
+static rt_val ntab_key(const rt_name *n) { return rt_val_str_ptr_val(&n->s); }   /* names are never freed: the key can point into one */
 
 static uint64_t ntab_hash(const rt_name *n) { return ((uint64_t)n->id * 0x9E3779B97F4A7C15ULL) >> 32; }
 
@@ -381,8 +381,20 @@ void class_ready(rt_class *c)
     for (int32_t i = 0; i < c->nbases; i++) class_ready(c->bases[i]);
     class_compute_mro(c);
     for (int32_t i = 0; i < c->nfields; i++) c->fields[i].id = rt_name_c(c->fields[i].name);
-    for (int32_t i = 0; i < c->nslots; i++) c->slots[i].id = rt_name_c(c->slots[i].name);
-    for (int32_t i = 0; i < c->ncattrs; i++) c->cattrs[i].id = rt_name_c(c->cattrs[i].name);
+    for (int32_t i = 0; i < c->nslots; i++) {
+        c->slots[i].id = rt_name_c(c->slots[i].name);
+        if (c->slots[i].init_fn) {
+            c->slots[i].fn = rt_val_func(c->slots[i].init_fn);
+            c->slots[i].init_fn = NULL;
+        }
+    }
+    for (int32_t i = 0; i < c->ncattrs; i++) {
+        c->cattrs[i].id = rt_name_c(c->cattrs[i].name);
+        if (c->cattrs[i].init_fn) {
+            c->cattrs[i].value = rt_val_func(c->cattrs[i].init_fn);
+            c->cattrs[i].init_fn = NULL;
+        }
+    }
     for (int32_t i = 0; i < c->nslots; i++) {
         c->slots[i].shadow = 0;
         for (int32_t k = 0; k < c->nfields; k++) if (c->fields[k].id == c->slots[i].id) c->slots[i].shadow = 1;
@@ -505,14 +517,14 @@ void rt_class_define(rt_class *c, const char *const *method_names, rt_val *funcs
 
 rt_val rt_class_set_names(rt_val cv)
 {
-    if (cv.tag != RT_T_CLASS) return rt_val_none();
-    rt_class *c = cv.v.c;
+    if (!rt_val_is_class(cv)) return rt_val_none();
+    rt_class *c = rt_val_class_ptr(cv);
     class_ready(c);
     const rt_name *n_sn = rt_wk(RT_WK_SET_NAME);
     for (int32_t i = 0; i < c->ncattrs; i++) {
-        if (!c->cattrs[i].present || c->cattrs[i].value.tag != RT_T_OBJ) continue;
+        if (!c->cattrs[i].present || !rt_val_is_obj(c->cattrs[i].value)) continue;
         rt_val sn;
-        if (mro_method(c->cattrs[i].value.v.o->cls, n_sn, &sn)) {
+        if (mro_method(rt_val_obj_ptr(c->cattrs[i].value)->cls, n_sn, &sn)) {
             rt_val args[2] = { cv, rt_val_str(c->cattrs[i].id->s) };
             call_self(sn, c->cattrs[i].value, args, 2);
         }
@@ -528,7 +540,7 @@ rt_bool rt_class_is_subclass(rt_class *c, rt_class *base)
     return false;
 }
 
-rt_bool rt_val_isinstance_class(rt_val v, rt_class *c) { return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, c); }
+rt_bool rt_val_isinstance_class(rt_val v, rt_class *c) { return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, c); }
 
 /* the first method named n along the mro of c (a slot that is set); *fn is the function */
 bool mro_method(rt_class *c, const rt_name *n, rt_val *fn)
@@ -540,14 +552,14 @@ bool mro_method(rt_class *c, const rt_name *n, rt_val *fn)
         if (ce->res) { *fn = ce->val; return true; }
         return false;
     }
-    rt_val found_val = { RT_T_NONE, { 0 } };
+    rt_val found_val = RT_VAL_NONE_INIT;
     uint8_t found = 0;
     for (int32_t k = 0; k < c->nmro; k++) {
         rt_class *m = c->mro[k];
         for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].id == n && m->slots[i].set) { found_val = m->slots[i].fn; found = 1; goto done; }
         if (m->extra) {                                     /* a function put on the class at run time (a class made by type(), or C.f = g) */
             const ntab_ent *e = ntab_find((const ntab *)m->extra, n);
-            if (e && e->v.tag != RT_T_NONE) { found_val = e->v; found = 1; goto done; }
+            if (e && !rt_val_is_none(e->v)) { found_val = e->v; found = 1; goto done; }
         }
         if (rt_cls_ops && rt_cls_ops->pl_member(m, n, &found_val)) { found = 1; goto done; }   /* the special methods of a builtin type on the mro */
     }
@@ -569,13 +581,13 @@ static rt_val sg_hint_recv;
 void rt_attr_fail_obj(const rt_class *c, const char *name)
 {
     sg_hint_cls = c;
-    sg_hint_recv = (rt_val){ RT_T_NONE, { 0 } };
+    sg_hint_recv = rt_val_none();
     rt_fail_fmt("AttributeError", "'%s' object has no attribute '%s'", c->name, name);
 }
 void rt_attr_fail_class(const rt_class *c, const char *name)
 {
     sg_hint_cls = c;
-    sg_hint_recv = (rt_val){ RT_T_NONE, { 0 } };
+    sg_hint_recv = rt_val_none();
     rt_fail_fmt("AttributeError", "type object '%s' has no attribute '%s'", c->name, name);
 }
 

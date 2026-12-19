@@ -92,46 +92,46 @@ static bool typ_typing_attr(const char *attr, rt_val *out)
     if (!rt_dict_lookup(mods, cstr_val("typing"), &tmod)) return false;
     rt_val miss;
     memset(&miss, 0, sizeof miss);
-    miss.tag = RT_T_DUMMY;
+    miss = rt_val_dummy();
     rt_val v = rt_val_getattr_default(tmod, rt_name_c(attr), miss);
-    if (v.tag == RT_T_DUMMY) return false;
+    if (rt_val_is_dummy(v)) return false;
     *out = v;
     return true;
 }
 
 static bool typ_is_none_type(rt_val v)
 {
-    return v.tag == RT_T_CLASS && v.v.c == &rt_type_NoneType;
+    return rt_val_is_class(v) && rt_val_class_ptr(v) == &rt_type_NoneType;
 }
 
 static bool typ_is_typevar(rt_val v)
 {
-    return v.tag == RT_T_OBJ && v.v.o->cls == &typ_typevar_cls;
+    return rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &typ_typevar_cls;
 }
 
 static bool typ_is_paramspec(rt_val v)
 {
-    return v.tag == RT_T_OBJ && v.v.o->cls == &typ_paramspec_cls;
+    return rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &typ_paramspec_cls;
 }
 
 static bool typ_is_tvt(rt_val v)
 {
-    return v.tag == RT_T_OBJ && v.v.o->cls == &typ_tvt_cls;
+    return rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &typ_tvt_cls;
 }
 
 static bool typ_is_typealias(rt_val v)
 {
-    return v.tag == RT_T_OBJ && v.v.o->cls == &typ_typealias_cls;
+    return rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &typ_typealias_cls;
 }
 
 static bool typ_is_union(rt_val v)
 {
-    return v.tag == RT_T_OBJ && v.v.o->cls == &rt_type_union;
+    return rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &rt_type_union;
 }
 
 static bool typ_is_genalias(rt_val v)
 {
-    return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &rt_type_generic_alias);
+    return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &rt_type_generic_alias);
 }
 
 static bool typ_is_typevar_like(rt_val v)
@@ -141,7 +141,7 @@ static bool typ_is_typevar_like(rt_val v)
 
 static rt_val typ_type_check(rt_val arg, const char *msg)
 {
-    if (arg.tag == RT_T_NONE) return rt_val_class(&rt_type_NoneType);
+    if (rt_val_is_none(arg)) return rt_val_class(&rt_type_NoneType);
     rt_val tc;
     if (typ_typing_attr("_type_check", &tc)) {
         rt_val a[2] = { arg, cstr_val(msg) };
@@ -156,35 +156,35 @@ static void typ_format_type_repr(typ_buf *b, rt_val v)
         typ_put_c(b, "None");
         return;
     }
-    if (v.tag == RT_T_CLASS) {
+    if (rt_val_is_class(v)) {
         rt_val qual = rt_val_getattr_default(v, rt_name_c("__qualname__"), rt_val_getattr(v, rt_name_c("__name__")));
         rt_val mod = rt_val_getattr_default(v, rt_name_c("__module__"), rt_val_none());
-        if (mod.tag == RT_T_STR && !(mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
-            typ_put_str(b, *mod.v.s);
+        if (rt_val_is_str(mod) && !(rt_val_str_ptr(mod)->len == 8 && memcmp(rt_val_str_ptr(mod)->p, "builtins", 8) == 0)) {
+            typ_put_str(b, *rt_val_str_ptr(mod));
             typ_put_c(b, ".");
         }
-        if (qual.tag == RT_T_STR) typ_put_str(b, *qual.v.s);
-        else typ_put_c(b, v.v.c->name);
+        if (rt_val_is_str(qual)) typ_put_str(b, *rt_val_str_ptr(qual));
+        else typ_put_c(b, rt_val_class_ptr(v)->name);
         return;
     }
     if (typ_is_typealias(v)) {
-        rt_typealias_obj *ta = (rt_typealias_obj *)v.v.o;
-        if (ta->module_name.tag == RT_T_STR && !(ta->module_name.v.s->len == 8 && memcmp(ta->module_name.v.s->p, "builtins", 8) == 0)) {
-            typ_put_str(b, *ta->module_name.v.s);
+        rt_typealias_obj *ta = (rt_typealias_obj *)rt_val_obj_ptr(v);
+        if (rt_val_is_str(ta->module_name) && !(rt_val_str_ptr(ta->module_name)->len == 8 && memcmp(rt_val_str_ptr(ta->module_name)->p, "builtins", 8) == 0)) {
+            typ_put_str(b, *rt_val_str_ptr(ta->module_name));
             typ_put_c(b, ".");
         }
-        typ_put_str(b, *ta->name.v.s);
+        typ_put_str(b, *rt_val_str_ptr(ta->name));
         return;
     }
     if (rt_is_ellipsis(v)) {
         typ_put_c(b, "...");
         return;
     }
-    if (v.tag == RT_T_LIST) {
+    if (rt_val_is_list(v)) {
         typ_put_c(b, "[");
-        for (int64_t i = 0; i < v.v.l->len; i++) {
+        for (int64_t i = 0; i < rt_val_list_ptr(v)->len; i++) {
             if (i) typ_put_c(b, ", ");
-            typ_format_type_repr(b, rt_list_item(v.v.l, i));
+            typ_format_type_repr(b, rt_list_item(rt_val_list_ptr(v), i));
         }
         typ_put_c(b, "]");
         return;
@@ -203,29 +203,29 @@ static void typ_collect_one(rt_val item, rt_list *out)
         rt_list_append(out, item);
         return;
     }
-    if (item.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < item.v.t->len; i++) typ_collect_one(item.v.t->items[i], out);
+    if (rt_val_is_tuple(item)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(item)->len; i++) typ_collect_one(rt_val_tuple_ptr(item)->items[i], out);
         return;
     }
-    if (item.tag == RT_T_LIST) {
-        for (int64_t i = 0; i < item.v.l->len; i++) typ_collect_one(rt_list_item(item.v.l, i), out);
+    if (rt_val_is_list(item)) {
+        for (int64_t i = 0; i < rt_val_list_ptr(item)->len; i++) typ_collect_one(rt_list_item(rt_val_list_ptr(item), i), out);
         return;
     }
-    if (item.tag == RT_T_CLASS) return;
+    if (rt_val_is_class(item)) return;
     rt_val miss;
     memset(&miss, 0, sizeof miss);
-    miss.tag = RT_T_DUMMY;
+    miss = rt_val_dummy();
     rt_val params = rt_val_getattr_default(item, rt_name_c("__parameters__"), miss);
-    if (params.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < params.v.t->len; i++) typ_collect_one(params.v.t->items[i], out);
+    if (rt_val_is_tuple(params)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(params)->len; i++) typ_collect_one(rt_val_tuple_ptr(params)->items[i], out);
     }
 }
 
 static rt_val typ_collect_params(rt_val args)
 {
     rt_list *out = rt_list_new();
-    if (args.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < args.v.t->len; i++) typ_collect_one(args.v.t->items[i], out);
+    if (rt_val_is_tuple(args)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) typ_collect_one(rt_val_tuple_ptr(args)->items[i], out);
     } else {
         typ_collect_one(args, out);
     }
@@ -243,33 +243,33 @@ static rt_val typ_subst_rec(rt_val item, rt_tuple *params, rt_tuple *args)
             rt_val arg = args->items[i];
             rt_val miss;
             memset(&miss, 0, sizeof miss);
-            miss.tag = RT_T_DUMMY;
+            miss = rt_val_dummy();
             rt_val subfn = rt_val_getattr_default(item, rt_name_c("__typing_subst__"), miss);
-            if (subfn.tag != RT_T_DUMMY) return rt_val_call(subfn, &arg, 1);
+            if (!rt_val_is_dummy(subfn)) return rt_val_call(subfn, &arg, 1);
             return arg;
         }
     }
-    if (item.tag == RT_T_LIST) {
+    if (rt_val_is_list(item)) {
         rt_list *nl = rt_list_new();
-        for (int64_t i = 0; i < item.v.l->len; i++) {
-            rt_list_append(nl, typ_subst_rec(rt_list_item(item.v.l, i), params, args));
+        for (int64_t i = 0; i < rt_val_list_ptr(item)->len; i++) {
+            rt_list_append(nl, typ_subst_rec(rt_list_item(rt_val_list_ptr(item), i), params, args));
         }
         return rt_val_list(nl);
     }
-    if (item.tag == RT_T_TUPLE) {
-        rt_tuple *nt = rt_tuple_new(item.v.t->len);
-        for (int64_t i = 0; i < item.v.t->len; i++) {
-            nt->items[i] = typ_subst_rec(item.v.t->items[i], params, args);
+    if (rt_val_is_tuple(item)) {
+        rt_tuple *nt = rt_tuple_new(rt_val_tuple_ptr(item)->len);
+        for (int64_t i = 0; i < rt_val_tuple_ptr(item)->len; i++) {
+            nt->items[i] = typ_subst_rec(rt_val_tuple_ptr(item)->items[i], params, args);
         }
         return rt_val_tuple(nt);
     }
-    if (item.tag == RT_T_CLASS) return item;
+    if (rt_val_is_class(item)) return item;
     rt_val miss;
     memset(&miss, 0, sizeof miss);
-    miss.tag = RT_T_DUMMY;
+    miss = rt_val_dummy();
     rt_val subparams = rt_val_getattr_default(item, rt_name_c("__parameters__"), miss);
-    if (subparams.tag == RT_T_TUPLE && subparams.v.t->len > 0) {
-        rt_tuple *sp = subparams.v.t;
+    if (rt_val_is_tuple(subparams) && rt_val_tuple_ptr(subparams)->len > 0) {
+        rt_tuple *sp = rt_val_tuple_ptr(subparams);
         rt_tuple *subargs = rt_tuple_new(sp->len);
         for (int64_t i = 0; i < sp->len; i++) {
             rt_val found = sp->items[i];
@@ -290,7 +290,7 @@ static rt_val typ_subst_rec(rt_val item, rt_tuple *params, rt_tuple *args)
 static rt_tuple *typ_prepare_subst(rt_val self, rt_tuple *params, rt_val key)
 {
     rt_val args_val;
-    if (key.tag == RT_T_TUPLE) {
+    if (rt_val_is_tuple(key)) {
         args_val = key;
     } else {
         rt_tuple *one = rt_tuple_new(1);
@@ -299,20 +299,20 @@ static rt_tuple *typ_prepare_subst(rt_val self, rt_tuple *params, rt_val key)
     }
     rt_val miss;
     memset(&miss, 0, sizeof miss);
-    miss.tag = RT_T_DUMMY;
+    miss = rt_val_dummy();
     for (int64_t i = 0; i < params->len; i++) {
         rt_val prep = rt_val_getattr_default(params->items[i], rt_name_c("__typing_prepare_subst__"), miss);
-        if (prep.tag != RT_T_DUMMY) {
+        if (!rt_val_is_dummy(prep)) {
             rt_val ca[2] = { self, args_val };
             args_val = rt_val_call(prep, ca, 2);
         }
     }
-    if (args_val.tag != RT_T_TUPLE) {
+    if (!rt_val_is_tuple(args_val)) {
         rt_tuple *one = rt_tuple_new(1);
         one->items[0] = args_val;
         args_val = rt_val_tuple(one);
     }
-    rt_tuple *at = args_val.v.t;
+    rt_tuple *at = rt_val_tuple_ptr(args_val);
     if (at->len != params->len) {
         rt_str sr = rt_val_repr(self);
         rt_fail_fmt("TypeError", "Too %s arguments for %.*s; actual %lld, expected %lld",
@@ -335,28 +335,28 @@ static bool typ_union_item_eq(rt_val a, rt_val b)
 
 static bool typ_is_unionable(rt_val v)
 {
-    if (v.tag == RT_T_NONE || v.tag == RT_T_CLASS) return true;
+    if (rt_val_is_none(v) || rt_val_is_class(v)) return true;
     if (typ_is_union(v) || typ_is_genalias(v) || typ_is_typevar(v) || typ_is_paramspec(v) || typ_is_typealias(v)) return true;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val miss;
         memset(&miss, 0, sizeof miss);
-        miss.tag = RT_T_DUMMY;
+        miss = rt_val_dummy();
         rt_val orig = rt_val_getattr_default(v, rt_name_c("__origin__"), miss);
-        if (orig.tag != RT_T_DUMMY) return true;
+        if (!rt_val_is_dummy(orig)) return true;
         rt_val sub = rt_val_getattr_default(v, rt_name_c("__typing_subst__"), miss);
-        if (sub.tag != RT_T_DUMMY) return true;
-        if (strcmp(v.v.o->cls->name, "ForwardRef") == 0 || strcmp(v.v.o->cls->name, "_SpecialForm") == 0) return true;
+        if (!rt_val_is_dummy(sub)) return true;
+        if (strcmp(rt_val_obj_ptr(v)->cls->name, "ForwardRef") == 0 || strcmp(rt_val_obj_ptr(v)->cls->name, "_SpecialForm") == 0) return true;
     }
     return false;
 }
 
 static void typ_union_flatten_add(rt_list *out, rt_val item)
 {
-    if (item.tag == RT_T_NONE) item = rt_val_class(&rt_type_NoneType);
+    if (rt_val_is_none(item)) item = rt_val_class(&rt_type_NoneType);
     if (typ_is_union(item)) {
         rt_val sub = rt_val_getattr(item, rt_name_c("__args__"));
-        if (sub.tag == RT_T_TUPLE) {
-            for (int64_t i = 0; i < sub.v.t->len; i++) typ_union_flatten_add(out, sub.v.t->items[i]);
+        if (rt_val_is_tuple(sub)) {
+            for (int64_t i = 0; i < rt_val_tuple_ptr(sub)->len; i++) typ_union_flatten_add(out, rt_val_tuple_ptr(sub)->items[i]);
             return;
         }
     }
@@ -383,7 +383,7 @@ static rt_val typ_make_union(const rt_val *items, int64_t n)
 static rt_val typ_union_or_op(rt_val a, rt_val b)
 {
     if (!typ_is_unionable(a) || !typ_is_unionable(b)) return rt_not_implemented();
-    if (a.tag == RT_T_NONE && b.tag == RT_T_NONE) return rt_not_implemented();
+    if (rt_val_is_none(a) && rt_val_is_none(b)) return rt_not_implemented();
     rt_val pair[2] = { a, b };
     return typ_make_union(pair, 2);
 }
@@ -400,13 +400,13 @@ static rt_val typ_union_class_getitem(rt_val *a, int64_t n)
     /* classmethod: a[0] = cls, a[1] = params */
     if (n != 2) rt_fail_fmt("TypeError", "__class_getitem__() takes exactly 1 argument (%lld given)", (long long)(n - 1));
     rt_val params = a[1];
-    if (params.tag == RT_T_TUPLE) {
-        if (params.v.t->len == 0) rt_fail("TypeError", "Cannot take a Union of no types.");
-        rt_val *checked = rt_alloc((size_t)params.v.t->len * sizeof(rt_val));
-        for (int64_t i = 0; i < params.v.t->len; i++) {
-            checked[i] = typ_type_check(params.v.t->items[i], "Union[arg, ...]: each arg must be a type.");
+    if (rt_val_is_tuple(params)) {
+        if (rt_val_tuple_ptr(params)->len == 0) rt_fail("TypeError", "Cannot take a Union of no types.");
+        rt_val *checked = rt_alloc((size_t)rt_val_tuple_ptr(params)->len * sizeof(rt_val));
+        for (int64_t i = 0; i < rt_val_tuple_ptr(params)->len; i++) {
+            checked[i] = typ_type_check(rt_val_tuple_ptr(params)->items[i], "Union[arg, ...]: each arg must be a type.");
         }
-        return typ_make_union(checked, params.v.t->len);
+        return typ_make_union(checked, rt_val_tuple_ptr(params)->len);
     }
     rt_val one = typ_type_check(params, "Union[arg, ...]: each arg must be a type.");
     return typ_make_union(&one, 1);
@@ -417,10 +417,10 @@ static rt_val typ_union_repr(rt_val *a, int64_t n)
     if (n < 1 || !typ_is_union(a[0])) rt_fail("TypeError", "descriptor '__repr__' requires a 'typing.Union' object");
     rt_val args = rt_val_getattr(a[0], rt_name_c("__args__"));
     typ_buf b = { NULL, 0, 0 };
-    if (args.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < args.v.t->len; i++) {
+    if (rt_val_is_tuple(args)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) {
             if (i) typ_put_c(&b, " | ");
-            typ_format_type_repr(&b, args.v.t->items[i]);
+            typ_format_type_repr(&b, rt_val_tuple_ptr(args)->items[i]);
         }
     }
     return rt_val_str((rt_str){ b.p ? b.p : "", (int64_t)b.len });
@@ -432,8 +432,8 @@ static rt_val typ_union_eq(rt_val *a, int64_t n)
     if (!typ_is_union(a[1])) return rt_not_implemented();
     rt_val la = rt_val_getattr(a[0], rt_name_c("__args__"));
     rt_val lb = rt_val_getattr(a[1], rt_name_c("__args__"));
-    if (la.tag != RT_T_TUPLE || lb.tag != RT_T_TUPLE) return rt_val_bool(false);
-    rt_tuple *ta = la.v.t, *tb = lb.v.t;
+    if (!rt_val_is_tuple(la) || !rt_val_is_tuple(lb)) return rt_val_bool(false);
+    rt_tuple *ta = rt_val_tuple_ptr(la), *tb = rt_val_tuple_ptr(lb);
     if (ta->len != tb->len) return rt_val_bool(false);
     for (int64_t i = 0; i < ta->len; i++) {
         bool found = false;
@@ -449,7 +449,7 @@ static rt_val typ_union_ne(rt_val *a, int64_t n)
 {
     rt_val r = typ_union_eq(a, n);
     if (is_not_impl(r)) return r;
-    return rt_val_bool(!r.v.i);
+    return rt_val_bool(!rt_val_i48(r));
 }
 
 static rt_val typ_union_hash(rt_val *a, int64_t n)
@@ -457,10 +457,10 @@ static rt_val typ_union_hash(rt_val *a, int64_t n)
     if (n < 1 || !typ_is_union(a[0])) rt_fail("TypeError", "descriptor '__hash__' requires a 'typing.Union' object");
     rt_val args = rt_val_getattr(a[0], rt_name_c("__args__"));
     uint64_t h = 0x554e494f4eULL;
-    if (args.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < args.v.t->len; i++) {
+    if (rt_val_is_tuple(args)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) {
             const char *bad = NULL;
-            uint64_t eh = (uint64_t)val_hash(args.v.t->items[i], &bad);
+            uint64_t eh = (uint64_t)val_hash(rt_val_tuple_ptr(args)->items[i], &bad);
             if (bad) rt_fail_fmt("TypeError", "unhashable type: '%s'", bad);
             h ^= eh;
         }
@@ -485,13 +485,13 @@ static rt_val typ_union_getitem(rt_val *a, int64_t n)
     if (n != 2 || !typ_is_union(a[0])) rt_fail("TypeError", "descriptor '__getitem__' requires a 'typing.Union' object");
     rt_val args = rt_val_getattr(a[0], rt_name_c("__args__"));
     rt_val pv = typ_collect_params(args);
-    rt_tuple *params = pv.v.t;
+    rt_tuple *params = rt_val_tuple_ptr(pv);
     if (params->len == 0) {
         rt_str sr = rt_val_repr(a[0]);
         rt_fail_fmt("TypeError", "%.*s is not a generic class", (int)sr.len, sr.p ? sr.p : "");
     }
     rt_tuple *sub_args = typ_prepare_subst(a[0], params, a[1]);
-    rt_tuple *orig = args.v.t;
+    rt_tuple *orig = rt_val_tuple_ptr(args);
     rt_val *out = rt_alloc((size_t)orig->len * sizeof(rt_val));
     for (int64_t i = 0; i < orig->len; i++) {
         out[i] = typ_subst_rec(orig->items[i], params, sub_args);
@@ -525,29 +525,29 @@ static rt_val typ_ga_getitem(rt_val self, rt_val key)
 {
     rt_val args = rt_val_getattr(self, rt_name_c("__args__"));
     rt_val pv = rt_val_getattr(self, rt_name_c("__parameters__"));
-    if (pv.tag != RT_T_TUPLE || pv.v.t->len == 0) {
+    if (!rt_val_is_tuple(pv) || rt_val_tuple_ptr(pv)->len == 0) {
         rt_str sr = rt_val_repr(self);
         rt_fail_fmt("TypeError", "%.*s is not a generic class", (int)sr.len, sr.p ? sr.p : "");
     }
-    rt_tuple *params = pv.v.t;
+    rt_tuple *params = rt_val_tuple_ptr(pv);
     rt_tuple *sub_args = typ_prepare_subst(self, params, key);
-    rt_tuple *orig = args.v.t;
+    rt_tuple *orig = rt_val_tuple_ptr(args);
     rt_list *new_args = rt_list_new();
     for (int64_t i = 0; i < orig->len; i++) {
         rt_val item = orig->items[i];
         rt_val miss;
         memset(&miss, 0, sizeof miss);
-        miss.tag = RT_T_DUMMY;
+        miss = rt_val_dummy();
         rt_val is_unp = rt_val_getattr_default(item, rt_name_c("__typing_is_unpacked_typevartuple__"), miss);
-        if (is_unp.tag == RT_T_BOOL && is_unp.v.i) {
+        if (rt_val_is_bool(is_unp) && rt_val_i48(is_unp)) {
             rt_val inner_args = rt_val_getattr(item, rt_name_c("__args__"));
-            if (inner_args.tag == RT_T_TUPLE && inner_args.v.t->len == 1) {
-                rt_val tvt = inner_args.v.t->items[0];
+            if (rt_val_is_tuple(inner_args) && rt_val_tuple_ptr(inner_args)->len == 1) {
+                rt_val tvt = rt_val_tuple_ptr(inner_args)->items[0];
                 for (int64_t j = 0; j < params->len; j++) {
                     if (rt_val_is(tvt, params->items[j])) {
                         rt_val sub = sub_args->items[j];
-                        if (sub.tag == RT_T_TUPLE) {
-                            for (int64_t k = 0; k < sub.v.t->len; k++) rt_list_append(new_args, sub.v.t->items[k]);
+                        if (rt_val_is_tuple(sub)) {
+                            for (int64_t k = 0; k < rt_val_tuple_ptr(sub)->len; k++) rt_list_append(new_args, rt_val_tuple_ptr(sub)->items[k]);
                         } else {
                             rt_list_append(new_args, sub);
                         }
@@ -563,7 +563,7 @@ static rt_val typ_ga_getitem(rt_val self, rt_val key)
     for (int64_t i = 0; i < new_args->len; i++) nt->items[i] = rt_list_item(new_args, i);
     rt_val origin = rt_val_getattr(self, rt_name_c("__origin__"));
     rt_val call_args[2] = { origin, rt_val_tuple(nt) };
-    return rt_val_call(rt_val_class(self.v.o->cls), call_args, 2);
+    return rt_val_call(rt_val_class(rt_val_obj_ptr(self)->cls), call_args, 2);
 }
 
 static const rt_typing_ops_t typ_ops_table = {
@@ -607,7 +607,7 @@ static rt_typevar_obj *tv_self(rt_val *a, int64_t n, const char *meth)
 {
     if (n < 1 || !typ_is_typevar(a[0]))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'typing.TypeVar' object", meth);
-    return (rt_typevar_obj *)a[0].v.o;
+    return (rt_typevar_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val tv_init(rt_val *a, int64_t n)
@@ -615,21 +615,21 @@ static rt_val tv_init(rt_val *a, int64_t n)
     /* rt_sig: a[0]=self, a[1]=name, a[2]=bound, a[3]=covariant, a[4]=contravariant, a[5]=infer_variance, a[6]=default, a[7]=*constraints */
     (void)n;
     rt_typevar_obj *tv = tv_self(a, 1, "__init__");
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "TypeVar() argument 'name' must be str, not %s", tag_name(a[1]));
-    rt_val bound = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
-    int cov = a[3].tag == RT_T_DUMMY ? 0 : (rt_val_truthy(a[3]) ? 1 : 0);
-    int contra = a[4].tag == RT_T_DUMMY ? 0 : (rt_val_truthy(a[4]) ? 1 : 0);
-    int infer = a[5].tag == RT_T_DUMMY ? 0 : (rt_val_truthy(a[5]) ? 1 : 0);
-    int has_def = a[6].tag != RT_T_DUMMY && !rt_val_is(a[6], typ_nodefault_val);
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "TypeVar() argument 'name' must be str, not %s", tag_name(a[1]));
+    rt_val bound = rt_val_is_dummy(a[2]) ? rt_val_none() : a[2];
+    int cov = rt_val_is_dummy(a[3]) ? 0 : (rt_val_truthy(a[3]) ? 1 : 0);
+    int contra = rt_val_is_dummy(a[4]) ? 0 : (rt_val_truthy(a[4]) ? 1 : 0);
+    int infer = rt_val_is_dummy(a[5]) ? 0 : (rt_val_truthy(a[5]) ? 1 : 0);
+    int has_def = !rt_val_is_dummy(a[6]) && !rt_val_is(a[6], typ_nodefault_val);
     rt_val defval = has_def ? typ_type_check(a[6], "Default must be a type.") : typ_nodefault_val;
-    rt_tuple *ct = a[7].tag == RT_T_TUPLE ? a[7].v.t : rt_tuple_empty();
+    rt_tuple *ct = rt_val_is_tuple(a[7]) ? rt_val_tuple_ptr(a[7]) : rt_tuple_empty();
 
     if (cov && contra) rt_fail("ValueError", "Bivariant types are not supported.");
     if (infer && (cov || contra)) rt_fail("ValueError", "Variance cannot be specified with infer_variance");
     if (ct->len == 1) rt_fail("TypeError", "A single constraint is not allowed");
-    if (ct->len > 0 && bound.tag != RT_T_NONE) rt_fail("TypeError", "Constraints cannot be combined with bound=");
+    if (ct->len > 0 && !rt_val_is_none(bound)) rt_fail("TypeError", "Constraints cannot be combined with bound=");
 
-    if (bound.tag != RT_T_NONE) bound = typ_type_check(bound, "Bound must be a type.");
+    if (!rt_val_is_none(bound)) bound = typ_type_check(bound, "Bound must be a type.");
     rt_tuple *checked_ct = rt_tuple_new(ct->len);
     for (int64_t i = 0; i < ct->len; i++) {
         checked_ct->items[i] = typ_type_check(ct->items[i], "TypeVar(name, constraint, ...): constraints must be types.");
@@ -663,7 +663,7 @@ static rt_val tv_repr(rt_val *a, int64_t n)
     char prefix = tv->covariant ? '+' : tv->contravariant ? '-' : '~';
     typ_buf b = { NULL, 0, 0 };
     typ_put(&b, &prefix, 1);
-    typ_put_str(&b, *tv->name.v.s);
+    typ_put_str(&b, *rt_val_str_ptr(tv->name));
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
 }
 
@@ -699,17 +699,17 @@ static rt_val tv_typing_prepare_subst(rt_val *a, int64_t n)
     rt_typevar_obj *tv = tv_self(a, n, "__typing_prepare_subst__");
     if (n != 3) rt_fail("TypeError", "__typing_prepare_subst__() takes exactly 2 arguments");
     rt_val alias = a[1], args = a[2];
-    if (args.tag != RT_T_TUPLE) return args;
+    if (!rt_val_is_tuple(args)) return args;
     rt_val params = rt_val_getattr(alias, rt_name_c("__parameters__"));
-    if (params.tag != RT_T_TUPLE) return args;
+    if (!rt_val_is_tuple(params)) return args;
     int64_t idx = -1;
-    for (int64_t i = 0; i < params.v.t->len; i++) {
-        if (rt_val_is(params.v.t->items[i], a[0])) { idx = i; break; }
+    for (int64_t i = 0; i < rt_val_tuple_ptr(params)->len; i++) {
+        if (rt_val_is(rt_val_tuple_ptr(params)->items[i], a[0])) { idx = i; break; }
     }
-    if (idx >= 0 && args.v.t->len <= idx && tv->has_default) {
-        rt_tuple *nt = rt_tuple_new(args.v.t->len + 1);
-        for (int64_t i = 0; i < args.v.t->len; i++) nt->items[i] = args.v.t->items[i];
-        nt->items[args.v.t->len] = tv->default_val;
+    if (idx >= 0 && rt_val_tuple_ptr(args)->len <= idx && tv->has_default) {
+        rt_tuple *nt = rt_tuple_new(rt_val_tuple_ptr(args)->len + 1);
+        for (int64_t i = 0; i < rt_val_tuple_ptr(args)->len; i++) nt->items[i] = rt_val_tuple_ptr(args)->items[i];
+        nt->items[rt_val_tuple_ptr(args)->len] = tv->default_val;
         return rt_val_tuple(nt);
     }
     return args;
@@ -719,9 +719,9 @@ static rt_val tv_typing_prepare_subst(rt_val *a, int64_t n)
 
 static rt_ps_attr_obj *psa_self(rt_val *a, int64_t n, rt_class *cls, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != cls)
+    if (n < 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != cls)
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'typing.%s' object", meth, cls->name);
-    return (rt_ps_attr_obj *)a[0].v.o;
+    return (rt_ps_attr_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val psargs_init(rt_val *a, int64_t n)
@@ -747,7 +747,7 @@ static rt_val psargs_repr(rt_val *a, int64_t n)
     rt_ps_attr_obj *o = psa_self(a, n, &typ_psargs_cls, "__repr__");
     rt_val nm = rt_val_getattr(o->origin, rt_name_c("__name__"));
     typ_buf b = { NULL, 0, 0 };
-    if (nm.tag == RT_T_STR) typ_put_str(&b, *nm.v.s);
+    if (rt_val_is_str(nm)) typ_put_str(&b, *rt_val_str_ptr(nm));
     typ_put_c(&b, ".args");
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
 }
@@ -757,17 +757,17 @@ static rt_val pskwargs_repr(rt_val *a, int64_t n)
     rt_ps_attr_obj *o = psa_self(a, n, &typ_pskwargs_cls, "__repr__");
     rt_val nm = rt_val_getattr(o->origin, rt_name_c("__name__"));
     typ_buf b = { NULL, 0, 0 };
-    if (nm.tag == RT_T_STR) typ_put_str(&b, *nm.v.s);
+    if (rt_val_is_str(nm)) typ_put_str(&b, *rt_val_str_ptr(nm));
     typ_put_c(&b, ".kwargs");
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
 }
 
 static rt_val psattr_eq(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || a[1].tag != RT_T_OBJ) return rt_not_implemented();
-    if (a[0].v.o->cls != a[1].v.o->cls) return rt_not_implemented();
-    rt_ps_attr_obj *x = (rt_ps_attr_obj *)a[0].v.o;
-    rt_ps_attr_obj *y = (rt_ps_attr_obj *)a[1].v.o;
+    if (n != 2 || !rt_val_is_obj(a[0]) || !rt_val_is_obj(a[1])) return rt_not_implemented();
+    if (rt_val_obj_ptr(a[0])->cls != rt_val_obj_ptr(a[1])->cls) return rt_not_implemented();
+    rt_ps_attr_obj *x = (rt_ps_attr_obj *)rt_val_obj_ptr(a[0]);
+    rt_ps_attr_obj *y = (rt_ps_attr_obj *)rt_val_obj_ptr(a[1]);
     return rt_val_bool(rt_val_eq(x->origin, y->origin));
 }
 
@@ -775,7 +775,7 @@ static rt_val psattr_ne(rt_val *a, int64_t n)
 {
     rt_val r = psattr_eq(a, n);
     if (is_not_impl(r)) return r;
-    return rt_val_bool(!r.v.i);
+    return rt_val_bool(!rt_val_i48(r));
 }
 
 static rt_val psattr_mro_entries(rt_val *a, int64_t n)
@@ -789,7 +789,7 @@ static rt_paramspec_obj *ps_self(rt_val *a, int64_t n, const char *meth)
 {
     if (n < 1 || !typ_is_paramspec(a[0]))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'typing.ParamSpec' object", meth);
-    return (rt_paramspec_obj *)a[0].v.o;
+    return (rt_paramspec_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val ps_init(rt_val *a, int64_t n)
@@ -797,16 +797,16 @@ static rt_val ps_init(rt_val *a, int64_t n)
     /* rt_sig: a[0]=self, a[1]=name, a[2]=bound, a[3]=covariant, a[4]=contravariant, a[5]=infer_variance, a[6]=default */
     (void)n;
     rt_paramspec_obj *ps = ps_self(a, 1, "__init__");
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "ParamSpec() argument 'name' must be str, not %s", tag_name(a[1]));
-    rt_val bound = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
-    int cov = a[3].tag == RT_T_DUMMY ? 0 : (rt_val_truthy(a[3]) ? 1 : 0);
-    int contra = a[4].tag == RT_T_DUMMY ? 0 : (rt_val_truthy(a[4]) ? 1 : 0);
-    int infer = a[5].tag == RT_T_DUMMY ? 0 : (rt_val_truthy(a[5]) ? 1 : 0);
-    int has_def = a[6].tag != RT_T_DUMMY && !rt_val_is(a[6], typ_nodefault_val);
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "ParamSpec() argument 'name' must be str, not %s", tag_name(a[1]));
+    rt_val bound = rt_val_is_dummy(a[2]) ? rt_val_none() : a[2];
+    int cov = rt_val_is_dummy(a[3]) ? 0 : (rt_val_truthy(a[3]) ? 1 : 0);
+    int contra = rt_val_is_dummy(a[4]) ? 0 : (rt_val_truthy(a[4]) ? 1 : 0);
+    int infer = rt_val_is_dummy(a[5]) ? 0 : (rt_val_truthy(a[5]) ? 1 : 0);
+    int has_def = !rt_val_is_dummy(a[6]) && !rt_val_is(a[6], typ_nodefault_val);
     rt_val defval = has_def ? a[6] : typ_nodefault_val;
     if (cov && contra) rt_fail("ValueError", "Bivariant types are not supported.");
     if (infer && (cov || contra)) rt_fail("ValueError", "Variance cannot be specified with infer_variance");
-    if (bound.tag != RT_T_NONE) bound = typ_type_check(bound, "Bound must be a type.");
+    if (!rt_val_is_none(bound)) bound = typ_type_check(bound, "Bound must be a type.");
 
     ps->name = a[1];
     ps->bound = bound;
@@ -832,7 +832,7 @@ static rt_val ps_repr(rt_val *a, int64_t n)
     char prefix = ps->covariant ? '+' : ps->contravariant ? '-' : '~';
     typ_buf b = { NULL, 0, 0 };
     typ_put(&b, &prefix, 1);
-    typ_put_str(&b, *ps->name.v.s);
+    typ_put_str(&b, *rt_val_str_ptr(ps->name));
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
 }
 
@@ -882,18 +882,18 @@ static rt_val ps_typing_subst(rt_val *a, int64_t n)
     if (n != 2) rt_fail("TypeError", "__typing_subst__() takes exactly one argument");
     rt_val arg = a[1];
     if (rt_is_ellipsis(arg) || typ_is_paramspec(arg)) return arg;
-    if (arg.tag == RT_T_OBJ && strcmp(arg.v.o->cls->name, "_ConcatenateGenericAlias") == 0) return arg;
-    if (arg.tag == RT_T_LIST) {
-        rt_tuple *nt = rt_tuple_new(arg.v.l->len);
-        for (int64_t i = 0; i < arg.v.l->len; i++) {
-            nt->items[i] = typ_type_check(rt_list_item(arg.v.l, i), "Expected a type.");
+    if (rt_val_is_obj(arg) && strcmp(rt_val_obj_ptr(arg)->cls->name, "_ConcatenateGenericAlias") == 0) return arg;
+    if (rt_val_is_list(arg)) {
+        rt_tuple *nt = rt_tuple_new(rt_val_list_ptr(arg)->len);
+        for (int64_t i = 0; i < rt_val_list_ptr(arg)->len; i++) {
+            nt->items[i] = typ_type_check(rt_list_item(rt_val_list_ptr(arg), i), "Expected a type.");
         }
         return rt_val_tuple(nt);
     }
-    if (arg.tag == RT_T_TUPLE) {
-        rt_tuple *nt = rt_tuple_new(arg.v.t->len);
-        for (int64_t i = 0; i < arg.v.t->len; i++) {
-            nt->items[i] = typ_type_check(arg.v.t->items[i], "Expected a type.");
+    if (rt_val_is_tuple(arg)) {
+        rt_tuple *nt = rt_tuple_new(rt_val_tuple_ptr(arg)->len);
+        for (int64_t i = 0; i < rt_val_tuple_ptr(arg)->len; i++) {
+            nt->items[i] = typ_type_check(rt_val_tuple_ptr(arg)->items[i], "Expected a type.");
         }
         return rt_val_tuple(nt);
     }
@@ -906,28 +906,28 @@ static rt_val ps_typing_prepare_subst(rt_val *a, int64_t n)
     if (n != 3) rt_fail("TypeError", "__typing_prepare_subst__() takes exactly 2 arguments");
     rt_val alias = a[1], args = a[2];
     rt_val params = rt_val_getattr(alias, rt_name_c("__parameters__"));
-    if (params.tag != RT_T_TUPLE || args.tag != RT_T_TUPLE) return args;
+    if (!rt_val_is_tuple(params) || !rt_val_is_tuple(args)) return args;
     int64_t i = -1;
-    for (int64_t k = 0; k < params.v.t->len; k++) {
-        if (rt_val_is(params.v.t->items[k], a[0])) { i = k; break; }
+    for (int64_t k = 0; k < rt_val_tuple_ptr(params)->len; k++) {
+        if (rt_val_is(rt_val_tuple_ptr(params)->items[k], a[0])) { i = k; break; }
     }
     if (i < 0) return args;
-    if (params.v.t->len == 1 && args.v.t->len == 0 && ps->has_default) {
+    if (rt_val_tuple_ptr(params)->len == 1 && rt_val_tuple_ptr(args)->len == 0 && ps->has_default) {
         rt_tuple *nt = rt_tuple_new(1);
         nt->items[0] = ps->default_val;
         return rt_val_tuple(nt);
     }
-    if (params.v.t->len == 1 && !(args.v.t->len == 1 && (args.v.t->items[0].tag == RT_T_LIST || args.v.t->items[0].tag == RT_T_TUPLE ||
-            rt_is_ellipsis(args.v.t->items[0]) || typ_is_paramspec(args.v.t->items[0]) ||
-            (args.v.t->items[0].tag == RT_T_OBJ && strcmp(args.v.t->items[0].v.o->cls->name, "_ConcatenateGenericAlias") == 0)))) {
+    if (rt_val_tuple_ptr(params)->len == 1 && !(rt_val_tuple_ptr(args)->len == 1 && (rt_val_is_list(rt_val_tuple_ptr(args)->items[0]) || rt_val_is_tuple(rt_val_tuple_ptr(args)->items[0]) ||
+            rt_is_ellipsis(rt_val_tuple_ptr(args)->items[0]) || typ_is_paramspec(rt_val_tuple_ptr(args)->items[0]) ||
+            (rt_val_is_obj(rt_val_tuple_ptr(args)->items[0]) && strcmp(rt_val_obj_ptr(rt_val_tuple_ptr(args)->items[0])->cls->name, "_ConcatenateGenericAlias") == 0)))) {
         rt_tuple *wrap = rt_tuple_new(1);
         wrap->items[0] = args;
         return rt_val_tuple(wrap);
     }
-    if (args.v.t->len <= i && ps->has_default) {
-        rt_tuple *nt = rt_tuple_new(args.v.t->len + 1);
-        for (int64_t k = 0; k < args.v.t->len; k++) nt->items[k] = args.v.t->items[k];
-        nt->items[args.v.t->len] = ps->default_val;
+    if (rt_val_tuple_ptr(args)->len <= i && ps->has_default) {
+        rt_tuple *nt = rt_tuple_new(rt_val_tuple_ptr(args)->len + 1);
+        for (int64_t k = 0; k < rt_val_tuple_ptr(args)->len; k++) nt->items[k] = rt_val_tuple_ptr(args)->items[k];
+        nt->items[rt_val_tuple_ptr(args)->len] = ps->default_val;
         return rt_val_tuple(nt);
     }
     return args;
@@ -939,7 +939,7 @@ static rt_tvt_obj *tvt_self(rt_val *a, int64_t n, const char *meth)
 {
     if (n < 1 || !typ_is_tvt(a[0]))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'typing.TypeVarTuple' object", meth);
-    return (rt_tvt_obj *)a[0].v.o;
+    return (rt_tvt_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val tvt_init(rt_val *a, int64_t n)
@@ -947,8 +947,8 @@ static rt_val tvt_init(rt_val *a, int64_t n)
     /* rt_sig: a[0]=self, a[1]=name, a[2]=default */
     (void)n;
     rt_tvt_obj *tvt = tvt_self(a, 1, "__init__");
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "TypeVarTuple() argument 'name' must be str, not %s", tag_name(a[1]));
-    int has_def = a[2].tag != RT_T_DUMMY && !rt_val_is(a[2], typ_nodefault_val);
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "TypeVarTuple() argument 'name' must be str, not %s", tag_name(a[1]));
+    int has_def = !rt_val_is_dummy(a[2]) && !rt_val_is(a[2], typ_nodefault_val);
     rt_val defval = has_def ? a[2] : typ_nodefault_val;
 
     tvt->name = a[1];
@@ -970,7 +970,7 @@ static rt_val tvt_repr(rt_val *a, int64_t n)
     rt_tvt_obj *tvt = tvt_self(a, n, "__repr__");
     typ_buf b = { NULL, 0, 0 };
     typ_put_c(&b, "~");
-    typ_put_str(&b, *tvt->name.v.s);
+    typ_put_str(&b, *rt_val_str_ptr(tvt->name));
     return rt_val_str((rt_str){ b.p, (int64_t)b.len });
 }
 
@@ -1019,19 +1019,19 @@ static rt_val tvt_typing_prepare_subst(rt_val *a, int64_t n)
     if (n != 3) rt_fail("TypeError", "__typing_prepare_subst__() takes exactly 2 arguments");
     rt_val alias = a[1], args = a[2];
     rt_val params = rt_val_getattr(alias, rt_name_c("__parameters__"));
-    if (params.tag != RT_T_TUPLE || args.tag != RT_T_TUPLE) return args;
+    if (!rt_val_is_tuple(params) || !rt_val_is_tuple(args)) return args;
     int64_t idx = -1;
-    for (int64_t i = 0; i < params.v.t->len; i++) {
-        if (rt_val_is(params.v.t->items[i], a[0])) { idx = i; break; }
+    for (int64_t i = 0; i < rt_val_tuple_ptr(params)->len; i++) {
+        if (rt_val_is(rt_val_tuple_ptr(params)->items[i], a[0])) { idx = i; break; }
     }
     if (idx < 0) return args;
-    int64_t nparams = params.v.t->len;
-    int64_t nargs = args.v.t->len;
+    int64_t nparams = rt_val_tuple_ptr(params)->len;
+    int64_t nargs = rt_val_tuple_ptr(args)->len;
     int64_t after = nparams - idx - 1;
     if (nargs < nparams - 1) {
         if (tvt->has_default && nargs == idx) {
             rt_tuple *nt = rt_tuple_new(nargs + 1);
-            for (int64_t i = 0; i < nargs; i++) nt->items[i] = args.v.t->items[i];
+            for (int64_t i = 0; i < nargs; i++) nt->items[i] = rt_val_tuple_ptr(args)->items[i];
             rt_tuple *dslice = rt_tuple_new(1);
             dslice->items[0] = tvt->default_val;
             nt->items[nargs] = rt_val_tuple(dslice);
@@ -1041,11 +1041,11 @@ static rt_val tvt_typing_prepare_subst(rt_val *a, int64_t n)
     }
     int64_t take = nargs - (nparams - 1);
     rt_tuple *slice = rt_tuple_new(take);
-    for (int64_t i = 0; i < take; i++) slice->items[i] = args.v.t->items[idx + i];
+    for (int64_t i = 0; i < take; i++) slice->items[i] = rt_val_tuple_ptr(args)->items[idx + i];
     rt_tuple *nt = rt_tuple_new(nparams);
-    for (int64_t i = 0; i < idx; i++) nt->items[i] = args.v.t->items[i];
+    for (int64_t i = 0; i < idx; i++) nt->items[i] = rt_val_tuple_ptr(args)->items[i];
     nt->items[idx] = rt_val_tuple(slice);
-    for (int64_t i = 0; i < after; i++) nt->items[idx + 1 + i] = args.v.t->items[idx + take + i];
+    for (int64_t i = 0; i < after; i++) nt->items[idx + 1 + i] = rt_val_tuple_ptr(args)->items[idx + take + i];
     return rt_val_tuple(nt);
 }
 
@@ -1055,7 +1055,7 @@ static rt_typealias_obj *ta_self(rt_val *a, int64_t n, const char *meth)
 {
     if (n < 1 || !typ_is_typealias(a[0]))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'typing.TypeAliasType' object", meth);
-    return (rt_typealias_obj *)a[0].v.o;
+    return (rt_typealias_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val ta_init(rt_val *a, int64_t n)
@@ -1063,9 +1063,9 @@ static rt_val ta_init(rt_val *a, int64_t n)
     /* rt_sig: a[0]=self, a[1]=name, a[2]=value, a[3]=type_params */
     (void)n;
     rt_typealias_obj *ta = ta_self(a, 1, "__init__");
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "TypeAliasType() argument 'name' must be str, not %s", tag_name(a[1]));
-    rt_val tp = a[3].tag == RT_T_DUMMY ? rt_val_tuple(rt_tuple_empty()) : a[3];
-    if (tp.tag != RT_T_TUPLE) rt_fail("TypeError", "type_params must be a tuple");
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "TypeAliasType() argument 'name' must be str, not %s", tag_name(a[1]));
+    rt_val tp = rt_val_is_dummy(a[3]) ? rt_val_tuple(rt_tuple_empty()) : a[3];
+    if (!rt_val_is_tuple(tp)) rt_fail("TypeError", "type_params must be a tuple");
 
     ta->name = a[1];
     ta->value = a[2];
@@ -1098,7 +1098,7 @@ static rt_val ta_getitem(rt_val *a, int64_t n)
 {
     rt_typealias_obj *ta = ta_self(a, n, "__getitem__");
     if (n != 2) rt_fail("TypeError", "__getitem__() takes exactly one argument");
-    if (ta->type_params.tag != RT_T_TUPLE || ta->type_params.v.t->len == 0)
+    if (!rt_val_is_tuple(ta->type_params) || rt_val_tuple_ptr(ta->type_params)->len == 0)
         rt_fail("TypeError", "Only generic type aliases are subscriptable");
     rt_val call_args[2] = { a[0], a[1] };
     return rt_val_call(rt_val_class(&rt_type_generic_alias), call_args, 2);
@@ -1135,18 +1135,18 @@ static rt_val typ_generic_init_subclass(rt_val *a, int64_t n)
     rt_val fn;
     if (!typ_typing_attr("_generic_init_subclass", &fn))
         rt_fail("RuntimeError", "typing._generic_init_subclass is not available");
-    rt_tuple *pos = a[1].tag == RT_T_TUPLE ? a[1].v.t : rt_tuple_empty();
+    rt_tuple *pos = rt_val_is_tuple(a[1]) ? rt_val_tuple_ptr(a[1]) : rt_tuple_empty();
     rt_val *buf = rt_alloc((size_t)(pos->len + 1) * sizeof(rt_val));
     buf[0] = a[0];
     for (int64_t i = 0; i < pos->len; i++) buf[i + 1] = pos->items[i];
-    if (a[2].tag == RT_T_DICT && a[2].v.d->len > 0) {
-        rt_dict *kd = a[2].v.d;
+    if (rt_val_is_dict(a[2]) && rt_val_dict_ptr(a[2])->len > 0) {
+        rt_dict *kd = rt_val_dict_ptr(a[2]);
         const char **kn = rt_alloc((size_t)kd->len * sizeof(char *));
         rt_val *kv = rt_alloc((size_t)kd->len * sizeof(rt_val));
         int64_t nkw = 0;
         for (int64_t i = 0; i < kd->nent; i++) {
-            if (kd->ent[i].key.tag == RT_T_DUMMY) continue;
-            kn[nkw] = kd->ent[i].key.tag == RT_T_STR ? rt_name_intern(*kd->ent[i].key.v.s)->s.p : "";
+            if (rt_val_is_dummy(kd->ent[i].key)) continue;
+            kn[nkw] = rt_val_is_str(kd->ent[i].key) ? rt_name_intern(*rt_val_str_ptr(kd->ent[i].key))->s.p : "";
             kv[nkw] = kd->ent[i].value;
             nkw++;
         }
@@ -1160,17 +1160,17 @@ static rt_val typ_generic_init_subclass(rt_val *a, int64_t n)
 static rt_val typ_getattr_static(rt_val *a, int64_t n)
 {
     if (n < 2 || n > 3) rt_fail_fmt("TypeError", "getattr_static() takes 2 or 3 arguments (%lld given)", (long long)n);
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "attribute name must be string, not '%s'", tag_name(a[1]));
-    const rt_name *nm = rt_name_intern(*a[1].v.s);
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "attribute name must be string, not '%s'", tag_name(a[1]));
+    const rt_name *nm = rt_name_intern(*rt_val_str_ptr(a[1]));
     rt_val out;
     bool bind = false;
-    if (a[0].tag == RT_T_CLASS) {
-        if (class_find(a[0].v.c, nm, &out)) return out;
-    } else if (a[0].tag == RT_T_OBJ) {
+    if (rt_val_is_class(a[0])) {
+        if (class_find(rt_val_class_ptr(a[0]), nm, &out)) return out;
+    } else if (rt_val_is_obj(a[0])) {
         if (obj_find(a[0], nm, &out, &bind)) return out;
     } else {
         rt_val tc = rt_val_type(a[0]);
-        if (tc.tag == RT_T_CLASS && class_find(tc.v.c, nm, &out)) return out;
+        if (rt_val_is_class(tc) && class_find(rt_val_class_ptr(tc), nm, &out)) return out;
     }
     if (n == 3) return a[2];
     rt_fail_fmt("AttributeError", "%s", nm->s.p);
@@ -1180,17 +1180,17 @@ static rt_val typ_ann_type_repr(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "type_repr() takes exactly one argument (%lld given)", (long long)n);
     rt_val v = a[0];
-    if (v.tag == RT_T_CLASS || v.tag == RT_T_FUNC) {
+    if (rt_val_is_class(v) || rt_val_is_func(v)) {
         rt_val qual = rt_val_getattr_default(v, rt_name_c("__qualname__"), rt_val_getattr_default(v, rt_name_c("__name__"), cstr_val("?")));
         rt_val mod = rt_val_getattr_default(v, rt_name_c("__module__"), rt_val_none());
-        if (mod.tag == RT_T_NONE || (mod.tag == RT_T_STR && mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0)) {
+        if (rt_val_is_none(mod) || (rt_val_is_str(mod) && rt_val_str_ptr(mod)->len == 8 && memcmp(rt_val_str_ptr(mod)->p, "builtins", 8) == 0)) {
             return qual;
         }
-        if (mod.tag == RT_T_STR && qual.tag == RT_T_STR) {
+        if (rt_val_is_str(mod) && rt_val_is_str(qual)) {
             typ_buf b = { NULL, 0, 0 };
-            typ_put_str(&b, *mod.v.s);
+            typ_put_str(&b, *rt_val_str_ptr(mod));
             typ_put_c(&b, ".");
-            typ_put_str(&b, *qual.v.s);
+            typ_put_str(&b, *rt_val_str_ptr(qual));
             return rt_val_str((rt_str){ b.p, (int64_t)b.len });
         }
         return qual;
@@ -1201,13 +1201,13 @@ static rt_val typ_ann_type_repr(rt_val *a, int64_t n)
 
 static rt_val typ_ann_to_string(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_DICT) rt_fail("TypeError", "annotations_to_string() expects a dict");
-    rt_dict *src = a[0].v.d;
+    if (n != 1 || !rt_val_is_dict(a[0])) rt_fail("TypeError", "annotations_to_string() expects a dict");
+    rt_dict *src = rt_val_dict_ptr(a[0]);
     rt_dict *dst = rt_dict_new();
     for (int64_t i = 0; i < src->nent; i++) {
-        if (src->ent[i].key.tag == RT_T_DUMMY) continue;
+        if (rt_val_is_dummy(src->ent[i].key)) continue;
         rt_val v = src->ent[i].value;
-        if (v.tag != RT_T_STR) {
+        if (!rt_val_is_str(v)) {
             rt_val arg = v;
             v = typ_ann_type_repr(&arg, 1);
         }
@@ -1219,10 +1219,10 @@ static rt_val typ_ann_to_string(rt_val *a, int64_t n)
 static rt_val typ_ann_get_from_ns(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail("TypeError", "get_annotate_from_class_namespace() takes 1 argument");
-    if (a[0].tag == RT_T_DICT) {
+    if (rt_val_is_dict(a[0])) {
         rt_val v;
-        if (rt_dict_lookup(a[0].v.d, cstr_val("__annotate__"), &v)) return v;
-        if (rt_dict_lookup(a[0].v.d, cstr_val("__annotate_func__"), &v)) return v;
+        if (rt_dict_lookup(rt_val_dict_ptr(a[0]), cstr_val("__annotate__"), &v)) return v;
+        if (rt_dict_lookup(rt_val_dict_ptr(a[0]), cstr_val("__annotate_func__"), &v)) return v;
     }
     return rt_val_none();
 }
@@ -1240,23 +1240,23 @@ static rt_val typ_ann_get_annotations(rt_val *a, int64_t n)
     /* rt_sig: a[0]=obj, a[1]=globals, a[2]=locals, a[3]=eval_str, a[4]=format */
     (void)n;
     rt_val obj = a[0];
-    int64_t fmt = (a[4].tag == RT_T_INT || a[4].tag == RT_T_BOOL) ? a[4].v.i : 1;
+    int64_t fmt = (rt_val_is_int(a[4]) || rt_val_is_bool(a[4])) ? rt_val_i48(a[4]) : 1;
     rt_val miss;
     memset(&miss, 0, sizeof miss);
-    miss.tag = RT_T_DUMMY;
+    miss = rt_val_dummy();
     rt_val ann = miss;
     rt_val afn = rt_val_getattr_default(obj, rt_name_c("__annotate__"), miss);
-    if (afn.tag != RT_T_DUMMY && afn.tag != RT_T_NONE) {
+    if (!rt_val_is_dummy(afn) && !rt_val_is_none(afn)) {
         rt_val fv = rt_val_int(fmt);
         ann = rt_val_call(afn, &fv, 1);
     } else {
         ann = rt_val_getattr_default(obj, rt_name_c("__annotations__"), miss);
     }
-    if (ann.tag != RT_T_DICT) return rt_val_dict(rt_dict_new());
+    if (!rt_val_is_dict(ann)) return rt_val_dict(rt_dict_new());
     if (fmt == 4) return typ_ann_to_string(&ann, 1);
     rt_dict *copy = rt_dict_new();
-    for (int64_t i = 0; i < ann.v.d->nent; i++) {
-        if (ann.v.d->ent[i].key.tag != RT_T_DUMMY) rt_dict_set(copy, ann.v.d->ent[i].key, ann.v.d->ent[i].value);
+    for (int64_t i = 0; i < rt_val_dict_ptr(ann)->nent; i++) {
+        if (!rt_val_is_dummy(rt_val_dict_ptr(ann)->ent[i].key)) rt_dict_set(copy, rt_val_dict_ptr(ann)->ent[i].key, rt_val_dict_ptr(ann)->ent[i].value);
     }
     return rt_val_dict(copy);
 }
@@ -1265,11 +1265,11 @@ static rt_val typ_fref_init(rt_val *a, int64_t n)
 {
     /* rt_sig: a[0]=self, a[1]=arg, a[2]=module, a[3]=owner, a[4]=is_argument, a[5]=is_class */
     (void)n;
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "Forward reference must be a string -- got %s", tag_name(a[1]));
-    rt_val mod = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
-    rt_val owner = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
-    rt_val is_arg = a[4].tag == RT_T_DUMMY ? rt_val_bool(true) : rt_val_bool(rt_val_truthy(a[4]));
-    rt_val is_cls = a[5].tag == RT_T_DUMMY ? rt_val_bool(false) : rt_val_bool(rt_val_truthy(a[5]));
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "Forward reference must be a string -- got %s", tag_name(a[1]));
+    rt_val mod = rt_val_is_dummy(a[2]) ? rt_val_none() : a[2];
+    rt_val owner = rt_val_is_dummy(a[3]) ? rt_val_none() : a[3];
+    rt_val is_arg = rt_val_is_dummy(a[4]) ? rt_val_bool(true) : rt_val_bool(rt_val_truthy(a[4]));
+    rt_val is_cls = rt_val_is_dummy(a[5]) ? rt_val_bool(false) : rt_val_bool(rt_val_truthy(a[5]));
     rt_raw_setattr(a[0], rt_name_c("__arg__"), a[1]);
     rt_raw_setattr(a[0], rt_name_c("__forward_arg__"), a[1]);
     rt_raw_setattr(a[0], rt_name_c("__forward_module__"), mod);
@@ -1287,9 +1287,9 @@ static rt_val typ_fref_init(rt_val *a, int64_t n)
 
 static rt_val typ_fref_code(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__forward_code__' requires a 'ForwardRef' object");
+    if (n < 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor '__forward_code__' requires a 'ForwardRef' object");
     rt_val cached = rt_val_getattr_default(a[0], rt_name_c("__code__"), rt_val_none());
-    if (cached.tag != RT_T_NONE) return cached;
+    if (!rt_val_is_none(cached)) return cached;
     rt_val arg = rt_val_getattr(a[0], rt_name_c("__forward_arg__"));
     rt_val fcode = rt_val_none();
     if (rt_compile_val_hook) {
@@ -1315,26 +1315,26 @@ static rt_val typ_fref_code(rt_val *a, int64_t n)
 static rt_val typ_fref_eval_impl(rt_val self, rt_val owner, rt_val globals, rt_val locals, rt_val type_params, int64_t fmt)
 {
     if (fmt == 4) return rt_val_getattr(self, rt_name_c("__forward_arg__"));
-    if (owner.tag == RT_T_NONE) owner = rt_val_getattr_default(self, rt_name_c("__owner__"), rt_val_none());
-    if (globals.tag == RT_T_NONE) {
+    if (rt_val_is_none(owner)) owner = rt_val_getattr_default(self, rt_name_c("__owner__"), rt_val_none());
+    if (rt_val_is_none(globals)) {
         rt_val fmod = rt_val_getattr_default(self, rt_name_c("__forward_module__"), rt_val_none());
-        if (fmod.tag == RT_T_STR) {
+        if (rt_val_is_str(fmod)) {
             rt_val mobj;
-            if (rt_dict_lookup(rt_sys_modules(), fmod, &mobj) && mobj.tag == RT_T_OBJ) {
+            if (rt_dict_lookup(rt_sys_modules(), fmod, &mobj) && rt_val_is_obj(mobj)) {
                 globals = rt_val_getattr_default(mobj, rt_name_c("__dict__"), rt_val_none());
             }
         }
-        if (globals.tag == RT_T_NONE && owner.tag != RT_T_NONE) {
+        if (rt_val_is_none(globals) && !rt_val_is_none(owner)) {
             globals = rt_val_getattr_default(owner, rt_name_c("__globals__"), rt_val_none());
         }
-        if (globals.tag == RT_T_NONE) globals = rt_val_dict(rt_dict_new());
+        if (rt_val_is_none(globals)) globals = rt_val_dict(rt_dict_new());
     }
-    if (locals.tag == RT_T_NONE) locals = rt_val_dict(rt_dict_new());
-    if (type_params.tag != RT_T_NONE) {
+    if (rt_val_is_none(locals)) locals = rt_val_dict(rt_dict_new());
+    if (!rt_val_is_none(type_params)) {
         rt_dict *ld = rt_dict_new();
-        if (locals.tag == RT_T_DICT) {
-            for (int64_t i = 0; i < locals.v.d->nent; i++) {
-                if (locals.v.d->ent[i].key.tag != RT_T_DUMMY) rt_dict_set(ld, locals.v.d->ent[i].key, locals.v.d->ent[i].value);
+        if (rt_val_is_dict(locals)) {
+            for (int64_t i = 0; i < rt_val_dict_ptr(locals)->nent; i++) {
+                if (!rt_val_is_dummy(rt_val_dict_ptr(locals)->ent[i].key)) rt_dict_set(ld, rt_val_dict_ptr(locals)->ent[i].key, rt_val_dict_ptr(locals)->ent[i].value);
             }
         }
         rt_iter it = rt_val_iter(type_params);
@@ -1364,12 +1364,12 @@ static rt_val typ_fref_evaluate(rt_val *a, int64_t n)
 {
     /* rt_sig: a[0]=self, a[1]=owner, a[2]=globals, a[3]=locals, a[4]=type_params, a[5]=format */
     (void)n;
-    if (a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor 'evaluate' requires a 'ForwardRef' object");
-    rt_val owner = a[1].tag == RT_T_DUMMY ? rt_val_none() : a[1];
-    rt_val globals = a[2].tag == RT_T_DUMMY ? rt_val_none() : a[2];
-    rt_val locals = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
-    rt_val type_params = a[4].tag == RT_T_DUMMY ? rt_val_none() : a[4];
-    int64_t fmt = (a[5].tag == RT_T_DUMMY || a[5].tag == RT_T_NONE) ? 1 : rt_val_as_int(a[5]);
+    if (!rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor 'evaluate' requires a 'ForwardRef' object");
+    rt_val owner = rt_val_is_dummy(a[1]) ? rt_val_none() : a[1];
+    rt_val globals = rt_val_is_dummy(a[2]) ? rt_val_none() : a[2];
+    rt_val locals = rt_val_is_dummy(a[3]) ? rt_val_none() : a[3];
+    rt_val type_params = rt_val_is_dummy(a[4]) ? rt_val_none() : a[4];
+    int64_t fmt = (rt_val_is_dummy(a[5]) || rt_val_is_none(a[5])) ? 1 : rt_val_as_int(a[5]);
     return typ_fref_eval_impl(a[0], owner, globals, locals, type_params, fmt);
 }
 
@@ -1377,10 +1377,10 @@ static rt_val typ_fref__evaluate(rt_val *a, int64_t n)
 {
     /* rt_sig: a[0]=self, a[1]=globalns, a[2]=localns, a[3]=type_params, a[4]=recursive_guard */
     (void)n;
-    if (a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '_evaluate' requires a 'ForwardRef' object");
+    if (!rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor '_evaluate' requires a 'ForwardRef' object");
     rt_val globals = a[1];
     rt_val locals = a[2];
-    rt_val type_params = a[3].tag == RT_T_DUMMY ? rt_val_none() : a[3];
+    rt_val type_params = rt_val_is_dummy(a[3]) ? rt_val_none() : a[3];
     rt_val res = typ_fref_eval_impl(a[0], rt_val_none(), globals, locals, type_params, 1);
     rt_raw_setattr(a[0], rt_name_c("__forward_evaluated__"), rt_val_bool(true));
     rt_raw_setattr(a[0], rt_name_c("__forward_value__"), res);
@@ -1389,7 +1389,7 @@ static rt_val typ_fref__evaluate(rt_val *a, int64_t n)
 
 static rt_val typ_fref_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__repr__' requires a 'ForwardRef' object");
+    if (n < 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor '__repr__' requires a 'ForwardRef' object");
     rt_val arg = rt_val_getattr(a[0], rt_name_c("__forward_arg__"));
     rt_val mod = rt_val_getattr_default(a[0], rt_name_c("__forward_module__"), rt_val_none());
     rt_val is_cls = rt_val_getattr_default(a[0], rt_name_c("__forward_is_class__"), rt_val_bool(false));
@@ -1397,14 +1397,14 @@ static rt_val typ_fref_repr(rt_val *a, int64_t n)
     typ_buf b = { NULL, 0, 0 };
     typ_put_c(&b, "ForwardRef(");
     typ_put_str(&b, rt_val_repr(arg));
-    if (mod.tag != RT_T_NONE) {
+    if (!rt_val_is_none(mod)) {
         typ_put_c(&b, ", module=");
         typ_put_str(&b, rt_val_repr(mod));
     }
     if (rt_val_truthy(is_cls)) {
         typ_put_c(&b, ", is_class=True");
     }
-    if (owner.tag != RT_T_NONE) {
+    if (!rt_val_is_none(owner)) {
         typ_put_c(&b, ", owner=");
         typ_put_str(&b, rt_val_repr(owner));
     }
@@ -1414,14 +1414,14 @@ static rt_val typ_fref_repr(rt_val *a, int64_t n)
 
 static rt_val typ_fref_eq(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_OBJ || a[1].tag != RT_T_OBJ || a[1].v.o->cls != &typ_forwardref_cls) return rt_not_implemented();
+    if (n != 2 || !rt_val_is_obj(a[0]) || !rt_val_is_obj(a[1]) || rt_val_obj_ptr(a[1])->cls != &typ_forwardref_cls) return rt_not_implemented();
     return rt_val_bool(rt_val_eq(rt_val_getattr(a[0], rt_name_c("__forward_arg__")), rt_val_getattr(a[1], rt_name_c("__forward_arg__"))) &&
                        rt_val_eq(rt_val_getattr(a[0], rt_name_c("__forward_module__")), rt_val_getattr(a[1], rt_name_c("__forward_module__"))));
 }
 
 static rt_val typ_fref_hash(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__hash__' requires a 'ForwardRef' object");
+    if (n < 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor '__hash__' requires a 'ForwardRef' object");
     const char *bad = NULL;
     int64_t h = val_hash(rt_val_getattr(a[0], rt_name_c("__forward_arg__")), &bad) ^ val_hash(rt_val_getattr(a[0], rt_name_c("__forward_module__")), &bad);
     if (bad) rt_fail_fmt("TypeError", "unhashable type: '%s'", bad);
@@ -1500,7 +1500,7 @@ static rt_func typf_fref_evaluate = {
     .pnames = fref_eval_pnames, .sig = &fref_eval_sig,
 };
 static const char *const fref__eval_pnames[] = { "self", "globalns", "localns", "type_params", "recursive_guard" };
-static rt_val fref__eval_dflts[1] = { { RT_T_DUMMY, { 0 } } };
+static rt_val fref__eval_dflts[1] = { RT_VAL_DUMMY_INIT };
 static const uint8_t fref__eval_kwhasdef[] = { 1 };
 static const rt_sig fref__eval_sig = { .nposonly = 0, .nkwonly = 1, .kwhasdef = fref__eval_kwhasdef };
 static rt_func typf_fref__evaluate = {
@@ -1749,13 +1749,13 @@ static void typ_init_classes(void)
     nm_set(fmt_ns, "VALUE_WITH_FAKE_GLOBALS", rt_val_int(2));
     nm_set(fmt_ns, "FORWARDREF", rt_val_int(3));
     nm_set(fmt_ns, "STRING", rt_val_int(4));
-    nm_set(amod.v.o, "Format", rt_val_obj(fmt_ns));
-    nm_set(amod.v.o, "ForwardRef", rt_val_class(&typ_forwardref_cls));
-    nm_set(amod.v.o, "type_repr", sys_func_val(&typf_ann_type_repr));
-    nm_set(amod.v.o, "annotations_to_string", sys_func_val(&typf_ann_to_string));
-    nm_set(amod.v.o, "get_annotate_from_class_namespace", sys_func_val(&typf_ann_from_ns));
-    nm_set(amod.v.o, "call_annotate_function", sys_func_val(&typf_ann_call));
-    nm_set(amod.v.o, "get_annotations", sys_func_val(&typf_ann_get));
+    nm_set(rt_val_obj_ptr(amod), "Format", rt_val_obj(fmt_ns));
+    nm_set(rt_val_obj_ptr(amod), "ForwardRef", rt_val_class(&typ_forwardref_cls));
+    nm_set(rt_val_obj_ptr(amod), "type_repr", sys_func_val(&typf_ann_type_repr));
+    nm_set(rt_val_obj_ptr(amod), "annotations_to_string", sys_func_val(&typf_ann_to_string));
+    nm_set(rt_val_obj_ptr(amod), "get_annotate_from_class_namespace", sys_func_val(&typf_ann_from_ns));
+    nm_set(rt_val_obj_ptr(amod), "call_annotate_function", sys_func_val(&typf_ann_call));
+    nm_set(rt_val_obj_ptr(amod), "get_annotations", sys_func_val(&typf_ann_get));
     typ_annotationlib_val = amod;
 }
 

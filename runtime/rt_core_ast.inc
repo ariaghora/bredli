@@ -200,13 +200,13 @@ static rt_class *ast_resolve_type_name(const char *s, size_t n)
 static const char *ast_class_qual_prefix(rt_class *cls)
 {
     rt_val mod;
-    if (class_find(cls, rt_name_c("__module__"), &mod) && mod.tag == RT_T_STR && mod.v.s->len > 0) {
-        if (mod.v.s->len == 8 && memcmp(mod.v.s->p, "__main__", 8) == 0) return "";
-        if (mod.v.s->len == 8 && memcmp(mod.v.s->p, "builtins", 8) == 0) return "";
-        char *buf = (char *)rt_alloc_atomic((size_t)mod.v.s->len + 2);
-        memcpy(buf, mod.v.s->p, (size_t)mod.v.s->len);
-        buf[mod.v.s->len] = '.';
-        buf[mod.v.s->len + 1] = '\0';
+    if (class_find(cls, rt_name_c("__module__"), &mod) && rt_val_is_str(mod) && rt_val_str_ptr(mod)->len > 0) {
+        if (rt_val_str_ptr(mod)->len == 8 && memcmp(rt_val_str_ptr(mod)->p, "__main__", 8) == 0) return "";
+        if (rt_val_str_ptr(mod)->len == 8 && memcmp(rt_val_str_ptr(mod)->p, "builtins", 8) == 0) return "";
+        char *buf = (char *)rt_alloc_atomic((size_t)rt_val_str_ptr(mod)->len + 2);
+        memcpy(buf, rt_val_str_ptr(mod)->p, (size_t)rt_val_str_ptr(mod)->len);
+        buf[rt_val_str_ptr(mod)->len] = '.';
+        buf[rt_val_str_ptr(mod)->len + 1] = '\0';
         return buf;
     }
     return "";
@@ -214,15 +214,15 @@ static const char *ast_class_qual_prefix(rt_class *cls)
 
 static bool ast_seq_contains_str(rt_val seq, const char *s, size_t len)
 {
-    if (seq.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < seq.v.t->len; i++) {
-            rt_val it = seq.v.t->items[i];
-            if (it.tag == RT_T_STR && (size_t)it.v.s->len == len && memcmp(it.v.s->p, s, len) == 0) return true;
+    if (rt_val_is_tuple(seq)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(seq)->len; i++) {
+            rt_val it = rt_val_tuple_ptr(seq)->items[i];
+            if (rt_val_is_str(it) && (size_t)rt_val_str_ptr(it)->len == len && memcmp(rt_val_str_ptr(it)->p, s, len) == 0) return true;
         }
-    } else if (seq.tag == RT_T_LIST) {
-        for (int64_t i = 0; i < seq.v.l->len; i++) {
-            rt_val it = rt_list_item(seq.v.l, i);
-            if (it.tag == RT_T_STR && (size_t)it.v.s->len == len && memcmp(it.v.s->p, s, len) == 0) return true;
+    } else if (rt_val_is_list(seq)) {
+        for (int64_t i = 0; i < rt_val_list_ptr(seq)->len; i++) {
+            rt_val it = rt_list_item(rt_val_list_ptr(seq), i);
+            if (rt_val_is_str(it) && (size_t)rt_val_str_ptr(it)->len == len && memcmp(rt_val_str_ptr(it)->p, s, len) == 0) return true;
         }
     }
     return false;
@@ -230,15 +230,15 @@ static bool ast_seq_contains_str(rt_val seq, const char *s, size_t len)
 
 static int64_t ast_seq_index_str(rt_val seq, const char *s, size_t len)
 {
-    if (seq.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < seq.v.t->len; i++) {
-            rt_val it = seq.v.t->items[i];
-            if (it.tag == RT_T_STR && (size_t)it.v.s->len == len && memcmp(it.v.s->p, s, len) == 0) return i;
+    if (rt_val_is_tuple(seq)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(seq)->len; i++) {
+            rt_val it = rt_val_tuple_ptr(seq)->items[i];
+            if (rt_val_is_str(it) && (size_t)rt_val_str_ptr(it)->len == len && memcmp(rt_val_str_ptr(it)->p, s, len) == 0) return i;
         }
-    } else if (seq.tag == RT_T_LIST) {
-        for (int64_t i = 0; i < seq.v.l->len; i++) {
-            rt_val it = rt_list_item(seq.v.l, i);
-            if (it.tag == RT_T_STR && (size_t)it.v.s->len == len && memcmp(it.v.s->p, s, len) == 0) return i;
+    } else if (rt_val_is_list(seq)) {
+        for (int64_t i = 0; i < rt_val_list_ptr(seq)->len; i++) {
+            rt_val it = rt_list_item(rt_val_list_ptr(seq), i);
+            if (rt_val_is_str(it) && (size_t)rt_val_str_ptr(it)->len == len && memcmp(rt_val_str_ptr(it)->p, s, len) == 0) return i;
         }
     }
     return -1;
@@ -246,31 +246,31 @@ static int64_t ast_seq_index_str(rt_val seq, const char *s, size_t len)
 
 static int64_t ast_seq_len(rt_val seq)
 {
-    if (seq.tag == RT_T_TUPLE) return seq.v.t->len;
-    if (seq.tag == RT_T_LIST) return seq.v.l->len;
+    if (rt_val_is_tuple(seq)) return rt_val_tuple_ptr(seq)->len;
+    if (rt_val_is_list(seq)) return rt_val_list_ptr(seq)->len;
     return 0;
 }
 
 static rt_val ast_seq_get(rt_val seq, int64_t i)
 {
-    if (seq.tag == RT_T_TUPLE) return seq.v.t->items[i];
-    return rt_list_item(seq.v.l, i);
+    if (rt_val_is_tuple(seq)) return rt_val_tuple_ptr(seq)->items[i];
+    return rt_list_item(rt_val_list_ptr(seq), i);
 }
 
 static bool ast_is_list_field_type(rt_val ft)
 {
-    if (ft.tag != RT_T_OBJ || !rt_class_is_subclass(ft.v.o->cls, &rt_type_generic_alias)) return false;
+    if (!rt_val_is_obj(ft) || !rt_class_is_subclass(rt_val_obj_ptr(ft)->cls, &rt_type_generic_alias)) return false;
     rt_val orig = rt_val_getattr_default(ft, rt_name_c("__origin__"), rt_val_none());
-    return orig.tag == RT_T_CLASS && orig.v.c == &rt_type_list;
+    return rt_val_is_class(orig) && rt_val_class_ptr(orig) == &rt_type_list;
 }
 
 static rt_val ast_new_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_CLASS) {
+    if (!rt_val_is_class(a[0])) {
         rt_fail("TypeError", "AST.__new__(X): X is not a type object");
     }
-    rt_class *c = a[0].v.c;
+    rt_class *c = rt_val_class_ptr(a[0]);
     class_ready(c);
     if (!rt_class_is_subclass(c, &rt_nc__ast_AST)) {
         rt_fail_fmt("TypeError", "AST.__new__(%s): %s is not a subtype of AST", c->name, c->name);
@@ -282,20 +282,20 @@ static rt_val ast_new_impl(rt_val *a, int64_t n)
 static rt_val ast_init_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_nc__ast_AST)) {
+    if (!rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_nc__ast_AST)) {
         rt_fail("TypeError", "descriptor '__init__' requires an 'ast.AST' object");
     }
-    rt_obj *self = a[0].v.o;
+    rt_obj *self = rt_val_obj_ptr(a[0]);
     rt_class *cls = self->cls;
-    rt_tuple *pos = a[1].v.t;
-    rt_dict *kw = a[2].v.d;
+    rt_tuple *pos = rt_val_tuple_ptr(a[1]);
+    rt_dict *kw = rt_val_dict_ptr(a[2]);
 
     rt_val fields_v = ast_empty_tuple;
     rt_val attrs_v = ast_empty_tuple;
     rt_val ftypes_v = rt_val_none();
     (void)class_find(cls, rt_name_c("_fields"), &fields_v);
     (void)class_find(cls, rt_name_c("_attributes"), &attrs_v);
-    bool has_ftypes = class_find(cls, rt_name_c("_field_types"), &ftypes_v) && ftypes_v.tag == RT_T_DICT;
+    bool has_ftypes = class_find(cls, rt_name_c("_field_types"), &ftypes_v) && rt_val_is_dict(ftypes_v);
 
     int64_t nfields = ast_seq_len(fields_v);
     int64_t npos = pos ? pos->len : 0;
@@ -313,8 +313,8 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
 
     for (int64_t i = 0; i < npos; i++) {
         rt_val fn = ast_seq_get(fields_v, i);
-        if (fn.tag == RT_T_STR) {
-            ntab_put((ntab **)&self->extra, rt_name_intern(*fn.v.s), pos->items[i]);
+        if (rt_val_is_str(fn)) {
+            ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(fn)), pos->items[i]);
         }
         field_set[i] = 1;
     }
@@ -322,14 +322,14 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
     if (kw && kw->len > 0) {
         const char *pfx = NULL;
         for (int64_t bi = 0; bi < kw->nent; bi++) {
-            if (kw->ent[bi].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(kw->ent[bi].key)) continue;
             rt_val kv_k = kw->ent[bi].key;
             rt_val kv_v = kw->ent[bi].value;
-            if (kv_k.tag != RT_T_STR) {
+            if (!rt_val_is_str(kv_k)) {
                 rt_fail("TypeError", "keywords must be strings");
             }
-            const char *ks = kv_k.v.s->p;
-            size_t klen = (size_t)kv_k.v.s->len;
+            const char *ks = rt_val_str_ptr(kv_k)->p;
+            size_t klen = (size_t)rt_val_str_ptr(kv_k)->len;
             int64_t fidx = ast_seq_index_str(fields_v, ks, klen);
             if (fidx >= 0) {
                 if (field_set[fidx]) {
@@ -337,10 +337,10 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
                     rt_fail_fmt("TypeError", "%s%s got multiple values for argument '%.*s'",
                                 pfx, cls->name, (int)klen, ks);
                 }
-                ntab_put((ntab **)&self->extra, rt_name_intern(*kv_k.v.s), kv_v);
+                ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(kv_k)), kv_v);
                 field_set[fidx] = 1;
             } else if (ast_seq_contains_str(attrs_v, ks, klen)) {
-                ntab_put((ntab **)&self->extra, rt_name_intern(*kv_k.v.s), kv_v);
+                ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(kv_k)), kv_v);
             } else {
                 if (!pfx) pfx = ast_class_qual_prefix(cls);
                 rt_fail_fmt("TypeError", "%s%s.__init__ got an unexpected keyword argument '%.*s'",
@@ -355,20 +355,20 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
         for (int64_t i = 0; i < nfields; i++) {
             if (field_set[i]) continue;
             rt_val fn = ast_seq_get(fields_v, i);
-            if (fn.tag != RT_T_STR) continue;
+            if (!rt_val_is_str(fn)) continue;
             rt_val ft;
-            if (rt_dict_lookup(ftypes_v.v.d, fn, &ft)) {
+            if (rt_dict_lookup(rt_val_dict_ptr(ftypes_v), fn, &ft)) {
                 if (ast_is_list_field_type(ft)) {
-                    ntab_put((ntab **)&self->extra, rt_name_intern(*fn.v.s), rt_val_list(rt_list_new()));
+                    ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(fn)), rt_val_list(rt_list_new()));
                     continue;
                 }
-                if (ft.tag == RT_T_CLASS && ft.v.c == ast_cls_raw(RT_AST_EXPR_CONTEXT)) {
-                    ntab_put((ntab **)&self->extra, rt_name_intern(*fn.v.s), rt_ast_node_new(RT_AST_LOAD));
+                if (rt_val_is_class(ft) && rt_val_class_ptr(ft) == ast_cls_raw(RT_AST_EXPR_CONTEXT)) {
+                    ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(fn)), rt_ast_node_new(RT_AST_LOAD));
                     continue;
                 }
             }
             rt_val cls_def;
-            if (class_find(cls, rt_name_intern(*fn.v.s), &cls_def)) {
+            if (class_find(cls, rt_name_intern(*rt_val_str_ptr(fn)), &cls_def)) {
                 continue;
             }
             if (!missing_idx) {
@@ -394,7 +394,7 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
                 }
                 rt_val fn = ast_seq_get(fields_v, missing_idx[k]);
                 sb_putc('\'');
-                sb_put(fn.v.s->p, (size_t)fn.v.s->len);
+                sb_put(rt_val_str_ptr(fn)->p, (size_t)rt_val_str_ptr(fn)->len);
                 sb_putc('\'');
             }
             rt_fail_str("TypeError", sb_take(mark));
@@ -410,8 +410,8 @@ static int ast_repr_depth;
 static rt_val ast_repr_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_OBJ) return cstr_val("<AST>");
-    rt_obj *self = a[0].v.o;
+    if (!rt_val_is_obj(a[0])) return cstr_val("<AST>");
+    rt_obj *self = rt_val_obj_ptr(a[0]);
     for (int i = 0; i < ast_repr_depth; i++) {
         if (ast_repr_stack[i] == self) return cstr_val("...");
     }
@@ -428,11 +428,11 @@ static rt_val ast_repr_impl(rt_val *a, int64_t n)
         rt_str out = rt_str_concat((rt_str){ self->cls->name, (int64_t)strlen(self->cls->name) }, RT_STR("("));
         for (int64_t i = 0; i < nf; i++) {
             rt_val fn = ast_seq_get(fields_v, i);
-            if (fn.tag != RT_T_STR) continue;
+            if (!rt_val_is_str(fn)) continue;
             if (i > 0) out = rt_str_concat(out, RT_STR(", "));
-            rt_val fv = rt_val_getattr(a[0], rt_name_intern(*fn.v.s));
+            rt_val fv = rt_val_getattr(a[0], rt_name_intern(*rt_val_str_ptr(fn)));
             rt_str fr = rt_val_repr(fv);
-            out = rt_str_concat(out, *fn.v.s);
+            out = rt_str_concat(out, *rt_val_str_ptr(fn));
             out = rt_str_concat(out, RT_STR("="));
             out = rt_str_concat(out, fr);
         }
@@ -450,8 +450,8 @@ static rt_val ast_repr_impl(rt_val *a, int64_t n)
 static rt_val ast_reduce_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__reduce__' requires an 'ast.AST' object");
-    rt_obj *self = a[0].v.o;
+    if (!rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor '__reduce__' requires an 'ast.AST' object");
+    rt_obj *self = rt_val_obj_ptr(a[0]);
     rt_class *cls = self->cls;
 
     rt_val fields_v = ast_empty_tuple;
@@ -463,10 +463,10 @@ static rt_val ast_reduce_impl(rt_val *a, int64_t n)
 
     rt_val state = rt_val_getattr(a[0], rt_name_c("__dict__"));
     rt_dict *sdict = rt_dict_new();
-    if (state.tag == RT_T_DICT) {
-        for (int64_t i = 0; i < state.v.d->nent; i++) {
-            if (state.v.d->ent[i].key.tag != RT_T_DUMMY) {
-                rt_dict_set(sdict, state.v.d->ent[i].key, state.v.d->ent[i].value);
+    if (rt_val_is_dict(state)) {
+        for (int64_t i = 0; i < rt_val_dict_ptr(state)->nent; i++) {
+            if (!rt_val_is_dummy(rt_val_dict_ptr(state)->ent[i].key)) {
+                rt_dict_set(sdict, rt_val_dict_ptr(state)->ent[i].key, rt_val_dict_ptr(state)->ent[i].value);
             }
         }
     }
@@ -481,10 +481,10 @@ static rt_val ast_reduce_impl(rt_val *a, int64_t n)
 static rt_val ast_replace_impl(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_OBJ) rt_fail("TypeError", "descriptor '__replace__' requires an 'ast.AST' object");
-    rt_obj *self = a[0].v.o;
+    if (!rt_val_is_obj(a[0])) rt_fail("TypeError", "descriptor '__replace__' requires an 'ast.AST' object");
+    rt_obj *self = rt_val_obj_ptr(a[0]);
     rt_class *cls = self->cls;
-    rt_dict *changes = a[1].v.d;
+    rt_dict *changes = rt_val_dict_ptr(a[1]);
 
     rt_dict *merged = rt_dict_new();
     rt_val fields_v = ast_empty_tuple;
@@ -495,24 +495,24 @@ static rt_val ast_replace_impl(rt_val *a, int64_t n)
     int64_t nf = ast_seq_len(fields_v);
     for (int64_t i = 0; i < nf; i++) {
         rt_val fn = ast_seq_get(fields_v, i);
-        if (fn.tag != RT_T_STR) continue;
+        if (!rt_val_is_str(fn)) continue;
         rt_val fv;
-        if (rt_obj_extra_get(self, rt_name_intern(*fn.v.s), &fv)) {
+        if (rt_obj_extra_get(self, rt_name_intern(*rt_val_str_ptr(fn)), &fv)) {
             rt_dict_set(merged, fn, fv);
         }
     }
     int64_t na = ast_seq_len(attrs_v);
     for (int64_t i = 0; i < na; i++) {
         rt_val an = ast_seq_get(attrs_v, i);
-        if (an.tag != RT_T_STR) continue;
+        if (!rt_val_is_str(an)) continue;
         rt_val av;
-        if (rt_obj_extra_get(self, rt_name_intern(*an.v.s), &av)) {
+        if (rt_obj_extra_get(self, rt_name_intern(*rt_val_str_ptr(an)), &av)) {
             rt_dict_set(merged, an, av);
         }
     }
     if (changes) {
         for (int64_t i = 0; i < changes->nent; i++) {
-            if (changes->ent[i].key.tag != RT_T_DUMMY) {
+            if (!rt_val_is_dummy(changes->ent[i].key)) {
                 rt_dict_set(merged, changes->ent[i].key, changes->ent[i].value);
             }
         }
@@ -526,12 +526,12 @@ static rt_val ast_replace_impl(rt_val *a, int64_t n)
     rt_val *kv = (rt_val *)rt_alloc((size_t)nkw * sizeof(rt_val));
     int64_t idx = 0;
     for (int64_t i = 0; i < merged->nent; i++) {
-        if (merged->ent[i].key.tag == RT_T_DUMMY) continue;
+        if (rt_val_is_dummy(merged->ent[i].key)) continue;
         rt_val k = merged->ent[i].key;
-        if (k.tag != RT_T_STR) rt_fail("TypeError", "keywords must be strings");
-        char *kc = (char *)rt_alloc_atomic((size_t)k.v.s->len + 1);
-        if (k.v.s->len > 0) memcpy(kc, k.v.s->p, (size_t)k.v.s->len);
-        kc[k.v.s->len] = '\0';
+        if (!rt_val_is_str(k)) rt_fail("TypeError", "keywords must be strings");
+        char *kc = (char *)rt_alloc_atomic((size_t)rt_val_str_ptr(k)->len + 1);
+        if (rt_val_str_ptr(k)->len > 0) memcpy(kc, rt_val_str_ptr(k)->p, (size_t)rt_val_str_ptr(k)->len);
+        kc[rt_val_str_ptr(k)->len] = '\0';
         kn[idx] = kc;
         kv[idx] = merged->ent[i].value;
         idx++;
@@ -542,8 +542,8 @@ static rt_val ast_replace_impl(rt_val *a, int64_t n)
 static rt_val ast_is_abstract_impl(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "_is_abstract() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_CLASS) return rt_val_bool(false);
-    rt_class *c = a[0].v.c;
+    if (!rt_val_is_class(a[0])) return rt_val_bool(false);
+    rt_class *c = rt_val_class_ptr(a[0]);
     for (int i = 0; i < RT_AST_COUNT; i++) {
         if ((ast_specs[i].flags & AST_F_ABSTRACT) && ast_cls_raw(i) == c) {
             return rt_val_bool(true);
@@ -564,7 +564,7 @@ static rt_func ast_fn_new = {
     .ndefaults = 0,
     .defaults = NULL,
     .pnames = ast_cls_pnames,
-    .env = { RT_T_NONE, { 0 } },
+    .env = RT_VAL_NONE_INIT,
     .has_env = 0,
     .sig = &ast_var_sig
 };
@@ -576,7 +576,7 @@ static rt_func ast_fn_init = {
     .ndefaults = 0,
     .defaults = NULL,
     .pnames = ast_self_pnames,
-    .env = { RT_T_NONE, { 0 } },
+    .env = RT_VAL_NONE_INIT,
     .has_env = 0,
     .sig = &ast_var_sig
 };
@@ -588,7 +588,7 @@ static rt_func ast_fn_repr = {
     .ndefaults = 0,
     .defaults = NULL,
     .pnames = NULL,
-    .env = { RT_T_NONE, { 0 } },
+    .env = RT_VAL_NONE_INIT,
     .has_env = 0,
     .sig = NULL
 };
@@ -600,7 +600,7 @@ static rt_func ast_fn_reduce = {
     .ndefaults = 0,
     .defaults = NULL,
     .pnames = NULL,
-    .env = { RT_T_NONE, { 0 } },
+    .env = RT_VAL_NONE_INIT,
     .has_env = 0,
     .sig = NULL
 };
@@ -612,7 +612,7 @@ static rt_func ast_fn_replace = {
     .ndefaults = 0,
     .defaults = NULL,
     .pnames = ast_self_pnames,
-    .env = { RT_T_NONE, { 0 } },
+    .env = RT_VAL_NONE_INIT,
     .has_env = 0,
     .sig = &ast_kw_sig
 };
@@ -624,17 +624,17 @@ static rt_func ast_fn_is_abstract = {
     .ndefaults = 0,
     .defaults = NULL,
     .pnames = NULL,
-    .env = { RT_T_NONE, { 0 } },
+    .env = RT_VAL_NONE_INIT,
     .has_env = 0,
     .sig = NULL
 };
 
 static rt_slot ast_root_slots[] = {
-    { "__new__",     { RT_T_FUNC, { .fn = &ast_fn_new } },     1, 0, NULL },
-    { "__init__",    { RT_T_FUNC, { .fn = &ast_fn_init } },    1, 0, NULL },
-    { "__repr__",    { RT_T_FUNC, { .fn = &ast_fn_repr } },    1, 0, NULL },
-    { "__reduce__",  { RT_T_FUNC, { .fn = &ast_fn_reduce } },  1, 0, NULL },
-    { "__replace__", { RT_T_FUNC, { .fn = &ast_fn_replace } }, 1, 0, NULL }
+    RT_SLOT_FN("__new__", ast_fn_new),
+    RT_SLOT_FN("__init__", ast_fn_init),
+    RT_SLOT_FN("__repr__", ast_fn_repr),
+    RT_SLOT_FN("__reduce__", ast_fn_reduce),
+    RT_SLOT_FN("__replace__", ast_fn_replace)
 };
 
 static void ast_init_fields_for(int id)
@@ -762,25 +762,25 @@ rt_val rt_ast_node_new(int id)
 
 void rt_ast_set_field(rt_val node, const char *name, rt_val val)
 {
-    ntab_put((ntab **)&node.v.o->extra, rt_name_c(name), val);
+    ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c(name), val);
 }
 
 void rt_ast_set_loc(rt_val node, int lineno, int col_offset, int end_lineno, int end_col_offset)
 {
-    ntab_put((ntab **)&node.v.o->extra, rt_name_c("lineno"), rt_val_int(lineno));
-    ntab_put((ntab **)&node.v.o->extra, rt_name_c("col_offset"), rt_val_int(col_offset));
+    ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("lineno"), rt_val_int(lineno));
+    ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("col_offset"), rt_val_int(col_offset));
     if (end_lineno >= 0) {
-        ntab_put((ntab **)&node.v.o->extra, rt_name_c("end_lineno"), rt_val_int(end_lineno));
+        ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("end_lineno"), rt_val_int(end_lineno));
     }
     if (end_col_offset >= 0) {
-        ntab_put((ntab **)&node.v.o->extra, rt_name_c("end_col_offset"), rt_val_int(end_col_offset));
+        ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("end_col_offset"), rt_val_int(end_col_offset));
     }
 }
 
 bool rt_ast_is_node(rt_val v)
 {
     if (!ast_types_ready) return false;
-    return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &rt_nc__ast_AST);
+    return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &rt_nc__ast_AST);
 }
 
 static void nm_build__ast(rt_obj *m)

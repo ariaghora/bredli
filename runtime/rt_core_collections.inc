@@ -19,9 +19,9 @@ static int col_classes_ready;
 
 static rt_deque_obj *dq_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_nc__collections_deque))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_nc__collections_deque))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'collections.deque' object", meth);
-    return (rt_deque_obj *)a[0].v.o;
+    return (rt_deque_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void dq_grow(rt_deque_obj *d, int64_t need)
@@ -74,14 +74,14 @@ static rt_val dq_init(rt_val *a, int64_t n)
     rt_deque_obj *d = dq_self(a, n, "__init__");
     rt_val iterable = a[1], maxlen_v = a[2];
     int64_t ml = -1;
-    if (maxlen_v.tag != RT_T_NONE) {
+    if (!rt_val_is_none(maxlen_v)) {
         ml = tm_int_arg(maxlen_v);
         if (ml < 0) rt_fail("ValueError", "maxlen must be non-negative");
     }
     d->buf = NULL;
     d->head = d->len = d->cap = 0;
     d->maxlen = ml;
-    if (iterable.tag != RT_T_DUMMY) {
+    if (!rt_val_is_dummy(iterable)) {
         rt_iter it = rt_val_iter(iterable);
         rt_val item;
         while (rt_iter_next(&it, &item)) dq_push_right(d, item);
@@ -133,7 +133,7 @@ static rt_val dq_extend(rt_val *a, int64_t n)
 {
     rt_deque_obj *d = dq_self(a, n, "extend");
     if (n != 2) rt_fail_fmt("TypeError", "extend() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (a[1].tag == RT_T_OBJ && a[1].v.o == &d->hdr) {
+    if (rt_val_is_obj(a[1]) && rt_val_obj_ptr(a[1]) == &d->hdr) {
         int64_t orig = d->len;
         rt_val *snap = rt_alloc((size_t)(orig > 0 ? orig : 1) * sizeof(rt_val));
         for (int64_t i = 0; i < orig; i++) snap[i] = dq_at(d, i);
@@ -150,7 +150,7 @@ static rt_val dq_extendleft(rt_val *a, int64_t n)
 {
     rt_deque_obj *d = dq_self(a, n, "extendleft");
     if (n != 2) rt_fail_fmt("TypeError", "extendleft() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (a[1].tag == RT_T_OBJ && a[1].v.o == &d->hdr) {
+    if (rt_val_is_obj(a[1]) && rt_val_obj_ptr(a[1]) == &d->hdr) {
         int64_t orig = d->len;
         rt_val *snap = rt_alloc((size_t)(orig > 0 ? orig : 1) * sizeof(rt_val));
         for (int64_t i = 0; i < orig; i++) snap[i] = dq_at(d, i);
@@ -337,9 +337,9 @@ static rt_val dq_contains(rt_val *a, int64_t n)
 static rt_val dq_cmp(rt_val *a, int64_t n, int op)
 {
     rt_deque_obj *d = dq_self(a, n, "cmp");
-    if (a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &rt_nc__collections_deque)) return rt_not_implemented();
+    if (!rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &rt_nc__collections_deque)) return rt_not_implemented();
     rt_val lhs = dq_to_list_val(d, 0);
-    rt_val rhs = dq_to_list_val((rt_deque_obj *)a[1].v.o, 0);
+    rt_val rhs = dq_to_list_val((rt_deque_obj *)rt_val_obj_ptr(a[1]), 0);
     switch (op) {
     case 0: return rt_val_bool(rt_val_eq(lhs, rhs));
     case 1: return rt_val_bool(rt_val_ne(lhs, rhs));
@@ -360,9 +360,9 @@ static rt_val dq_ge(rt_val *a, int64_t n) { return dq_cmp(a, n, 5); }
 static rt_val dq_add(rt_val *a, int64_t n)
 {
     rt_deque_obj *d = dq_self(a, n, "__add__");
-    if (a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &rt_nc__collections_deque))
+    if (!rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &rt_nc__collections_deque))
         rt_fail_fmt("TypeError", "can only concatenate deque (not \"%s\") to deque", tag_name(a[1]));
-    rt_deque_obj *o = (rt_deque_obj *)a[1].v.o;
+    rt_deque_obj *o = (rt_deque_obj *)rt_val_obj_ptr(a[1]);
     rt_deque_obj *r = (rt_deque_obj *)rt_obj_new(&rt_nc__collections_deque, sizeof *r);
     r->maxlen = d->maxlen;
     for (int64_t i = 0; i < d->len; i++) dq_push_right(r, dq_at(d, i));
@@ -417,9 +417,9 @@ typedef struct rt_ddict_obj {
 
 static rt_ddict_obj *dd_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_nc__collections_defaultdict))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_nc__collections_defaultdict))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'collections.defaultdict' object", meth);
-    return (rt_ddict_obj *)a[0].v.o;
+    return (rt_ddict_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val dd_init(rt_val *a, int64_t n)
@@ -429,11 +429,11 @@ static rt_val dd_init(rt_val *a, int64_t n)
     rt_ddict_obj *d = dd_self(a, 1, "__init__");
     d->base.payload = rt_val_dict(rt_dict_new());
     d->default_factory = rt_val_none();
-    rt_tuple *pos = a[1].v.t;
+    rt_tuple *pos = rt_val_tuple_ptr(a[1]);
     int64_t start = 0;
     if (pos->len >= 1) {
         rt_val f = pos->items[0];
-        if (f.tag != RT_T_NONE && !rt_val_truthy(rt_f3_callable(&f, 1)))
+        if (!rt_val_is_none(f) && !rt_val_truthy(rt_f3_callable(&f, 1)))
             rt_fail("TypeError", "first argument must be callable or None");
         d->default_factory = f;
         start = 1;
@@ -441,19 +441,19 @@ static rt_val dd_init(rt_val *a, int64_t n)
     if (pos->len - start > 1) rt_fail_fmt("TypeError", "dict expected at most 1 argument, got %lld", (long long)(pos->len - start));
     if (pos->len - start == 1) {
         rt_val src = pos->items[start];
-        if (src.tag == RT_T_DICT) {
-            rt_dict_update_map(d->base.payload.v.d, src);
+        if (rt_val_is_dict(src)) {
+            rt_dict_update_map(rt_val_dict_ptr(d->base.payload), src);
         } else {
             rt_iter it = rt_val_iter(src);
             rt_val item;
             while (rt_iter_next(&it, &item)) {
                 rt_val k = rt_val_getitem(item, rt_val_int(0));
                 rt_val v = rt_val_getitem(item, rt_val_int(1));
-                rt_dict_set(d->base.payload.v.d, k, v);
+                rt_dict_set(rt_val_dict_ptr(d->base.payload), k, v);
             }
         }
     }
-    if (a[2].tag == RT_T_DICT && a[2].v.d->len > 0) rt_dict_update_map(d->base.payload.v.d, a[2]);
+    if (rt_val_is_dict(a[2]) && rt_val_dict_ptr(a[2])->len > 0) rt_dict_update_map(rt_val_dict_ptr(d->base.payload), a[2]);
     return rt_val_none();
 }
 
@@ -461,9 +461,9 @@ static rt_val dd_missing(rt_val *a, int64_t n)
 {
     rt_ddict_obj *d = dd_self(a, n, "__missing__");
     if (n != 2) rt_fail_fmt("TypeError", "__missing__() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (d->default_factory.tag == RT_T_NONE) rt_raise_val(exc_new_instance(&rt_exc_KeyError, &a[1], 1));
+    if (rt_val_is_none(d->default_factory)) rt_raise_val(exc_new_instance(&rt_exc_KeyError, &a[1], 1));
     rt_val val = rt_val_call(d->default_factory, NULL, 0);
-    rt_dict_set(d->base.payload.v.d, a[1], val);
+    rt_dict_set(rt_val_dict_ptr(d->base.payload), a[1], val);
     return val;
 }
 
@@ -497,7 +497,7 @@ static rt_val dd_factory_get(rt_val *a, int64_t n) { return dd_self(a, n, "defau
 static rt_val dd_factory_set(rt_val *a, int64_t n)
 {
     rt_ddict_obj *d = dd_self(a, n, "default_factory");
-    if (a[1].tag != RT_T_NONE && !rt_val_truthy(rt_f3_callable(&a[1], 1)))
+    if (!rt_val_is_none(a[1]) && !rt_val_truthy(rt_f3_callable(&a[1], 1)))
         rt_fail("TypeError", "first argument must be callable or None");
     d->default_factory = a[1];
     return rt_val_none();
@@ -511,8 +511,8 @@ static rt_val col_count_elements(rt_val *a, int64_t n)
     rt_val mapping = a[0];
     rt_iter it = rt_val_iter(a[1]);
     rt_val elem;
-    if (mapping.tag == RT_T_DICT) {
-        rt_dict *d = mapping.v.d;
+    if (rt_val_is_dict(mapping)) {
+        rt_dict *d = rt_val_dict_ptr(mapping);
         while (rt_iter_next(&it, &elem)) {
             rt_val cur;
             if (rt_dict_lookup(d, elem, &cur)) rt_dict_set(d, elem, rt_val_add(cur, rt_val_int(1)));
@@ -538,7 +538,7 @@ typedef struct rt_tg_obj {
 static rt_val tg_init(rt_val *a, int64_t n)
 {
     if (n != 3) rt_fail_fmt("TypeError", "_tuplegetter() takes exactly 2 arguments (%lld given)", (long long)(n - 1));
-    rt_tg_obj *t = (rt_tg_obj *)a[0].v.o;
+    rt_tg_obj *t = (rt_tg_obj *)rt_val_obj_ptr(a[0]);
     t->index = tm_int_arg(a[1]);
     t->doc = a[2];
     nm_set(&t->hdr, "__doc__", a[2]);
@@ -547,8 +547,8 @@ static rt_val tg_init(rt_val *a, int64_t n)
 
 static rt_val tg_get(rt_val *a, int64_t n)
 {
-    rt_tg_obj *t = (rt_tg_obj *)a[0].v.o;
-    if (n < 2 || a[1].tag == RT_T_NONE) return a[0];
+    rt_tg_obj *t = (rt_tg_obj *)rt_val_obj_ptr(a[0]);
+    if (n < 2 || rt_val_is_none(a[1])) return a[0];
     return rt_val_getitem(a[1], rt_val_int(t->index));
 }
 
@@ -644,7 +644,7 @@ static void col_init_classes(void)
     col_classes_ready = 1;
     rt_cls_enable();
     dq_init_defaults[0] = rt_val_none();
-    dq_init_defaults[0].tag = RT_T_DUMMY;
+    dq_init_defaults[0] = rt_val_dummy();
     dq_init_defaults[1] = rt_val_none();
     rt_class_init(&rt_nc__collections_deque);
     rt_class_init(&rt_nc__collections_defaultdict);

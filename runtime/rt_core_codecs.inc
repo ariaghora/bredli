@@ -20,8 +20,8 @@ static void codecs_init_state(void)
 static rt_val codecs_normalize_encoding(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "_normalize_encoding() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "_normalize_encoding() argument must be str, not %s", tag_name(a[0]));
-    rt_str s = *a[0].v.s;
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "_normalize_encoding() argument must be str, not %s", tag_name(a[0]));
+    rt_str s = *rt_val_str_ptr(a[0]);
     size_t mark = g_sb.len;
     int punct = 0;
     int started = 0;
@@ -67,18 +67,18 @@ static rt_val codecs_decode_one(const char *enc, rt_val *a, int64_t n);
 
 static rt_val codecs_ci_encode(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_STR) rt_fail("TypeError", "CodecInfo.encode() missing codec name");
-    return codecs_encode_one(a[0].v.s->p, a + 1, n - 1);
+    if (n < 1 || !rt_val_is_str(a[0])) rt_fail("TypeError", "CodecInfo.encode() missing codec name");
+    return codecs_encode_one(rt_val_str_ptr(a[0])->p, a + 1, n - 1);
 }
 
 static rt_val codecs_ci_decode(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_STR) rt_fail("TypeError", "CodecInfo.decode() missing codec name");
-    return codecs_decode_one(a[0].v.s->p, a + 1, n - 1);
+    if (n < 1 || !rt_val_is_str(a[0])) rt_fail("TypeError", "CodecInfo.decode() missing codec name");
+    return codecs_decode_one(rt_val_str_ptr(a[0])->p, a + 1, n - 1);
 }
 
 static const char *const codecs_ci_pnames[] = { "self", "input", "errors" };
-static rt_val codecs_ci_defaults[1] = { { RT_T_NONE, { 0 } } };
+static rt_val codecs_ci_defaults[1] = { RT_VAL_NONE_INIT };
 static rt_func cf_ci_encode = { .fn = codecs_ci_encode, .name = "encode", .nparams = 3, .ndefaults = 1, .defaults = codecs_ci_defaults, .pnames = codecs_ci_pnames };
 static rt_func cf_ci_decode = { .fn = codecs_ci_decode, .name = "decode", .nparams = 3, .ndefaults = 1, .defaults = codecs_ci_defaults, .pnames = codecs_ci_pnames };
 
@@ -88,18 +88,18 @@ static int codecs_info_inited;
 
 static rt_val codecs_ci_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &codecs_info_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &codecs_info_class))
         rt_fail("TypeError", "descriptor '__repr__' requires a 'CodecInfo' object");
     rt_val nm = rt_val_getattr_default(a[0], rt_name_c("name"), cstr_val("?"));
-    const char *ns = (nm.tag == RT_T_STR) ? nm.v.s->p : "?";
+    const char *ns = (rt_val_is_str(nm)) ? rt_val_str_ptr(nm)->p : "?";
     char buf[160];
-    int len = snprintf(buf, sizeof buf, "<codecs.CodecInfo object for encoding %s at %p>", ns, (void *)a[0].v.o);
+    int len = snprintf(buf, sizeof buf, "<codecs.CodecInfo object for encoding %s at %p>", ns, (void *)rt_val_obj_ptr(a[0]));
     return rt_val_str(make_str(buf, (size_t)len));
 }
 
 static rt_func cf_ci_repr = { .fn = codecs_ci_repr, .name = "CodecInfo.__repr__", .nparams = -1 };
 static rt_slot codecs_info_slots[] = {
-    { "__repr__", { RT_T_FUNC, { .fn = &cf_ci_repr } }, 1, 0, NULL },
+    RT_SLOT_FN("__repr__", cf_ci_repr),
 };
 static rt_class codecs_info_class = {
     .name = "CodecInfo",
@@ -113,10 +113,10 @@ static rt_class codecs_info_class = {
 static rt_val codecs_lookup(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "lookup() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "lookup() argument must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "lookup() argument must be str, not %s", tag_name(a[0]));
     codecs_init_state();
     rt_val norm = codecs_normalize_encoding(a, 1);
-    rt_str ns = *norm.v.s;
+    rt_str ns = *rt_val_str_ptr(norm);
     size_t mark = g_sb.len;
     for (int64_t i = 0; i < ns.len; i++) {
         unsigned char c = (unsigned char)ns.p[i];
@@ -126,15 +126,15 @@ static rt_val codecs_lookup(rt_val *a, int64_t n)
     for (int64_t i = 0; i < codecs_search_list->len; i++) {
         rt_val fn = rt_list_item(codecs_search_list, i);
         rt_val res = rt_val_call(fn, &low, 1);
-        if (res.tag != RT_T_NONE) return res;
+        if (!rt_val_is_none(res)) return res;
     }
     int ckind = 0, carg = 0;
     const char *cname = NULL;
     char norm_buf[128];
     const char *norm_cstr = NULL;
-    if ((size_t)low.v.s->len < sizeof norm_buf) {
-        if (low.v.s->len > 0) memcpy(norm_buf, low.v.s->p, (size_t)low.v.s->len);
-        norm_buf[low.v.s->len] = '\0';
+    if ((size_t)rt_val_str_ptr(low)->len < sizeof norm_buf) {
+        if (rt_val_str_ptr(low)->len > 0) memcpy(norm_buf, rt_val_str_ptr(low)->p, (size_t)rt_val_str_ptr(low)->len);
+        norm_buf[rt_val_str_ptr(low)->len] = '\0';
         norm_cstr = norm_buf;
     }
     if (norm_cstr && rt_codec_lookup(norm_cstr, &ckind, &carg, &cname)) {
@@ -159,7 +159,7 @@ static rt_val codecs_lookup(rt_val *a, int64_t n)
         nm_set(&po->hdr, "_is_text_encoding", rt_val_bool(ckind != 9));
         return rt_val_obj(&po->hdr);
     }
-    rt_fail_fmt("LookupError", "unknown encoding: %.*s", (int)a[0].v.s->len, a[0].v.s->p);
+    rt_fail_fmt("LookupError", "unknown encoding: %.*s", (int)rt_val_str_ptr(a[0])->len, rt_val_str_ptr(a[0])->p);
 }
 
 static rt_val codecs_err_strict(rt_val *a, int64_t n)
@@ -190,7 +190,7 @@ static rt_func cf_err_surrp = { .fn = codecs_err_stub, .name = "surrogatepass_er
 static rt_val codecs_register_error(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "register_error() takes exactly 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "register_error() argument 1 must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "register_error() argument 1 must be str, not %s", tag_name(a[0]));
     codecs_init_state();
     rt_dict_set(codecs_error_dict, a[0], a[1]);
     return rt_val_none();
@@ -211,21 +211,21 @@ static rt_val codecs_unregister_error(rt_val *a, int64_t n)
 static rt_val codecs_lookup_error(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "lookup_error() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "lookup_error() argument must be str, not %s", tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "lookup_error() argument must be str, not %s", tag_name(a[0]));
     codecs_init_state();
     rt_val out;
     if (rt_dict_lookup(codecs_error_dict, a[0], &out)) return out;
-    rt_fail_fmt("LookupError", "unknown error handler name '%s'", a[0].v.s->p);
+    rt_fail_fmt("LookupError", "unknown error handler name '%s'", rt_val_str_ptr(a[0])->p);
 }
 
 static rt_val codecs_encode_one(const char *enc, rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "%s_encode() takes 1 or 2 arguments (%lld given)", enc, (long long)n);
-    if (a[0].tag != RT_T_STR) rt_fail_fmt("TypeError", "%s_encode() argument 1 must be str, not %s", enc, tag_name(a[0]));
+    if (!rt_val_is_str(a[0])) rt_fail_fmt("TypeError", "%s_encode() argument 1 must be str, not %s", enc, tag_name(a[0]));
     rt_val args[2];
     args[0] = cstr_val(enc);
-    args[1] = n >= 2 && a[1].tag != RT_T_NONE ? a[1] : cstr_val("strict");
-    rt_val res = rt_str_encode(*a[0].v.s, args, 2);
+    args[1] = n >= 2 && !rt_val_is_none(a[1]) ? a[1] : cstr_val("strict");
+    rt_val res = rt_str_encode(*rt_val_str_ptr(a[0]), args, 2);
     rt_tuple *t = rt_tuple_new(2);
     t->items[0] = res;
     t->items[1] = rt_val_int(rt_val_len(a[0]));
@@ -238,7 +238,7 @@ static rt_val codecs_decode_one(const char *enc, rt_val *a, int64_t n)
     if (!RT_BYTESLIKE_P(a[0])) rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[0]));
     rt_val args[2];
     args[0] = cstr_val(enc);
-    args[1] = n >= 2 && a[1].tag != RT_T_NONE ? a[1] : cstr_val("strict");
+    args[1] = n >= 2 && !rt_val_is_none(a[1]) ? a[1] : cstr_val("strict");
     rt_val res = rt_bytes_decode_val(a[0], args, 2);
     rt_tuple *t = rt_tuple_new(2);
     t->items[0] = res;
@@ -252,7 +252,7 @@ static rt_val codecs_encode(rt_val *a, int64_t n)
     rt_val args[2];
     args[0] = n >= 2 ? a[1] : cstr_val("utf-8");
     args[1] = n >= 3 ? a[2] : cstr_val("strict");
-    if (a[0].tag == RT_T_STR) return rt_str_encode(*a[0].v.s, args, 2);
+    if (rt_val_is_str(a[0])) return rt_str_encode(*rt_val_str_ptr(a[0]), args, 2);
     rt_fail_fmt("TypeError", "encode() argument 1 must be str, not %s", tag_name(a[0]));
 }
 
@@ -299,7 +299,7 @@ static rt_func cf_reg_err = { .fn = codecs_register_error, .name = "register_err
 static rt_func cf_unreg_err = { .fn = codecs_unregister_error, .name = "_unregister_error", .nparams = -1 };
 static rt_func cf_lookup_err = { .fn = codecs_lookup_error, .name = "lookup_error", .nparams = -1 };
 static const char *const codecs_encdec_pnames[] = { "obj", "encoding", "errors" };
-static rt_val codecs_encdec_defaults[2] = { { RT_T_NONE, { 0 } }, { RT_T_NONE, { 0 } } };
+static rt_val codecs_encdec_defaults[2] = { RT_VAL_NONE_INIT, RT_VAL_NONE_INIT };
 static rt_func cf_encode = { .fn = codecs_encode, .name = "encode", .nparams = 3, .ndefaults = 2, .defaults = codecs_encdec_defaults, .pnames = codecs_encdec_pnames };
 static rt_func cf_decode = { .fn = codecs_decode, .name = "decode", .nparams = 3, .ndefaults = 2, .defaults = codecs_encdec_defaults, .pnames = codecs_encdec_pnames };
 static rt_func cf_notimpl = { .fn = codecs_notimpl, .name = "_codecs_helper", .nparams = -1 };

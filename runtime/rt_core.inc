@@ -11,8 +11,8 @@ static rt_val nm_repr(rt_val *a, int64_t n)
 {
     (void)n;
     rt_val nm;
-    if (a[0].tag == RT_T_OBJ && rt_obj_extra_get(a[0].v.o, rt_name_c("__name__"), &nm) && nm.tag == RT_T_STR) {
-        rt_str s = rt_str_concat(RT_STR("<module '"), *nm.v.s);
+    if (rt_val_is_obj(a[0]) && rt_obj_extra_get(rt_val_obj_ptr(a[0]), rt_name_c("__name__"), &nm) && rt_val_is_str(nm)) {
+        rt_str s = rt_str_concat(RT_STR("<module '"), *rt_val_str_ptr(nm));
         return rt_val_str(rt_str_concat(s, RT_STR("'>")));
     }
     return rt_val_str(RT_STR("<module '?'>"));
@@ -21,11 +21,11 @@ static rt_func nm_f_repr = { .fn = nm_repr, .name = "module.__repr__", .nparams 
 static rt_val nm_init(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &rt_native_module_class))
+    if (!rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &rt_native_module_class))
         rt_fail("TypeError", "descriptor '__init__' requires a 'module' object");
-    if (a[1].tag != RT_T_STR)
+    if (!rt_val_is_str(a[1]))
         rt_fail_fmt("TypeError", "module.__init__() argument 'name' must be str, not %s", tag_name(a[1]));
-    rt_obj *m = a[0].v.o;
+    rt_obj *m = rt_val_obj_ptr(a[0]);
     nm_set(m, "__name__", a[1]);
     nm_set(m, "__doc__", a[2]);
     nm_set(m, "__package__", rt_val_none());
@@ -34,11 +34,11 @@ static rt_val nm_init(rt_val *a, int64_t n)
     return rt_val_none();
 }
 static const char *const nm_init_pnames[] = { "self", "name", "doc" };
-static rt_val nm_init_defaults[] = { { RT_T_NONE, { 0 } } };
+static rt_val nm_init_defaults[] = { RT_VAL_NONE_INIT };
 static rt_func nm_f_init = { .fn = nm_init, .name = "module.__init__", .nparams = 3, .ndefaults = 1, .defaults = nm_init_defaults, .pnames = nm_init_pnames };
 static rt_slot nm_slots[] = {
-    { "__init__", { RT_T_FUNC, { .fn = &nm_f_init } }, 1, 0, NULL },
-    { "__repr__", { RT_T_FUNC, { .fn = &nm_f_repr } }, 1, 0, NULL },
+    RT_SLOT_FN("__init__", nm_f_init),
+    RT_SLOT_FN("__repr__", nm_f_repr),
 };
 
 rt_class rt_native_module_class = { .name = "module", .slots = nm_slots, .nslots = 2, .size = sizeof(rt_obj), .ready = RT_CLS_BUILTIN | RT_CLS_MODULE };
@@ -162,7 +162,7 @@ rt_val rt_native_import_name(const char *module, const char *attr)
 {
     rt_val mod = rt_native_module(module);
     rt_val out;
-    if (!rt_obj_extra_get(mod.v.o, rt_name_c(attr), &out)) rt_fail_fmt("ImportError", "cannot import name '%s' from '%s' (unknown location)", attr, module);
+    if (!rt_obj_extra_get(rt_val_obj_ptr(mod), rt_name_c(attr), &out)) rt_fail_fmt("ImportError", "cannot import name '%s' from '%s' (unknown location)", attr, module);
     return out;
 }
 
@@ -170,7 +170,7 @@ rt_val rt_native_attr(const char *module, const char *attr)
 {
     rt_val mod = rt_native_module(module);
     rt_val out;
-    if (!rt_obj_extra_get(mod.v.o, rt_name_c(attr), &out)) rt_fail_fmt("AttributeError", "module '%s' has no attribute '%s'", module, attr);
+    if (!rt_obj_extra_get(rt_val_obj_ptr(mod), rt_name_c(attr), &out)) rt_fail_fmt("AttributeError", "module '%s' has no attribute '%s'", module, attr);
     return out;
 }
 
@@ -181,25 +181,25 @@ static bool bi_import_inited;
 static rt_val bi_import_fn(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_STR) rt_fail("TypeError", "module name must be a string");
-    rt_str name = *a[0].v.s;
+    if (!rt_val_is_str(a[0])) rt_fail("TypeError", "module name must be a string");
+    rt_str name = *rt_val_str_ptr(a[0]);
     int64_t level = 0;
-    if (a[4].tag == RT_T_INT) level = a[4].v.i;
-    else if (a[4].tag == RT_T_BOOL) level = a[4].v.b ? 1 : 0;
+    if (rt_val_is_int(a[4])) level = rt_val_i48(a[4]);
+    else if (rt_val_is_bool(a[4])) level = rt_val_bval(a[4]) ? 1 : 0;
     else rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[4]));
     if (level < 0) rt_fail("ValueError", "level must be >= 0");
     rt_str full = name;
     if (level > 0) {
         rt_val pkg = rt_val_none();
-        if (a[1].tag == RT_T_DICT) {
-            if (!rt_dict_lookup(a[1].v.d, rt_val_str(RT_STR("__package__")), &pkg) || pkg.tag != RT_T_STR) {
-                rt_dict_lookup(a[1].v.d, rt_val_str(RT_STR("__name__")), &pkg);
+        if (rt_val_is_dict(a[1])) {
+            if (!rt_dict_lookup(rt_val_dict_ptr(a[1]), rt_val_str(RT_STR("__package__")), &pkg) || !rt_val_is_str(pkg)) {
+                rt_dict_lookup(rt_val_dict_ptr(a[1]), rt_val_str(RT_STR("__name__")), &pkg);
             }
         }
-        if (pkg.tag != RT_T_STR || pkg.v.s->len == 0) {
+        if (!rt_val_is_str(pkg) || rt_val_str_ptr(pkg)->len == 0) {
             rt_fail("ImportError", "attempted relative import with no known parent package");
         }
-        rt_str ps = *pkg.v.s;
+        rt_str ps = *rt_val_str_ptr(pkg);
         int64_t end = ps.len;
         for (int64_t k = 1; k < level; k++) {
             int64_t dot = end - 1;
@@ -271,9 +271,9 @@ rt_val rt_mod_global_get(const char *mod_name, const char *var_name)
 {
     rt_dict *mods = rt_sys_modules();
     rt_val mod;
-    if (rt_dict_lookup(mods, rt_val_str((rt_str){ mod_name, (int64_t)strlen(mod_name) }), &mod) && mod.tag == RT_T_OBJ) {
+    if (rt_dict_lookup(mods, rt_val_str((rt_str){ mod_name, (int64_t)strlen(mod_name) }), &mod) && rt_val_is_obj(mod)) {
         rt_val out;
-        if (rt_obj_extra_get(mod.v.o, rt_name_c(var_name), &out)) return out;
+        if (rt_obj_extra_get(rt_val_obj_ptr(mod), rt_name_c(var_name), &out)) return out;
     }
     rt_fail_fmt("NameError", "name '%s' is not defined", var_name);
 }

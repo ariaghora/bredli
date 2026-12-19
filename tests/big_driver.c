@@ -46,7 +46,7 @@ static void exec_line(char *line)
     else if (strcmp(c, "neg") == 0) out_val(rt_ineg(num(1)));
     else if (strcmp(c, "abs") == 0) out_val(rt_iabs(num(1)));
     else if (strcmp(c, "invert") == 0) out_val(rt_iinvert(num(1)));
-    else if (strcmp(c, "hash") == 0) { rt_val v = num(1); printf("O %lld\n", (long long)(v.tag == RT_T_BIG ? rt_big_hash(v) : int_py_hash(v.v.i))); }
+    else if (strcmp(c, "hash") == 0) { rt_val v = num(1); printf("O %lld\n", (long long)(rt_val_is_big(v) ? rt_big_hash(v) : int_py_hash(rt_val_i48(v)))); }
     else if (strcmp(c, "bitlen") == 0) printf("O %lld\n", (long long)rt_big_bit_length(num(1)));
     else if (strcmp(c, "isqrt") == 0) out_val(rt_big_isqrt(num(1)));
     else if (strcmp(c, "float") == 0) out_str(rt_float_to_str(rt_ito_float(num(1))));

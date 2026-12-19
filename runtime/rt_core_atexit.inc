@@ -32,7 +32,7 @@ static rt_val atexit_unregister(rt_val *a, int64_t n)
     rt_list *kept = rt_list_new();
     for (int64_t i = 0; i < atexit_cbs->len; i++) {
         rt_val ent = rt_list_item(atexit_cbs, i);
-        if (!rt_val_eq(ent.v.t->items[0], a[0])) rt_list_append(kept, ent);
+        if (!rt_val_eq(rt_val_tuple_ptr(ent)->items[0], a[0])) rt_list_append(kept, ent);
     }
     atexit_cbs = kept;
     return rt_val_none();
@@ -58,17 +58,17 @@ static void rt_atexit_run(void)
     while (atexit_cbs && atexit_cbs->len > 0) {
         rt_val ent = rt_list_item(atexit_cbs, atexit_cbs->len - 1);
         atexit_cbs->len--;
-        rt_val fn = ent.v.t->items[0];
-        rt_val pos_t = ent.v.t->items[1];
-        rt_val kw_d = ent.v.t->items[2];
+        rt_val fn = rt_val_tuple_ptr(ent)->items[0];
+        rt_val pos_t = rt_val_tuple_ptr(ent)->items[1];
+        rt_val kw_d = rt_val_tuple_ptr(ent)->items[2];
         rt_list *pos = rt_list_new();
-        if (pos_t.tag == RT_T_TUPLE) {
-            for (int64_t i = 0; i < pos_t.v.t->len; i++) rt_list_append(pos, pos_t.v.t->items[i]);
+        if (rt_val_is_tuple(pos_t)) {
+            for (int64_t i = 0; i < rt_val_tuple_ptr(pos_t)->len; i++) rt_list_append(pos, rt_val_tuple_ptr(pos_t)->items[i]);
         }
         rt_try t;
         rt_try_push(&t);
         if (RT_SETJMP(t.jb) == 0) {
-            (void)rt_call_ex(fn, pos, kw_d.tag == RT_T_DICT ? kw_d.v.d : NULL);
+            (void)rt_call_ex(fn, pos, rt_val_is_dict(kw_d) ? rt_val_dict_ptr(kw_d) : NULL);
             rt_try_pop(&t);
         } else {
             (void)rt_try_caught(&t);

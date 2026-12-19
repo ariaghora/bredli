@@ -147,9 +147,9 @@ static void ba_need_bytes(rt_val v, const unsigned char **p, int64_t *n)
 
 static void ba_need_ascii_buf(rt_val v, const unsigned char **p, int64_t *n)
 {
-    if (v.tag == RT_T_STR) {
-        const unsigned char *sp = (const unsigned char *)v.v.s->p;
-        int64_t sl = v.v.s->len;
+    if (rt_val_is_str(v)) {
+        const unsigned char *sp = (const unsigned char *)rt_val_str_ptr(v)->p;
+        int64_t sl = rt_val_str_ptr(v)->len;
         for (int64_t i = 0; i < sl; i++) {
             if (sp[i] >= 0x80U) {
                 rt_fail("ValueError", "string argument should contain only ASCII characters");
@@ -175,16 +175,17 @@ static void ba_need_ascii_buf(rt_val v, const unsigned char **p, int64_t *n)
 
 static int ba_bool_arg(rt_val v, int def)
 {
-    if (v.tag == RT_T_DUMMY) return def;
+    if (rt_val_is_dummy(v)) return def;
     return rt_val_truthy(v) ? 1 : 0;
 }
 
 static int64_t ba_int_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT) return v.v.i;
-    if (v.tag == RT_T_BOOL) return v.v.b ? 1 : 0;
-    if (v.tag == RT_T_BIG) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_int(v)) return rt_val_i48(v);
+    if (rt_val_is_bool(v)) return rt_val_bval(v) ? 1 : 0;
+    { rt_int _i; if (rt_big_to_i64(v, &_i)) return _i; }
+    if (rt_val_is_big(v)) rt_fail("OverflowError", "Python int too large to convert to C ssize_t");
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
             return ba_int_arg(idx);
@@ -195,7 +196,7 @@ static int64_t ba_int_arg(rt_val v)
 
 static int64_t ba_wrapcol_arg(rt_val v)
 {
-    if (v.tag == RT_T_DUMMY) return 0;
+    if (rt_val_is_dummy(v)) return 0;
     int64_t w = ba_int_arg(v);
     if (w < 0) rt_fail("ValueError", "Cannot convert negative int");
     return w;
@@ -203,16 +204,16 @@ static int64_t ba_wrapcol_arg(rt_val v)
 
 static uint32_t ba_u32_mask_arg(rt_val v)
 {
-    if (v.tag == RT_T_INT) return (uint32_t)(uint64_t)v.v.i;
-    if (v.tag == RT_T_BOOL) return v.v.b ? 1U : 0U;
-    if (v.tag == RT_T_BIG) {
+    if (rt_val_is_int(v)) return (uint32_t)(uint64_t)rt_val_i48(v);
+    if (rt_val_is_bool(v)) return rt_val_bval(v) ? 1U : 0U;
+    if (rt_val_is_big(v)) {
         bview bv;
         bv_set(&bv, v);
         uint32_t lo = bv.n > 0 ? bv.d[0] : 0U;
         if (bv.neg) lo = (uint32_t)(0U - lo);
         return lo;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val idx;
         if (rt_obj_special(v, "__index__", NULL, 0, &idx)) {
             return ba_u32_mask_arg(idx);
@@ -224,7 +225,7 @@ static uint32_t ba_u32_mask_arg(rt_val v)
 static int ba_build_ignore(rt_val v, unsigned char ign[256])
 {
     memset(ign, 0, 256);
-    if (v.tag == RT_T_DUMMY) return 0;
+    if (rt_val_is_dummy(v)) return 0;
     const unsigned char *p = NULL;
     int64_t n = 0;
     ba_need_bytes(v, &p, &n);
@@ -234,7 +235,7 @@ static int ba_build_ignore(rt_val v, unsigned char ign[256])
 
 static const unsigned char *ba_get_alphabet(rt_val v, const unsigned char *def_alpha, int64_t expected_len)
 {
-    if (v.tag == RT_T_DUMMY) return def_alpha;
+    if (rt_val_is_dummy(v)) return def_alpha;
     const unsigned char *p = NULL;
     int64_t n = 0;
     ba_need_bytes(v, &p, &n);
@@ -858,15 +859,15 @@ static rt_val ba_b2a_hex(rt_val *a, int64_t n)
     unsigned char sepc = 0;
     int64_t bps = 1;
 
-    if (a[1].tag != RT_T_DUMMY) {
-        if (a[1].tag == RT_T_BYTES) {
-            if (a[1].v.by->len != 1) rt_fail("ValueError", "sep must be length 1.");
-            sepc = a[1].v.by->p[0];
+    if (!rt_val_is_dummy(a[1])) {
+        if (rt_val_is_bytes(a[1])) {
+            if (rt_val_bytes_ptr(a[1])->len != 1) rt_fail("ValueError", "sep must be length 1.");
+            sepc = rt_val_bytes_ptr(a[1])->p[0];
             has_sep = 1;
-        } else if (a[1].tag == RT_T_STR) {
+        } else if (rt_val_is_str(a[1])) {
             /* Check UTF-8 codepoint count == 1 and codepoint <= 255 */
-            const unsigned char *sp = (const unsigned char *)a[1].v.s->p;
-            int64_t sl = a[1].v.s->len;
+            const unsigned char *sp = (const unsigned char *)rt_val_str_ptr(a[1])->p;
+            int64_t sl = rt_val_str_ptr(a[1])->len;
             if (sl == 0) rt_fail("ValueError", "sep must be length 1.");
             int clen = u8_lead_len(sp[0]);
             if (clen != sl) rt_fail("ValueError", "sep must be length 1.");
@@ -877,14 +878,14 @@ static rt_val ba_b2a_hex(rt_val *a, int64_t n)
             if (cp > 0xFFU) rt_fail("ValueError", "sep must be ASCII.");
             sepc = (unsigned char)cp;
             has_sep = 1;
-        } else if (a[1].tag == RT_T_BYTEARRAY || a[1].tag == RT_T_MEMVIEW ||
-                   a[1].tag == RT_T_LIST || a[1].tag == RT_T_TUPLE || a[1].tag == RT_T_DICT || a[1].tag == RT_T_SET) {
+        } else if (rt_val_is_bytearray(a[1]) || rt_val_is_memview(a[1]) ||
+                   rt_val_is_list(a[1]) || rt_val_is_tuple(a[1]) || rt_val_is_dict(a[1]) || rt_val_is_set(a[1])) {
             rt_fail("TypeError", "sep must be str or bytes.");
         } else {
             rt_fail_fmt("TypeError", "object of type '%s' has no len()", tag_name(a[1]));
         }
         bps = ba_int_arg(a[2]);
-    } else if (a[2].tag != RT_T_DUMMY) {
+    } else if (!rt_val_is_dummy(a[2])) {
         (void)ba_int_arg(a[2]);
     }
 
@@ -1276,13 +1277,13 @@ static const rt_sig ba_sig_pos1_kw4 = { .nposonly = 1, .nkwonly = 4, .kwhasdef =
 static const rt_sig ba_sig_pos1_kw5 = { .nposonly = 1, .nkwonly = 5, .kwhasdef = ba_kw5 };
 static const rt_sig ba_sig_regular = { .nposonly = 0 };
 
-static rt_val ba_def_crc32[1] = { { RT_T_INT, { .i = 0 } } };
-static rt_val ba_def_hex[2] = { { RT_T_DUMMY, { .i = 0 } }, { RT_T_INT, { .i = 1 } } };
-static rt_val ba_def_a2b_qp[1] = { { RT_T_BOOL, { .b = false } } };
+static rt_val ba_def_crc32[1] = { RT_VAL_INT_INIT(0) };
+static rt_val ba_def_hex[2] = { RT_VAL_DUMMY_INIT, RT_VAL_INT_INIT(1) };
+static rt_val ba_def_a2b_qp[1] = { RT_VAL_BOOL_INIT(false) };
 static rt_val ba_def_b2a_qp[3] = {
-    { RT_T_BOOL, { .b = false } },
-    { RT_T_BOOL, { .b = true } },
-    { RT_T_BOOL, { .b = false } },
+    RT_VAL_BOOL_INIT(false),
+    RT_VAL_BOOL_INIT(true),
+    RT_VAL_BOOL_INIT(false),
 };
 
 static const char *const ba_pn_a2b_uu[] = { "data" };

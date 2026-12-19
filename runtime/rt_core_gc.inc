@@ -77,7 +77,7 @@ static rt_val gc_mod_get_count(rt_val *a, int64_t n)
 static rt_val gc_mod_is_tracked(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "is_tracked() takes exactly one argument (%lld given)", (long long)n);
-    int t = a[0].tag;
+    int t = rt_val_tag(a[0]);
     return rt_val_bool(t == RT_T_LIST || t == RT_T_DICT || t == RT_T_SET || t == RT_T_TUPLE || t == RT_T_OBJ || t == RT_T_CLASS);
 }
 

@@ -49,7 +49,7 @@ static rt_ctx_obj *cv_new_context(rt_dict *from)
     c->entered = 0;
     if (from) {
         for (int64_t i = 0; i < from->nent; i++) {
-            if (from->ent[i].key.tag != RT_T_DUMMY) {
+            if (!rt_val_is_dummy(from->ent[i].key)) {
                 rt_dict_set(c->data, from->ent[i].key, from->ent[i].value);
             }
         }
@@ -75,9 +75,9 @@ static rt_val cv_missing_repr(rt_val *a, int64_t n)
 
 static rt_cvar_obj *cvar_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &cv_var_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &cv_var_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_contextvars.ContextVar' object", meth);
-    return (rt_cvar_obj *)a[0].v.o;
+    return (rt_cvar_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_str cvar_format_repr(const rt_cvar_obj *v)
@@ -103,10 +103,10 @@ static rt_val cvar_init(rt_val *a, int64_t n)
     /* rt_sig: self, name, *, default=<RT_T_DUMMY> */
     (void)n;
     rt_cvar_obj *v = cvar_self(a, 1, "__init__");
-    if (a[1].tag != RT_T_STR)
+    if (!rt_val_is_str(a[1]))
         rt_fail("TypeError", "context variable name must be a str");
-    v->name = *a[1].v.s;
-    if (a[2].tag != RT_T_DUMMY) {
+    v->name = *rt_val_str_ptr(a[1]);
+    if (!rt_val_is_dummy(a[2])) {
         v->default_val = a[2];
         v->has_default = 1;
     } else {
@@ -152,8 +152,8 @@ static rt_val cvar_set(rt_val *a, int64_t n)
 static rt_str tok_format_repr(const rt_tok_obj *tok)
 {
     char buf[320];
-    rt_str vr = (tok->var.tag == RT_T_OBJ && rt_class_is_subclass(tok->var.v.o->cls, &cv_var_class))
-        ? cvar_format_repr((const rt_cvar_obj *)tok->var.v.o)
+    rt_str vr = (rt_val_is_obj(tok->var) && rt_class_is_subclass(rt_val_obj_ptr(tok->var)->cls, &cv_var_class))
+        ? cvar_format_repr((const rt_cvar_obj *)rt_val_obj_ptr(tok->var))
         : rt_val_repr(tok->var);
     int len = snprintf(buf, sizeof buf, "<Token%s var=%.*s at %p>",
         tok->used ? " used" : "", (int)vr.len, vr.p ? vr.p : "", (const void *)tok);
@@ -166,9 +166,9 @@ static rt_val cvar_reset(rt_val *a, int64_t n)
 {
     (void)cvar_self(a, n, "reset");
     if (n != 2) rt_fail_fmt("TypeError", "reset() takes exactly one argument (%lld given)", (long long)(n - 1));
-    if (a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &cv_token_class))
+    if (!rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &cv_token_class))
         rt_fail_fmt("TypeError", "expected an instance of Token, got %s", tag_name(a[1]));
-    rt_tok_obj *tok = (rt_tok_obj *)a[1].v.o;
+    rt_tok_obj *tok = (rt_tok_obj *)rt_val_obj_ptr(a[1]);
     if (tok->used) {
         rt_str tr = tok_format_repr(tok);
         rt_fail_fmt("RuntimeError", "%.*s has already been used once", (int)tr.len, tr.p ? tr.p : "");
@@ -208,23 +208,23 @@ static rt_val tok_construct(rt_val *a, int64_t n)
 
 static rt_val tok_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &cv_token_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &cv_token_class))
         rt_fail("TypeError", "descriptor '__repr__' requires a '_contextvars.Token' object");
-    return rt_val_str(tok_format_repr((const rt_tok_obj *)a[0].v.o));
+    return rt_val_str(tok_format_repr((const rt_tok_obj *)rt_val_obj_ptr(a[0])));
 }
 
 /* ---------- Context ---------- */
 
 static rt_ctx_obj *ctx_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &cv_context_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &cv_context_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a '_contextvars.Context' object", meth);
-    return (rt_ctx_obj *)a[0].v.o;
+    return (rt_ctx_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static void ctx_check_key(rt_val k)
 {
-    if (k.tag != RT_T_OBJ || !rt_class_is_subclass(k.v.o->cls, &cv_var_class)) {
+    if (!rt_val_is_obj(k) || !rt_class_is_subclass(rt_val_obj_ptr(k)->cls, &cv_var_class)) {
         rt_str kr = rt_val_repr(k);
         rt_fail_fmt("TypeError", "a ContextVar key was expected, got %.*s", (int)kr.len, kr.p ? kr.p : "");
     }
@@ -253,8 +253,8 @@ static rt_val ctx_run(rt_val *a, int64_t n)
     rt_val pos_t = a[2];
     rt_val kw_d = a[3];
     rt_list *pos = rt_list_new();
-    if (pos_t.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < pos_t.v.t->len; i++) rt_list_append(pos, pos_t.v.t->items[i]);
+    if (rt_val_is_tuple(pos_t)) {
+        for (int64_t i = 0; i < rt_val_tuple_ptr(pos_t)->len; i++) rt_list_append(pos, rt_val_tuple_ptr(pos_t)->items[i]);
     }
     rt_ctx_obj *prev = cv_ensure_current();
     c->entered = 1;
@@ -262,7 +262,7 @@ static rt_val ctx_run(rt_val *a, int64_t n)
     rt_try t;
     rt_try_push(&t);
     if (RT_SETJMP(t.jb) == 0) {
-        rt_val res = rt_call_ex(fn, pos, kw_d.tag == RT_T_DICT ? kw_d.v.d : NULL);
+        rt_val res = rt_call_ex(fn, pos, rt_val_is_dict(kw_d) ? rt_val_dict_ptr(kw_d) : NULL);
         rt_try_pop(&t);
         c->entered = 0;
         cv_current_ctx = prev;
@@ -327,9 +327,9 @@ static rt_val ctx_items(rt_val *a, int64_t n) { return rt_dict_items(ctx_self(a,
 static rt_val ctx_eq(rt_val *a, int64_t n)
 {
     rt_ctx_obj *c = ctx_self(a, n, "__eq__");
-    if (n != 2 || a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &cv_context_class))
+    if (n != 2 || !rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &cv_context_class))
         return rt_not_implemented();
-    rt_ctx_obj *o = (rt_ctx_obj *)a[1].v.o;
+    rt_ctx_obj *o = (rt_ctx_obj *)rt_val_obj_ptr(a[1]);
     return rt_val_bool(rt_val_eq(rt_val_dict(c->data), rt_val_dict(o->data)));
 }
 

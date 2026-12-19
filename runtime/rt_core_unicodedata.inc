@@ -50,14 +50,14 @@ static uint32_t ud_arg_char1(const char *qual, const char *short_name, rt_val *a
 {
     if (n != 1)
         rt_fail_fmt("TypeError", "%s() takes exactly one argument (%lld given)", qual, (long long)n);
-    if (a[0].tag != RT_T_STR)
+    if (!rt_val_is_str(a[0]))
         rt_fail_fmt("TypeError", "%s() argument must be a unicode character, not %s", short_name, tag_name(a[0]));
-    int64_t slen = rt_str_len(*a[0].v.s);
+    int64_t slen = rt_str_len(*rt_val_str_ptr(a[0]));
     if (slen != 1)
         rt_fail_fmt("TypeError", "%s(): argument must be a unicode character, not a string of length %lld",
             short_name, (long long)slen);
     int k;
-    return u8_decode((const unsigned char *)a[0].v.s->p, &k);
+    return u8_decode((const unsigned char *)rt_val_str_ptr(a[0])->p, &k);
 }
 
 static uint32_t ud_arg_char_opt(const char *short_name, rt_val *a, int64_t n)
@@ -66,14 +66,14 @@ static uint32_t ud_arg_char_opt(const char *short_name, rt_val *a, int64_t n)
         rt_fail_fmt("TypeError", "%s expected at least 1 argument, got 0", short_name);
     if (n > 2)
         rt_fail_fmt("TypeError", "%s expected at most 2 arguments, got %lld", short_name, (long long)n);
-    if (a[0].tag != RT_T_STR)
+    if (!rt_val_is_str(a[0]))
         rt_fail_fmt("TypeError", "%s() argument 1 must be a unicode character, not %s", short_name, tag_name(a[0]));
-    int64_t slen = rt_str_len(*a[0].v.s);
+    int64_t slen = rt_str_len(*rt_val_str_ptr(a[0]));
     if (slen != 1)
         rt_fail_fmt("TypeError", "%s(): argument 1 must be a unicode character, not a string of length %lld",
             short_name, (long long)slen);
     int k;
-    return u8_decode((const unsigned char *)a[0].v.s->p, &k);
+    return u8_decode((const unsigned char *)rt_val_str_ptr(a[0])->p, &k);
 }
 
 /* ---------- Name encoding/decoding & lookup ---------- */
@@ -226,15 +226,15 @@ static rt_val ud_impl_lookup(const char *qual, int is_320, rt_val *a, int64_t n)
         rt_fail_fmt("TypeError", "%s() takes exactly one argument (%lld given)", qual, (long long)n);
     const char *src = NULL;
     int64_t slen = 0;
-    if (a[0].tag == RT_T_STR) {
-        src = a[0].v.s->p;
-        slen = a[0].v.s->len;
-    } else if (a[0].tag == RT_T_BYTES) {
-        src = (const char *)a[0].v.by->p;
-        slen = a[0].v.by->len;
-    } else if (a[0].tag == RT_T_MEMVIEW) {
+    if (rt_val_is_str(a[0])) {
+        src = rt_val_str_ptr(a[0])->p;
+        slen = rt_val_str_ptr(a[0])->len;
+    } else if (rt_val_is_bytes(a[0])) {
+        src = (const char *)rt_val_bytes_ptr(a[0])->p;
+        slen = rt_val_bytes_ptr(a[0])->len;
+    } else if (rt_val_is_memview(a[0])) {
         rt_fail("TypeError", "lookup() argument must be read-only bytes-like object, not memoryview");
-    } else if (a[0].tag == RT_T_BYTEARRAY) {
+    } else if (rt_val_is_bytearray(a[0])) {
         rt_fail("TypeError", "lookup() argument must be read-only bytes-like object, not bytearray");
     } else {
         rt_fail_fmt("TypeError", "a bytes-like object is required, not '%s'", tag_name(a[0]));
@@ -497,12 +497,12 @@ static rt_val ud_impl_normalize(const char *short_name, int is_320, rt_val *a, i
 {
     if (n != 2)
         rt_fail_fmt("TypeError", "%s expected 2 arguments, got %lld", short_name, (long long)n);
-    if (a[0].tag != RT_T_STR)
+    if (!rt_val_is_str(a[0]))
         rt_fail_fmt("TypeError", "%s() argument 1 must be str, not %s", short_name, tag_name(a[0]));
-    if (a[1].tag != RT_T_STR)
+    if (!rt_val_is_str(a[1]))
         rt_fail_fmt("TypeError", "%s() argument 2 must be str, not %s", short_name, tag_name(a[1]));
-    int mode = ud_parse_norm_form(*a[0].v.s);
-    rt_str s = *a[1].v.s;
+    int mode = ud_parse_norm_form(*rt_val_str_ptr(a[0]));
+    rt_str s = *rt_val_str_ptr(a[1]);
     if (s.len == 0 || ud_is_all_ascii(s)) return a[1];
 
     uint32_t stack_buf[128];
@@ -521,12 +521,12 @@ static rt_val ud_impl_is_normalized(const char *short_name, int is_320, rt_val *
 {
     if (n != 2)
         rt_fail_fmt("TypeError", "%s expected 2 arguments, got %lld", short_name, (long long)n);
-    if (a[0].tag != RT_T_STR)
+    if (!rt_val_is_str(a[0]))
         rt_fail_fmt("TypeError", "%s() argument 1 must be str, not %s", short_name, tag_name(a[0]));
-    if (a[1].tag != RT_T_STR)
+    if (!rt_val_is_str(a[1]))
         rt_fail_fmt("TypeError", "%s() argument 2 must be str, not %s", short_name, tag_name(a[1]));
-    int mode = ud_parse_norm_form(*a[0].v.s);
-    rt_str s = *a[1].v.s;
+    int mode = ud_parse_norm_form(*rt_val_str_ptr(a[0]));
+    rt_str s = *rt_val_str_ptr(a[1]);
     if (s.len == 0 || ud_is_all_ascii(s)) return rt_val_bool(true);
 
     uint32_t stack_buf[128];
@@ -655,9 +655,9 @@ static rt_val ud_mod_is_normalized(rt_val *a, int64_t n) { return ud_impl_is_nor
 
 static rt_ucd_obj *ud_ucd_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &ud_ucd_class))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &ud_ucd_class))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'unicodedata.UCD' object", meth);
-    return (rt_ucd_obj *)a[0].v.o;
+    return (rt_ucd_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val ud_ucd_construct(rt_val *a, int64_t n)

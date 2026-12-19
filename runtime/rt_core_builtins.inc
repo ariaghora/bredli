@@ -32,11 +32,11 @@ static rt_val bi_ord(rt_val *a, int64_t n)
 static rt_val bi_chr(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "chr() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&a[0], RT_T_INT);
-    if (a[0].tag != RT_T_INT && a[0].tag != RT_T_BOOL) {
+    if (rt_val_is_obj(a[0]) && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&a[0], RT_T_INT);
+    if (!rt_val_is_int(a[0]) && !rt_val_is_bool(a[0])) {
         rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(a[0]));
     }
-    return rt_val_str(rt_chr(a[0].v.i));
+    return rt_val_str(rt_chr(rt_val_i48(a[0])));
 }
 
 static rt_val bi_all(rt_val *a, int64_t n)
@@ -124,10 +124,10 @@ static rt_class wr_ref_class;
 
 static rt_weakref_obj *wr_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &wr_ref_class)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &wr_ref_class)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'weakref.ReferenceType' object", meth);
     }
-    return (rt_weakref_obj *)a[0].v.o;
+    return (rt_weakref_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val wr_init(rt_val *a, int64_t n)
@@ -136,7 +136,7 @@ static rt_val wr_init(rt_val *a, int64_t n)
     if (n < 2) rt_fail("TypeError", "__new__() missing required argument 'object' (pos 1)");
     if (n > 3) rt_fail_fmt("TypeError", "__init__() takes at most 2 arguments (%lld given)", (long long)(n - 1));
     rt_val o = a[1];
-    if (o.tag != RT_T_OBJ && o.tag != RT_T_FUNC && o.tag != RT_T_BOUND && o.tag != RT_T_CLASS && o.tag != RT_T_SET) {
+    if (!rt_val_is_obj(o) && !rt_val_is_func(o) && !rt_val_is_bound(o) && !rt_val_is_class(o) && !rt_val_is_set(o)) {
         rt_fail_fmt("TypeError", "cannot create weak reference to '%s' object", tag_name(o));
     }
     s->referent = o;
@@ -163,8 +163,8 @@ static rt_val wr_eq(rt_val *a, int64_t n)
 {
     rt_weakref_obj *s = wr_self(a, n, "__eq__");
     if (n != 2) rt_fail_fmt("TypeError", "expected 1 argument, got %lld", (long long)(n - 1));
-    if (a[1].tag != RT_T_OBJ || !rt_class_is_subclass(a[1].v.o->cls, &wr_ref_class)) return rt_not_implemented();
-    rt_weakref_obj *o = (rt_weakref_obj *)a[1].v.o;
+    if (!rt_val_is_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, &wr_ref_class)) return rt_not_implemented();
+    rt_weakref_obj *o = (rt_weakref_obj *)rt_val_obj_ptr(a[1]);
     return rt_val_bool(rt_val_eq(s->referent, o->referent));
 }
 
@@ -182,11 +182,11 @@ SYS_FUNC(wrf_eq, wr_eq, "ref.__eq__");
 SYS_FUNC(wrf_ne, wr_ne, "ref.__ne__");
 
 static rt_slot wr_slots[] = {
-    { .name = "__init__", .fn = { RT_T_FUNC, { .fn = &wrf_init } }, .set = 1 },
-    { .name = "__call__", .fn = { RT_T_FUNC, { .fn = &wrf_call } }, .set = 1 },
-    { .name = "__hash__", .fn = { RT_T_FUNC, { .fn = &wrf_hash } }, .set = 1 },
-    { .name = "__eq__", .fn = { RT_T_FUNC, { .fn = &wrf_eq } }, .set = 1 },
-    { .name = "__ne__", .fn = { RT_T_FUNC, { .fn = &wrf_ne } }, .set = 1 },
+    RT_SLOT_FN("__init__", wrf_init),
+    RT_SLOT_FN("__call__", wrf_call),
+    RT_SLOT_FN("__hash__", wrf_hash),
+    RT_SLOT_FN("__eq__", wrf_eq),
+    RT_SLOT_FN("__ne__", wrf_ne),
 };
 
 static rt_class wr_ref_class = { .name = "ReferenceType", .slots = wr_slots, .nslots = 5, .size = sizeof(rt_weakref_obj) };

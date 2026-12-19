@@ -22,16 +22,16 @@ static rt_class ty_lazyimp_cls = { .name = "lazy_import", .ready = RT_CLS_BUILTI
 
 static ty_mp_obj *ty_mp_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &ty_mp_cls))
+    if (n < 1 || !rt_val_is_obj(a[0]) || !rt_class_is_subclass(rt_val_obj_ptr(a[0])->cls, &ty_mp_cls))
         rt_fail_fmt("TypeError", "descriptor '%s' requires a 'mappingproxy' object", meth);
-    return (ty_mp_obj *)a[0].v.o;
+    return (ty_mp_obj *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val ty_mp_construct(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "mappingproxy() takes exactly 1 argument (%lld given)", (long long)n);
     rt_val m = a[0];
-    if (m.tag != RT_T_DICT && m.tag != RT_T_OBJ)
+    if (!rt_val_is_dict(m) && !rt_val_is_obj(m))
         rt_fail_fmt("TypeError", "mappingproxy() argument must be a mapping, not %s", tag_name(m));
     ty_mp_obj *o = (ty_mp_obj *)rt_obj_new(&ty_mp_cls, sizeof *o);
     o->mapping = m;
@@ -83,8 +83,8 @@ static rt_val ty_mp_eq(rt_val *a, int64_t n)
     ty_mp_obj *o = ty_mp_self(a, n, "__eq__");
     if (n != 2) return rt_not_implemented();
     rt_val other = a[1];
-    if (other.tag == RT_T_OBJ && rt_class_is_subclass(other.v.o->cls, &ty_mp_cls))
-        other = ((ty_mp_obj *)other.v.o)->mapping;
+    if (rt_val_is_obj(other) && rt_class_is_subclass(rt_val_obj_ptr(other)->cls, &ty_mp_cls))
+        other = ((ty_mp_obj *)rt_val_obj_ptr(other))->mapping;
     return rt_val_bool(rt_val_eq(o->mapping, other));
 }
 
@@ -99,7 +99,7 @@ static rt_dict *ty_dict_copy(const rt_dict *src)
 {
     rt_dict *d = rt_dict_new();
     for (int64_t i = 0; i < src->nent; i++) {
-        if (src->ent[i].key.tag == RT_T_DUMMY) continue;
+        if (rt_val_is_dummy(src->ent[i].key)) continue;
         rt_dict_set(d, src->ent[i].key, src->ent[i].value);
     }
     return d;
@@ -125,9 +125,9 @@ static rt_val ty_mp_get(rt_val *a, int64_t n)
     ty_mp_obj *o = ty_mp_self(a, n, "get");
     if (n < 2 || n > 3) rt_fail("TypeError", "get expected at least 1 argument");
     rt_val dflt = n == 3 ? a[2] : rt_val_none();
-    if (o->mapping.tag == RT_T_DICT) {
+    if (rt_val_is_dict(o->mapping)) {
         rt_val out;
-        return rt_dict_lookup(o->mapping.v.d, a[1], &out) ? out : dflt;
+        return rt_dict_lookup(rt_val_dict_ptr(o->mapping), a[1], &out) ? out : dflt;
     }
     rt_val gargs[2] = { a[1], dflt };
     return rt_val_call_method(o->mapping, "get", gargs, 2);
@@ -136,28 +136,28 @@ static rt_val ty_mp_get(rt_val *a, int64_t n)
 static rt_val ty_mp_keys(rt_val *a, int64_t n)
 {
     ty_mp_obj *o = ty_mp_self(a, n, "keys");
-    if (o->mapping.tag == RT_T_DICT) return rt_dict_keys(o->mapping.v.d);
+    if (rt_val_is_dict(o->mapping)) return rt_dict_keys(rt_val_dict_ptr(o->mapping));
     return rt_val_call_method(o->mapping, "keys", NULL, 0);
 }
 
 static rt_val ty_mp_values(rt_val *a, int64_t n)
 {
     ty_mp_obj *o = ty_mp_self(a, n, "values");
-    if (o->mapping.tag == RT_T_DICT) return rt_dict_values(o->mapping.v.d);
+    if (rt_val_is_dict(o->mapping)) return rt_dict_values(rt_val_dict_ptr(o->mapping));
     return rt_val_call_method(o->mapping, "values", NULL, 0);
 }
 
 static rt_val ty_mp_items(rt_val *a, int64_t n)
 {
     ty_mp_obj *o = ty_mp_self(a, n, "items");
-    if (o->mapping.tag == RT_T_DICT) return rt_dict_items(o->mapping.v.d);
+    if (rt_val_is_dict(o->mapping)) return rt_dict_items(rt_val_dict_ptr(o->mapping));
     return rt_val_call_method(o->mapping, "items", NULL, 0);
 }
 
 static rt_val ty_mp_copy(rt_val *a, int64_t n)
 {
     ty_mp_obj *o = ty_mp_self(a, n, "copy");
-    if (o->mapping.tag == RT_T_DICT) return rt_val_dict(ty_dict_copy(o->mapping.v.d));
+    if (rt_val_is_dict(o->mapping)) return rt_val_dict(ty_dict_copy(rt_val_dict_ptr(o->mapping)));
     return rt_val_call_method(o->mapping, "copy", NULL, 0);
 }
 
@@ -166,13 +166,13 @@ static rt_val ty_mp_or(rt_val *a, int64_t n)
     ty_mp_obj *o = ty_mp_self(a, n, "__or__");
     if (n != 2) return rt_not_implemented();
     rt_val other = a[1];
-    if (other.tag == RT_T_OBJ && rt_class_is_subclass(other.v.o->cls, &ty_mp_cls))
-        other = ((ty_mp_obj *)other.v.o)->mapping;
-    if (o->mapping.tag == RT_T_DICT && other.tag == RT_T_DICT) {
-        rt_dict *d = ty_dict_copy(o->mapping.v.d);
-        for (int64_t i = 0; i < other.v.d->nent; i++) {
-            if (other.v.d->ent[i].key.tag == RT_T_DUMMY) continue;
-            rt_dict_set(d, other.v.d->ent[i].key, other.v.d->ent[i].value);
+    if (rt_val_is_obj(other) && rt_class_is_subclass(rt_val_obj_ptr(other)->cls, &ty_mp_cls))
+        other = ((ty_mp_obj *)rt_val_obj_ptr(other))->mapping;
+    if (rt_val_is_dict(o->mapping) && rt_val_is_dict(other)) {
+        rt_dict *d = ty_dict_copy(rt_val_dict_ptr(o->mapping));
+        for (int64_t i = 0; i < rt_val_dict_ptr(other)->nent; i++) {
+            if (rt_val_is_dummy(rt_val_dict_ptr(other)->ent[i].key)) continue;
+            rt_dict_set(d, rt_val_dict_ptr(other)->ent[i].key, rt_val_dict_ptr(other)->ent[i].value);
         }
         return rt_val_dict(d);
     }
@@ -183,11 +183,11 @@ static rt_val ty_mp_ror(rt_val *a, int64_t n)
 {
     ty_mp_obj *o = ty_mp_self(a, n, "__ror__");
     if (n != 2) return rt_not_implemented();
-    if (a[1].tag == RT_T_DICT && o->mapping.tag == RT_T_DICT) {
-        rt_dict *d = ty_dict_copy(a[1].v.d);
-        for (int64_t i = 0; i < o->mapping.v.d->nent; i++) {
-            if (o->mapping.v.d->ent[i].key.tag == RT_T_DUMMY) continue;
-            rt_dict_set(d, o->mapping.v.d->ent[i].key, o->mapping.v.d->ent[i].value);
+    if (rt_val_is_dict(a[1]) && rt_val_is_dict(o->mapping)) {
+        rt_dict *d = ty_dict_copy(rt_val_dict_ptr(a[1]));
+        for (int64_t i = 0; i < rt_val_dict_ptr(o->mapping)->nent; i++) {
+            if (rt_val_is_dummy(rt_val_dict_ptr(o->mapping)->ent[i].key)) continue;
+            rt_dict_set(d, rt_val_dict_ptr(o->mapping)->ent[i].key, rt_val_dict_ptr(o->mapping)->ent[i].value);
         }
         return rt_val_dict(d);
     }
@@ -213,8 +213,8 @@ static rt_class ty_mp_cls = {
 
 static rt_val ty_ns_repr(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ) return cstr_val("namespace()");
-    rt_obj *o = a[0].v.o;
+    if (n < 1 || !rt_val_is_obj(a[0])) return cstr_val("namespace()");
+    rt_obj *o = rt_val_obj_ptr(a[0]);
     rt_str out = rt_str_concat((rt_str){ o->cls->name, (int64_t)strlen(o->cls->name) }, RT_STR("("));
     const ntab *t = (const ntab *)o->extra;
     bool first = true;
@@ -234,14 +234,14 @@ static rt_val ty_ns_repr(rt_val *a, int64_t n)
 
 static rt_val ty_ns_init(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "namespace.__init__() requires a namespace object");
+    if (n < 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "namespace.__init__() requires a namespace object");
     rt_val self = a[0];
-    if (n >= 2 && a[1].tag == RT_T_DICT) {
-        rt_dict *d = a[1].v.d;
+    if (n >= 2 && rt_val_is_dict(a[1])) {
+        rt_dict *d = rt_val_dict_ptr(a[1]);
         for (int64_t i = 0; i < d->nent; i++) {
-            if (d->ent[i].key.tag == RT_T_DUMMY) continue;
-            if (d->ent[i].key.tag != RT_T_STR) rt_fail("TypeError", "keywords must be strings");
-            rt_val_setattr(self, rt_name_intern(*d->ent[i].key.v.s), d->ent[i].value);
+            if (rt_val_is_dummy(d->ent[i].key)) continue;
+            if (!rt_val_is_str(d->ent[i].key)) rt_fail("TypeError", "keywords must be strings");
+            rt_val_setattr(self, rt_name_intern(*rt_val_str_ptr(d->ent[i].key)), d->ent[i].value);
         }
     }
     return rt_val_none();
@@ -253,10 +253,10 @@ static rt_val *ty_ns_init_bind(const rt_func *fn, rt_val *pos, int64_t npos, con
     if (npos < 1 || npos > 2) rt_fail_fmt("TypeError", "SimpleNamespace expected at most 1 argument, got %lld", (long long)(npos - 1));
     rt_dict *kw = rt_dict_new();
     if (npos == 2) {
-        if (pos[1].tag == RT_T_DICT) {
-            for (int64_t i = 0; i < pos[1].v.d->nent; i++) {
-                if (pos[1].v.d->ent[i].key.tag == RT_T_DUMMY) continue;
-                rt_dict_set(kw, pos[1].v.d->ent[i].key, pos[1].v.d->ent[i].value);
+        if (rt_val_is_dict(pos[1])) {
+            for (int64_t i = 0; i < rt_val_dict_ptr(pos[1])->nent; i++) {
+                if (rt_val_is_dummy(rt_val_dict_ptr(pos[1])->ent[i].key)) continue;
+                rt_dict_set(kw, rt_val_dict_ptr(pos[1])->ent[i].key, rt_val_dict_ptr(pos[1])->ent[i].value);
             }
         } else {
             rt_iter it = rt_val_iter(pos[1]);

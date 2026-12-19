@@ -462,8 +462,8 @@ static rt_str fs_format_complex(const rt_complex *z, rt_str spec)
 
 static void fs_format_int(rt_val val, const fs_spec *f)
 {
-    bool big = val.tag == RT_T_BIG;
-    rt_int v = big ? 0 : val.v.i;
+    bool big = rt_val_is_big(val);
+    rt_int v = big ? 0 : rt_val_i48(val);
     if (f->precision != -1) rt_fail("ValueError", "Precision not allowed in integer format specifier");
     if (f->no_neg_0) rt_fail("ValueError", "Negative zero coercion (z) not allowed in integer format specifier");
     if (f->type == 'c') {
@@ -488,7 +488,7 @@ static void fs_format_int(rt_val val, const fs_spec *f)
         rt_str bs = base == 10 ? rt_big_to_str(val) : rt_big_to_pow2(val, base == 2 ? 1 : (base == 8 ? 3 : 4), f->type == 'X');
         const char *bp = bs.p;
         int64_t bn = bs.len;
-        bool bneg = val.v.bg->neg != 0;                                 /* rt_big_to_pow2 gives no sign, rt_big_to_str gives one */
+        bool bneg = rt_val_big_ptr(val)->neg != 0;                                 /* rt_big_to_pow2 gives no sign, rt_big_to_str gives one */
         if (bn > 0 && bp[0] == '-') { bp++; bn--; }
         fs_write_number(f, bneg ? '-' : 0, prefix, (f->alternate && base != 10) ? 2 : 0, bp, bn, false, NULL, 0, 0);
         return;
@@ -511,7 +511,7 @@ static rt_str fs_int_dispatch(rt_val v, rt_str spec, const char *tname)
         fs_format_int(v, &f);
         break;
     case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case '%':
-        fs_format_float(v.tag == RT_T_BIG ? rt_big_to_double(v) : (double)v.v.i, &f);
+        fs_format_float(rt_val_is_big(v) ? rt_big_to_double(v) : (double)rt_val_i48(v), &f);
         break;
     default:
         fs_unknown_type(f.type, tname);
@@ -758,29 +758,29 @@ rt_str rt_str_fmt_method(rt_str tmpl, rt_val *args, int64_t nargs, const char *c
  * __format__; everything else takes the empty spec only (object.__format__ is str(v)). */
 rt_str rt_val_format(rt_val v, rt_str spec)
 {
-    switch (v.tag) {
+    switch (rt_val_tag(v)) {
     case RT_T_INT:
     case RT_T_BIG:
         return rt_fmt_int(v, spec);
     case RT_T_BOOL:
-        if (spec.len == 0) return rt_bool_to_str(v.v.i != 0);
+        if (spec.len == 0) return rt_bool_to_str(rt_val_i48(v) != 0);
         return fs_int_dispatch(v, spec, "bool");
     case RT_T_FLOAT:
-        return rt_fmt_float(v.v.f, spec);
+        return rt_fmt_float(rt_val_flt(v), spec);
     case RT_T_COMPLEX:
         if (spec.len == 0) return rt_val_to_str(v);
-        return fs_format_complex(v.v.cx, spec);
+        return fs_format_complex(rt_val_complex_ptr(v), spec);
     case RT_T_STR:
-        return rt_fmt_str(*v.v.s, spec);
+        return rt_fmt_str(*rt_val_str_ptr(v), spec);
     case RT_T_OBJ: {
         rt_val arg = rt_val_str(spec);
         rt_val r;
         if (rt_obj_special_nm(v, rt_wk(RT_WK_FORMAT), &arg, 1, &r)) {
-            if (r.tag != RT_T_STR) {
+            if (!rt_val_is_str(r)) {
                 rt_str tn = rt_val_type_name(r);
                 rt_fail_fmt("TypeError", "__format__ must return a str, not %.*s", (int)tn.len, tn.p);
             }
-            return *r.v.s;
+            return *rt_val_str_ptr(r);
         }
         break;
     }
@@ -788,7 +788,7 @@ rt_str rt_val_format(rt_val v, rt_str spec)
         break;
     }
     if (spec.len == 0) return rt_val_to_str(v);
-    if (v.tag == RT_T_OBJ && rt_cls_ops) { rt_val pv = rt_cls_ops->pl_self(v); if (pv.tag != RT_T_OBJ) return rt_val_format(pv, spec); }      /* an instance of a class deriving from int, float, str ... formats as its value */
+    if (rt_val_is_obj(v) && rt_cls_ops) { rt_val pv = rt_cls_ops->pl_self(v); if (!rt_val_is_obj(pv)) return rt_val_format(pv, spec); }      /* an instance of a class deriving from int, float, str ... formats as its value */
     rt_str tn = rt_val_type_name(v);
     fs_fail_text("TypeError", "unsupported format string passed to ", tn, ".__format__");
 }

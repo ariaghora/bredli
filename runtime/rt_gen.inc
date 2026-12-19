@@ -26,8 +26,8 @@ static rt_val gen_stop_exc(rt_val value)
 {
     rt_val args[1];
     args[0] = value;
-    rt_val e = rt_exc_make(&rt_exc_StopIteration, value.tag == RT_T_NONE ? 0 : 1, args);
-    ntab_put((ntab **)&e.v.o->extra, gen_value_name(), value);
+    rt_val e = rt_exc_make(&rt_exc_StopIteration, rt_val_is_none(value) ? 0 : 1, args);
+    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, gen_value_name(), value);
     return e;
 }
 
@@ -36,10 +36,10 @@ static _Noreturn void gen_raise_stop(rt_val value) { rt_raise_val(gen_stop_exc(v
 /* the value a StopIteration carries: .value, else args[0], else None */
 static rt_val gen_stop_value(rt_val exc)
 {
-    const ntab_ent *x = ntab_find((const ntab *)exc.v.o->extra, gen_value_name());
+    const ntab_ent *x = ntab_find((const ntab *)rt_val_obj_ptr(exc)->extra, gen_value_name());
     if (x) return x->v;
-    rt_val args = ((struct rt_exc *)exc.v.o)->args;
-    if (args.tag == RT_T_TUPLE && args.v.t->len > 0) return args.v.t->items[0];
+    rt_val args = ((struct rt_exc *)rt_val_obj_ptr(exc))->args;
+    if (rt_val_is_tuple(args) && rt_val_tuple_ptr(args)->len > 0) return rt_val_tuple_ptr(args)->items[0];
     return rt_val_none();
 }
 
@@ -53,10 +53,10 @@ static const char *gen_kind(const rt_gen *g)
 
 static rt_gen *gen_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !gen_is(a[0].v.o->cls)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !gen_is(rt_val_obj_ptr(a[0])->cls)) {
         rt_fail_fmt("TypeError", "descriptor '%s' for 'generator' objects doesn't apply to a '%s' object", meth, n < 1 ? "?" : tag_name(a[0]));
     }
-    return (rt_gen *)a[0].v.o;
+    return (rt_gen *)rt_val_obj_ptr(a[0]);
 }
 
 void rt_gen_init(rt_gen *g, int (*resume)(rt_gen *, int, rt_val, rt_val *), const char *name)
@@ -127,7 +127,7 @@ static bool gen_step(rt_gen *g, int mode, rt_val sent, rt_val *out)
         return false;
     }
     if (g->state == GEN_CREATED) {
-        if (mode == RT_GEN_SEND && sent.tag != RT_T_NONE) rt_fail_fmt("TypeError", "can't send non-None value to a just-started %s", gen_kind(g));
+        if (mode == RT_GEN_SEND && !rt_val_is_none(sent)) rt_fail_fmt("TypeError", "can't send non-None value to a just-started %s", gen_kind(g));
         if (mode != RT_GEN_SEND) {
             g->state = GEN_DONE;
             if (mode == RT_GEN_THROW) rt_raise_val(sent);
@@ -181,16 +181,16 @@ static rt_val gen_send_slot(rt_val *a, int64_t n)
 static rt_val gen_throw_exc(rt_val *a, int64_t n)
 {
     rt_val e = a[1];
-    if (e.tag == RT_T_CLASS) {
+    if (rt_val_is_class(e)) {
         rt_val args[1];
         int64_t k = 0;
-        if (n >= 3 && a[2].tag != RT_T_NONE) {
-            if (a[2].tag == RT_T_TUPLE) return rt_val_call(e, a[2].v.t->items, a[2].v.t->len);
+        if (n >= 3 && !rt_val_is_none(a[2])) {
+            if (rt_val_is_tuple(a[2])) return rt_val_call(e, rt_val_tuple_ptr(a[2])->items, rt_val_tuple_ptr(a[2])->len);
             args[k++] = a[2];
         }
         return rt_val_call(e, args, k);
     }
-    if (n >= 3 && a[2].tag != RT_T_NONE && a[2].tag != RT_T_OBJ) rt_fail("TypeError", "instance exception may not have a separate value");
+    if (n >= 3 && !rt_val_is_none(a[2]) && !rt_val_is_obj(a[2])) rt_fail("TypeError", "instance exception may not have a separate value");
     return e;
 }
 
@@ -199,7 +199,7 @@ static rt_val gen_throw_slot(rt_val *a, int64_t n)
     rt_gen *g = gen_self(a, n, "throw");
     if (n < 2 || n > 4) rt_fail_fmt("TypeError", "throw expected at most 3 arguments, got %d", (int)(n - 1));
     rt_val e = gen_throw_exc(a, n);
-    if (e.tag != RT_T_OBJ || !rt_class_is_subclass(e.v.o->cls, &rt_exc_BaseException)) {
+    if (!rt_val_is_obj(e) || !rt_class_is_subclass(rt_val_obj_ptr(e)->cls, &rt_exc_BaseException)) {
         rt_fail("TypeError", "exceptions must be classes or instances deriving from BaseException, not object");
     }
     rt_val out;
@@ -216,7 +216,7 @@ static rt_val gen_close_slot(rt_val *a, int64_t n)
 
 static rt_val gen_iter_slot(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ) rt_fail("TypeError", "__iter__() takes no arguments");
+    if (n != 1 || !rt_val_is_obj(a[0])) rt_fail("TypeError", "__iter__() takes no arguments");
     return a[0];
 }
 
@@ -279,10 +279,10 @@ bool rt_gen_yield_from(rt_iter *it, int mode, rt_val sent, rt_val *out)
     }
     if (g) return gen_step(g, RT_GEN_SEND, sent, out);
     if (is_obj) {
-        if (sent.tag == RT_T_NONE) return gen_call_stop(recv, "__next__", NULL, 0, out);
+        if (rt_val_is_none(sent)) return gen_call_stop(recv, "__next__", NULL, 0, out);
         return gen_call_stop(recv, "send", &sent, 1, out);
     }
-    if (sent.tag != RT_T_NONE) rt_fail_fmt("AttributeError", "'%s' object has no attribute 'send'", "iterator");
+    if (!rt_val_is_none(sent)) rt_fail_fmt("AttributeError", "'%s' object has no attribute 'send'", "iterator");
     return rt_iter_next(it, out) != 0;
 }
 
@@ -307,10 +307,10 @@ static bool iw_is(const rt_class *c)
 
 static rt_iterwrap *iw_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || !iw_is(a[0].v.o->cls)) {
+    if (n < 1 || !rt_val_is_obj(a[0]) || !iw_is(rt_val_obj_ptr(a[0])->cls)) {
         rt_fail_fmt("TypeError", "descriptor '%s' requires an iterator object", meth);
     }
-    return (rt_iterwrap *)a[0].v.o;
+    return (rt_iterwrap *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val iw_next(rt_val *a, int64_t n)
@@ -346,8 +346,8 @@ static rt_val iw_repr(rt_val *a, int64_t n)
 static rt_func iwf_next = { .fn = iw_next, .name = "iterator.__next__", .nparams = -1 };
 static rt_func iwf_iter = { .fn = gen_iter_slot, .name = "iterator.__iter__", .nparams = -1 };
 static rt_func iwf_repr = { .fn = iw_repr, .name = "iterator.__repr__", .nparams = -1 };
-#define IW_SLOTS(var) static rt_slot var[] = { { .name = "__iter__", .fn = { RT_T_FUNC, { .fn = &iwf_iter } }, .set = 1 }, \
-    { .name = "__next__", .fn = { RT_T_FUNC, { .fn = &iwf_next } }, .set = 1 }, { .name = "__repr__", .fn = { RT_T_FUNC, { .fn = &iwf_repr } }, .set = 1 } }
+#define IW_SLOTS(var) static rt_slot var[] = { RT_SLOT_FN("__iter__", iwf_iter), \
+    RT_SLOT_FN("__next__", iwf_next), RT_SLOT_FN("__repr__", iwf_repr) }
 IW_SLOTS(iw_slots_list); IW_SLOTS(iw_slots_tuple); IW_SLOTS(iw_slots_str); IW_SLOTS(iw_slots_dict); IW_SLOTS(iw_slots_set);
 IW_SLOTS(iw_slots_range); IW_SLOTS(iw_slots_generic); IW_SLOTS(iw_slots_call);
 IW_SLOTS(iw_slots_enum); IW_SLOTS(iw_slots_zip); IW_SLOTS(iw_slots_rev);
@@ -378,15 +378,15 @@ rt_val rt_iter_builtin(rt_val x, int has_sentinel, rt_val sentinel)
     iw_init();
     if (has_sentinel) {
         rt_val f;
-        if (x.tag != RT_T_FUNC && x.tag != RT_T_BOUND && x.tag != RT_T_CLASS && !(x.tag == RT_T_OBJ && attr_lookup(x, rt_name_c("__call__"), &f))) rt_fail("TypeError", "iter(v, w): v must be callable");
+        if (!rt_val_is_func(x) && !rt_val_is_bound(x) && !rt_val_is_class(x) && !(rt_val_is_obj(x) && attr_lookup(x, rt_name_c("__call__"), &f))) rt_fail("TypeError", "iter(v, w): v must be callable");
         rt_iterwrap *w = (rt_iterwrap *)rt_obj_new(&iw_cls_call, sizeof(rt_iterwrap));
         w->callable = x;
         w->sentinel = sentinel;
         w->mode = 1;
         return rt_val_obj(&w->base);
     }
-    if (x.tag == RT_T_OBJ || x.tag == RT_T_CLASS) {
-        if (x.tag == RT_T_OBJ && (x.v.o->cls == &rt_gen_class || iw_is(x.v.o->cls))) return x;
+    if (rt_val_is_obj(x) || rt_val_is_class(x)) {
+        if (rt_val_is_obj(x) && (rt_val_obj_ptr(x)->cls == &rt_gen_class || iw_is(rt_val_obj_ptr(x)->cls))) return x;
         rt_iter it = rt_obj_iter(x);
         if (it.kind == RT_IT_OBJ) return rt_val_obj(it.u.o);
         rt_iterwrap *pw = (rt_iterwrap *)rt_obj_new(&iw_cls_generic, sizeof(rt_iterwrap));      /* an instance of a class deriving from list, dict ...: its own value's iterator */
@@ -394,13 +394,13 @@ rt_val rt_iter_builtin(rt_val x, int has_sentinel, rt_val sentinel)
         return rt_val_obj(&pw->base);
     }
     rt_class *c = &iw_cls_generic;
-    switch (x.tag) {
+    switch (rt_val_tag(x)) {
     case RT_T_LIST: c = &iw_cls_list; break;
     case RT_T_TUPLE: c = &iw_cls_tuple; break;
     case RT_T_STR: c = &iw_cls_str; break;
     case RT_T_DICT: c = &iw_cls_dict; break;
     case RT_T_SET: c = &iw_cls_set; break;
-    case RT_T_RANGE: c = x.v.r->big ? &iw_cls_longrange : &iw_cls_range; break;
+    case RT_T_RANGE: c = rt_val_range_ptr(x)->big ? &iw_cls_longrange : &iw_cls_range; break;
     default: break;
     }
     rt_iter it = rt_val_iter(x);
@@ -422,8 +422,8 @@ static rt_val rt_zip_call(rt_val *a, int64_t n)
 {
     /* rt_sig: nparams=0, nkwonly=1 (strict), varargs=1 (*iterables) -> a[0]=strict, a[1]=iterables tuple */
     (void)n;
-    rt_bool strict = (a[0].tag != RT_T_DUMMY) ? rt_val_truthy(a[0]) : false;
-    rt_tuple *its_t = a[1].v.t;
+    rt_bool strict = (!rt_val_is_dummy(a[0])) ? rt_val_truthy(a[0]) : false;
+    rt_tuple *its_t = rt_val_tuple_ptr(a[1]);
     rt_iter *subs = its_t->len > 0 ? (rt_iter *)rt_alloc((size_t)its_t->len * sizeof(rt_iter)) : NULL;
     for (int64_t i = 0; i < its_t->len; i++) subs[i] = rt_val_iter(its_t->items[i]);
     return rt_iter_wrap(rt_iter_zip(its_t->len, subs, strict), 1);
@@ -446,12 +446,12 @@ rt_val rt_with_enter(rt_val mgr)
     if (!en) { en = rt_name_c("__enter__"); xn = rt_name_c("__exit__"); }
     rt_val ef, xf;
     bool ebind = false, xbind = false;
-    bool has_e = mgr.tag == RT_T_OBJ && obj_find(mgr, en, &ef, &ebind);
-    bool has_x = mgr.tag == RT_T_OBJ && obj_find(mgr, xn, &xf, &xbind);
+    bool has_e = rt_val_is_obj(mgr) && obj_find(mgr, en, &ef, &ebind);
+    bool has_x = rt_val_is_obj(mgr) && obj_find(mgr, xn, &xf, &xbind);
     if (!has_x) rt_fail_fmt("TypeError", "'%s' object does not support the context manager protocol (missed __exit__ method)", tag_name(mgr));
     if (!has_e) rt_fail_fmt("TypeError", "'%s' object does not support the context manager protocol (missed __enter__ method)", tag_name(mgr));
-    if (!(mgr.v.o->cls->ready & RT_CLS_HAS_GETATTRIBUTE) && ef.tag == RT_T_FUNC) {
-        if (ebind && !(ef.v.fn->has_env & RT_FUNC_NOBIND)) return call_self(ef, mgr, NULL, 0);
+    if (!(rt_val_obj_ptr(mgr)->cls->ready & RT_CLS_HAS_GETATTRIBUTE) && rt_val_is_func(ef)) {
+        if (ebind && !(rt_val_func_ptr(ef)->has_env & RT_FUNC_NOBIND)) return call_self(ef, mgr, NULL, 0);
         return rt_val_call(ef, NULL, 0);
     }
     return rt_obj_call_method(mgr, en, NULL, 0);
@@ -484,12 +484,12 @@ rt_val rt_with_exit_none(rt_val mgr)
 rt_val rt_next_builtin(rt_val it, int has_default, rt_val dflt)
 {
     rt_val f;
-    if (it.tag != RT_T_OBJ || !mro_method(it.v.o->cls, rt_wk(RT_WK_NEXT), &f)) {
+    if (!rt_val_is_obj(it) || !mro_method(rt_val_obj_ptr(it)->cls, rt_wk(RT_WK_NEXT), &f)) {
         rt_fail_fmt("TypeError", "'%s' object is not an iterator", tag_name(it));
     }
     rt_val out;
-    if (it.v.o->cls == &rt_gen_class) {
-        if (gen_step((rt_gen *)it.v.o, RT_GEN_SEND, rt_val_none(), &out)) return out;
+    if (rt_val_obj_ptr(it)->cls == &rt_gen_class) {
+        if (gen_step((rt_gen *)rt_val_obj_ptr(it), RT_GEN_SEND, rt_val_none(), &out)) return out;
         if (has_default) return dflt;
         gen_raise_stop(out);
     }
@@ -532,9 +532,9 @@ static rt_class gen_frame_class = { .name = "frame", .size = sizeof(rt_obj) };
 
 static rt_coro_wrap *cw_self(rt_val *a, int64_t n, const char *meth)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &coro_wrap_class)
+    if (n < 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &coro_wrap_class)
         rt_fail_fmt("TypeError", "descriptor '%s' for 'coroutine_wrapper' objects doesn't apply to a '%s' object", meth, n < 1 ? "?" : tag_name(a[0]));
-    return (rt_coro_wrap *)a[0].v.o;
+    return (rt_coro_wrap *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val cw_next_slot(rt_val *a, int64_t n)
@@ -559,7 +559,7 @@ static rt_val cw_throw_slot(rt_val *a, int64_t n)
     rt_coro_wrap *w = cw_self(a, n, "throw");
     if (n < 2 || n > 4) rt_fail_fmt("TypeError", "throw expected at most 3 arguments, got %d", (int)(n - 1));
     rt_val e = gen_throw_exc(a, n);
-    if (e.tag != RT_T_OBJ || !rt_class_is_subclass(e.v.o->cls, &rt_exc_BaseException)) {
+    if (!rt_val_is_obj(e) || !rt_class_is_subclass(rt_val_obj_ptr(e)->cls, &rt_exc_BaseException)) {
         rt_fail("TypeError", "exceptions must be classes or instances deriving from BaseException, not object");
     }
     rt_val out;
@@ -576,10 +576,10 @@ static rt_val cw_close_slot(rt_val *a, int64_t n)
 
 static rt_val coro_await_slot(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &rt_coro_class)
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &rt_coro_class)
         rt_fail("TypeError", "descriptor '__await__' requires a 'coroutine' object");
     rt_coro_wrap *w = (rt_coro_wrap *)rt_obj_new(&coro_wrap_class, sizeof(rt_coro_wrap));
-    w->g = (rt_gen *)a[0].v.o;
+    w->g = (rt_gen *)rt_val_obj_ptr(a[0]);
     return rt_val_obj(&w->base);
 }
 
@@ -646,7 +646,7 @@ static rt_val gen_prop_origin(rt_val *a, int64_t n)
 static rt_val gen_prop_code(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "code");
-    if (g->code_obj.tag != RT_T_NONE) return g->code_obj;
+    if (!rt_val_is_none(g->code_obj)) return g->code_obj;
     rt_obj *co = rt_obj_new(&rt_type_code, sizeof(rt_obj));
     int64_t flags = (g->base.cls == &rt_agen_class ? 0x200 : g->base.cls == &rt_coro_class ? 0x80 : 0x20) | (g->iter_coro ? 0x100 : 0);
     rt_val empty_t = rt_val_tuple(rt_tuple_empty());
@@ -673,7 +673,7 @@ static rt_val gen_prop_frame(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "frame");
     if (g->state == GEN_DONE) return rt_val_none();
-    if (g->frame_obj.tag == RT_T_NONE) {
+    if (rt_val_is_none(g->frame_obj)) {
         rt_class_init(&gen_frame_class);
         rt_obj *fr = rt_obj_new(&gen_frame_class, sizeof(rt_obj));
         rt_val co = gen_prop_code(a, n);
@@ -684,21 +684,21 @@ static rt_val gen_prop_frame(rt_val *a, int64_t n)
         ntab_put((ntab **)&fr->extra, rt_name_c("f_globals"), rt_val_dict(rt_globals_dict()));
         g->frame_obj = rt_val_obj(fr);
     }
-    ntab_put((ntab **)&g->frame_obj.v.o->extra, rt_name_c("f_lasti"), rt_val_int(g->state == GEN_CREATED ? -1 : g->pc));
+    ntab_put((ntab **)&rt_val_obj_ptr(g->frame_obj)->extra, rt_name_c("f_lasti"), rt_val_int(g->state == GEN_CREATED ? -1 : g->pc));
     return g->frame_obj;
 }
 
 static rt_val gen_prop_name_get(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "__name__");
-    if (g->name_val.tag != RT_T_NONE) return g->name_val;
+    if (!rt_val_is_none(g->name_val)) return g->name_val;
     return gen_cstr(gen_short_name(g->name));
 }
 
 static rt_val gen_prop_name_set(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "__name__");
-    if (n != 2 || a[1].tag != RT_T_STR) rt_fail("TypeError", "__name__ must be set to a string object");
+    if (n != 2 || !rt_val_is_str(a[1])) rt_fail("TypeError", "__name__ must be set to a string object");
     g->name_val = a[1];
     return rt_val_none();
 }
@@ -706,14 +706,14 @@ static rt_val gen_prop_name_set(rt_val *a, int64_t n)
 static rt_val gen_prop_qual_get(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "__qualname__");
-    if (g->qual_val.tag != RT_T_NONE) return g->qual_val;
+    if (!rt_val_is_none(g->qual_val)) return g->qual_val;
     return gen_cstr(g->name ? g->name : "?");
 }
 
 static rt_val gen_prop_qual_set(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "__qualname__");
-    if (n != 2 || a[1].tag != RT_T_STR) rt_fail("TypeError", "__qualname__ must be set to a string object");
+    if (n != 2 || !rt_val_is_str(a[1])) rt_fail("TypeError", "__qualname__ must be set to a string object");
     g->qual_val = a[1];
     return rt_val_none();
 }
@@ -730,8 +730,8 @@ static void agen_init_hooks(rt_gen *g)
     if (g->ag_hooks_inited) return;
     g->ag_hooks_inited = 1;
     g->ag_finalizer = rt_agen_finalizer;
-    if (g->ag_finalizer.tag != RT_T_NONE) rt_gc_register_finalizer_unique(&g->base);
-    if (rt_agen_firstiter.tag != RT_T_NONE) {
+    if (!rt_val_is_none(g->ag_finalizer)) rt_gc_register_finalizer_unique(&g->base);
+    if (!rt_val_is_none(rt_agen_firstiter)) {
         rt_val agv = rt_val_obj(&g->base);
         rt_val_call(rt_agen_firstiter, &agv, 1);
     }
@@ -740,7 +740,7 @@ static void agen_init_hooks(rt_gen *g)
 static rt_val agen_del_slot(rt_val *a, int64_t n)
 {
     rt_gen *g = gen_self(a, n, "__del__");
-    if (g->ag_finalizer.tag != RT_T_NONE && g->state == GEN_SUSPENDED) {
+    if (!rt_val_is_none(g->ag_finalizer) && g->state == GEN_SUSPENDED) {
         rt_val fin = g->ag_finalizer;
         g->ag_finalizer = rt_val_none();
         rt_val_call(fin, &a[0], 1);
@@ -760,8 +760,8 @@ static rt_val aw_make(rt_gen *g, int kind, rt_val arg)
 
 static rt_aw *aw_self(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &aw_class) rt_fail("TypeError", "descriptor requires an 'async_generator_asend' object");
-    return (rt_aw *)a[0].v.o;
+    if (n < 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &aw_class) rt_fail("TypeError", "descriptor requires an 'async_generator_asend' object");
+    return (rt_aw *)rt_val_obj_ptr(a[0]);
 }
 
 static rt_val aw_step(rt_aw *w, int mode, rt_val sent)
@@ -784,9 +784,9 @@ static rt_val aw_step(rt_aw *w, int mode, rt_val sent)
         w->done = 1;
         rt_raise_val(rt_val_class(&rt_exc_StopAsyncIteration));
     }
-    if (out.tag == RT_T_OBJ && out.v.o->cls == &agen_wrapped_class) {
+    if (rt_val_is_obj(out) && rt_val_obj_ptr(out)->cls == &agen_wrapped_class) {
         w->done = 1;
-        gen_raise_stop(((rt_agen_wrapped *)out.v.o)->v);
+        gen_raise_stop(((rt_agen_wrapped *)rt_val_obj_ptr(out))->v);
     }
     return out;
 }
@@ -832,28 +832,28 @@ rt_iter rt_await_iter(rt_val x)
     rt_iter it;
     memset(&it, 0, sizeof it);
     it.kind = RT_IT_OBJ;
-    if (x.tag == RT_T_OBJ) {
-        const rt_class *c = x.v.o->cls;
+    if (rt_val_is_obj(x)) {
+        const rt_class *c = rt_val_obj_ptr(x)->cls;
         rt_val f;
         bool bind;
         if (c == &rt_coro_class || c == &aw_class) {
-            it.u.o = x.v.o;
+            it.u.o = rt_val_obj_ptr(x);
             return it;
         }
-        if (c == &rt_gen_class && ((rt_gen *)x.v.o)->iter_coro) {
-            it.u.o = x.v.o;
+        if (c == &rt_gen_class && ((rt_gen *)rt_val_obj_ptr(x))->iter_coro) {
+            it.u.o = rt_val_obj_ptr(x);
             return it;
         }
         if (c == &coro_wrap_class) {
-            it.u.o = &((rt_coro_wrap *)x.v.o)->g->base;
+            it.u.o = &((rt_coro_wrap *)rt_val_obj_ptr(x))->g->base;
             return it;
         }
         if (obj_find(x, rt_name_c("__await__"), &f, &bind)) {
             rt_val r = rt_obj_call_method(x, rt_name_c("__await__"), NULL, 0);
-            if (r.tag != RT_T_OBJ || !mro_method(r.v.o->cls, rt_name_c("__next__"), &f)) {
+            if (!rt_val_is_obj(r) || !mro_method(rt_val_obj_ptr(r)->cls, rt_name_c("__next__"), &f)) {
                 rt_fail_fmt("TypeError", "__await__() returned non-iterator of type '%s'", tag_name(r));
             }
-            it.u.o = r.v.o;
+            it.u.o = rt_val_obj_ptr(r);
             return it;
         }
     }
@@ -866,8 +866,8 @@ rt_val rt_with_aenter(rt_val mgr)
     rt_val f;
     bool bind;
     const rt_name *en = rt_name_c("__aenter__");
-    bool has_e = mgr.tag == RT_T_OBJ && obj_find(mgr, en, &f, &bind);
-    bool has_x = mgr.tag == RT_T_OBJ && obj_find(mgr, rt_name_c("__aexit__"), &f, &bind);
+    bool has_e = rt_val_is_obj(mgr) && obj_find(mgr, en, &f, &bind);
+    bool has_x = rt_val_is_obj(mgr) && obj_find(mgr, rt_name_c("__aexit__"), &f, &bind);
     if (!has_x) rt_fail_fmt("TypeError", "'%s' object does not support the asynchronous context manager protocol (missed __aexit__ method)", tag_name(mgr));
     if (!has_e) rt_fail_fmt("TypeError", "'%s' object does not support the asynchronous context manager protocol (missed __aenter__ method)", tag_name(mgr));
     return rt_obj_call_method(mgr, en, NULL, 0);
@@ -896,11 +896,11 @@ rt_val rt_aiter(rt_val x)
 {
     rt_val f;
     bool bind;
-    if (x.tag != RT_T_OBJ || !obj_find(x, rt_name_c("__aiter__"), &f, &bind)) {
+    if (!rt_val_is_obj(x) || !obj_find(x, rt_name_c("__aiter__"), &f, &bind)) {
         rt_fail_fmt("TypeError", "'async for' requires an object with __aiter__ method, got %s", tag_name(x));
     }
     rt_val r = rt_obj_call_method(x, rt_name_c("__aiter__"), NULL, 0);
-    if (r.tag != RT_T_OBJ || !obj_find(r, rt_name_c("__anext__"), &f, &bind)) {
+    if (!rt_val_is_obj(r) || !obj_find(r, rt_name_c("__anext__"), &f, &bind)) {
         rt_fail_fmt("TypeError", "'async for' received an object from __aiter__ that does not implement __anext__: %s", tag_name(r));
     }
     return r;
@@ -918,7 +918,7 @@ GEN_FUNC(gnf_throw, gen_throw_slot, "generator.throw");
 GEN_FUNC(gnf_close, gen_close_slot, "generator.close");
 GEN_FUNC(gnf_iter, gen_iter_slot, "generator.__iter__");
 GEN_FUNC(gnf_repr, gen_repr_slot, "generator.__repr__");
-#define GEN_SLOT(label, fobj) { .name = label, .fn = { RT_T_FUNC, { .fn = &fobj } }, .set = 1 }
+#define GEN_SLOT(label, fobj) RT_SLOT_FN(label, fobj)
 static rt_slot gen_slots[] = { GEN_SLOT("__iter__", gnf_iter), GEN_SLOT("__next__", gnf_next), GEN_SLOT("send", gnf_send),
                                GEN_SLOT("throw", gnf_throw), GEN_SLOT("close", gnf_close), GEN_SLOT("__repr__", gnf_repr) };
 rt_class rt_gen_class = { .name = "generator", .slots = gen_slots, .nslots = 6, .size = sizeof(rt_gen) };

@@ -53,7 +53,7 @@ static int64_t plain_key_hash(rt_val key)                            /* the same
 static rt_set_entry *set_alloc_table(int64_t n)
 {
     rt_set_entry *t = rt_alloc_kind((size_t)n * sizeof *t, RT_GCK_SET_ENT);
-    for (int64_t i = 0; i < n; i++) { t[i].key.tag = RT_SET_NULL; t[i].key.v.i = 0; t[i].hash = 0; }
+    for (int64_t i = 0; i < n; i++) { t[i].key = rt_val_set_null(); t[i].hash = 0; }
     return t;
 }
 
@@ -93,12 +93,12 @@ static void set_insert_clean(rt_set_entry *table, uint64_t mask, rt_val key, int
     rt_set_entry *entry;
     for (;;) {
         entry = &table[i];
-        if (entry->key.tag == RT_SET_NULL) break;
+        if (rt_val_is_set_null(entry->key)) break;
         if (i + SET_LINEAR_PROBES <= mask) {
             int j, found = 0;
             for (j = 0; j < SET_LINEAR_PROBES; j++) {
                 entry++;
-                if (entry->key.tag == RT_SET_NULL) { found = 1; break; }
+                if (rt_val_is_set_null(entry->key)) { found = 1; break; }
             }
             if (found) break;
         }
@@ -126,7 +126,7 @@ static void set_table_resize(rt_set *so, int64_t minused)
         memcpy(small_copy, oldtable, sizeof small_copy);    /* rebuild the small table in place to purge the dummies */
         oldtable = small_copy;
         newtable = so->table;
-        for (int64_t i = 0; i < SET_MINSIZE; i++) { newtable[i].key.tag = RT_SET_NULL; newtable[i].key.v.i = 0; newtable[i].hash = 0; }
+        for (int64_t i = 0; i < SET_MINSIZE; i++) { newtable[i].key = rt_val_set_null(); newtable[i].hash = 0; }
     } else {
         newtable = set_alloc_table(newsize);
     }
@@ -136,11 +136,11 @@ static void set_table_resize(rt_set *so, int64_t minused)
     uint64_t newmask = (uint64_t)so->mask;
     if (so->fill == so->used) {
         for (int64_t i = 0; i <= oldmask; i++)
-            if (oldtable[i].key.tag != RT_SET_NULL) set_insert_clean(newtable, newmask, oldtable[i].key, oldtable[i].hash);
+            if (!rt_val_is_set_null(oldtable[i].key)) set_insert_clean(newtable, newmask, oldtable[i].key, oldtable[i].hash);
     } else {
         so->fill = so->used;
         for (int64_t i = 0; i <= oldmask; i++)
-            if (oldtable[i].key.tag != RT_SET_NULL && oldtable[i].key.tag != RT_T_DUMMY)
+            if (!rt_val_is_set_null(oldtable[i].key) && !rt_val_is_dummy(oldtable[i].key))
                 set_insert_clean(newtable, newmask, oldtable[i].key, oldtable[i].hash);
     }
 }
@@ -153,10 +153,10 @@ static void set_add_entry(rt_set *so, rt_val key, int64_t hash)
         entry = &so->table[i];
         int probes = (i + SET_LINEAR_PROBES <= mask) ? SET_LINEAR_PROBES : 0;
         do {
-            if (entry->key.tag == RT_SET_NULL) goto found_unused_or_dummy;
+            if (rt_val_is_set_null(entry->key)) goto found_unused_or_dummy;
             if (entry->hash == hash) {
                 if (rt_key_eq(entry->key, key)) return;    /* already there */
-            } else if (entry->key.tag == RT_T_DUMMY) {
+            } else if (rt_val_is_dummy(entry->key)) {
                 freeslot = entry;      /* python3 3.15 reuses the LAST dummy it passed (a simulation of both rules, 3000 random sequences: only this one agrees) */
             }
             entry++;
@@ -188,7 +188,7 @@ static rt_set_entry *set_lookkey(const rt_set *so, rt_val key, int64_t hash)   /
         rt_set_entry *entry = &so->table[i];
         int probes = (i + SET_LINEAR_PROBES <= mask) ? SET_LINEAR_PROBES : 0;
         do {
-            if (entry->key.tag == RT_SET_NULL) return entry;
+            if (rt_val_is_set_null(entry->key)) return entry;
             if (entry->hash == hash && rt_key_eq(entry->key, key)) return entry;
             entry++;
         } while (probes--);
@@ -199,15 +199,14 @@ static rt_set_entry *set_lookkey(const rt_set *so, rt_val key, int64_t hash)   /
 
 static bool set_contains_entry(const rt_set *so, rt_val key, int64_t hash)
 {
-    return set_lookkey(so, key, hash)->key.tag != RT_SET_NULL;
+    return !rt_val_is_set_null(set_lookkey(so, key, hash)->key);
 }
 
 static bool set_discard_entry(rt_set *so, rt_val key, int64_t hash)
 {
     rt_set_entry *entry = set_lookkey(so, key, hash);
-    if (entry->key.tag == RT_SET_NULL) return false;
-    entry->key.tag = RT_T_DUMMY;
-    entry->key.v.i = 0;
+    if (rt_val_is_set_null(entry->key)) return false;
+    entry->key = rt_val_dummy();
     entry->hash = -1;
     so->used--;
     return true;
@@ -216,7 +215,7 @@ static bool set_discard_entry(rt_set *so, rt_val key, int64_t hash)
 static bool set_next(const rt_set *so, int64_t *pos, const rt_set_entry **ep)
 {
     int64_t i = *pos;
-    while (i <= so->mask && (so->table[i].key.tag == RT_SET_NULL || so->table[i].key.tag == RT_T_DUMMY)) i++;
+    while (i <= so->mask && (rt_val_is_set_null(so->table[i].key) || rt_val_is_dummy(so->table[i].key))) i++;
     *pos = i + 1;
     if (i > so->mask) return false;
     *ep = &so->table[i];
@@ -228,7 +227,7 @@ static rt_set *set_frozen_copy(rt_set *so);
 
 static rt_val set_lookup_key(rt_val key)
 {
-    if (key.tag == RT_T_SET && !key.v.st->frozen) return rt_val_set(set_frozen_copy(key.v.st));
+    if (rt_val_is_set(key) && !rt_val_set_ptr(key)->frozen) return rt_val_set(set_frozen_copy(rt_val_set_ptr(key)));
     return key;
 }
 
@@ -248,7 +247,7 @@ static void set_merge(rt_set *so, const rt_set *other)
     if ((uint64_t)(so->fill + other->used) * 5 >= (uint64_t)so->mask * 3) set_table_resize(so, (so->used + other->used) * 2);
     if (so->fill == 0 && so->mask == other->mask && other->fill == other->used) {
         for (int64_t i = 0; i <= other->mask; i++) {
-            if (other->table[i].key.tag != RT_SET_NULL) { so->table[i].key = other->table[i].key; so->table[i].hash = other->table[i].hash; }
+            if (!rt_val_is_set_null(other->table[i].key)) { so->table[i].key = other->table[i].key; so->table[i].hash = other->table[i].hash; }
         }
         so->fill = other->fill;
         so->used = other->used;
@@ -259,24 +258,24 @@ static void set_merge(rt_set *so, const rt_set *other)
         so->used = other->used;
         for (int64_t i = 0; i <= other->mask; i++) {
             const rt_set_entry *e = &other->table[i];
-            if (e->key.tag != RT_SET_NULL && e->key.tag != RT_T_DUMMY) set_insert_clean(so->table, (uint64_t)so->mask, e->key, e->hash);
+            if (!rt_val_is_set_null(e->key) && !rt_val_is_dummy(e->key)) set_insert_clean(so->table, (uint64_t)so->mask, e->key, e->hash);
         }
         return;
     }
     for (int64_t i = 0; i <= other->mask; i++) {
         const rt_set_entry *e = &other->table[i];
-        if (e->key.tag != RT_SET_NULL && e->key.tag != RT_T_DUMMY) set_add_entry(so, e->key, e->hash);
+        if (!rt_val_is_set_null(e->key) && !rt_val_is_dummy(e->key)) set_add_entry(so, e->key, e->hash);
     }
 }
 
 static void set_update_internal(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET) { set_merge(so, other.v.st); return; }
-    if (other.tag == RT_T_DICT) {
-        rt_dict *d = other.v.d;
+    if (rt_val_is_set(other)) { set_merge(so, rt_val_set_ptr(other)); return; }
+    if (rt_val_is_dict(other)) {
+        rt_dict *d = rt_val_dict_ptr(other);
         if ((uint64_t)(so->fill + d->len) * 5 >= (uint64_t)so->mask * 3) set_table_resize(so, (so->used + d->len) * 2);
         for (int64_t i = 0; i < d->nent; i++) {
-            if (d->ent[i].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(d->ent[i].key)) continue;
             rt_val k = d->ent[i].key;
             set_add_entry(so, k, set_key_hash(k));
         }
@@ -328,10 +327,10 @@ static void set_clear_internal(rt_set *so) { set_empty_to_minsize(so); }
 
 static rt_set *set_intersection(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET && other.v.st == so) return set_copy(so);
+    if (rt_val_is_set(other) && rt_val_set_ptr(other) == so) return set_copy(so);
     rt_set *result = set_new(so->frozen);
-    if (other.tag == RT_T_SET) {
-        rt_set *look = so, *iter = other.v.st;
+    if (rt_val_is_set(other)) {
+        rt_set *look = so, *iter = rt_val_set_ptr(other);
         if (iter->used > look->used) { rt_set *tmp = look; look = iter; iter = tmp; }
         int64_t pos = 0;
         const rt_set_entry *e;
@@ -351,9 +350,9 @@ static rt_set *set_intersection(rt_set *so, rt_val other)
 
 static void set_difference_update_internal(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET && other.v.st == so) { set_clear_internal(so); return; }
-    if (other.tag == RT_T_SET) {
-        rt_set *oth = other.v.st;
+    if (rt_val_is_set(other) && rt_val_set_ptr(other) == so) { set_clear_internal(so); return; }
+    if (rt_val_is_set(other)) {
+        rt_set *oth = rt_val_set_ptr(other);
         if ((oth->used >> 3) > so->used) oth = set_intersection(so, other);
         int64_t pos = 0;
         const rt_set_entry *e;
@@ -377,15 +376,15 @@ static rt_set *set_copy_and_difference(rt_set *so, rt_val other)
 static rt_set *set_difference(rt_set *so, rt_val other)
 {
     int64_t other_size;
-    if (other.tag == RT_T_SET) other_size = other.v.st->used;
-    else if (other.tag == RT_T_DICT) other_size = other.v.d->len;
+    if (rt_val_is_set(other)) other_size = rt_val_set_ptr(other)->used;
+    else if (rt_val_is_dict(other)) other_size = rt_val_dict_ptr(other)->len;
     else return set_copy_and_difference(so, other);
     if ((so->used >> 2) > other_size) return set_copy_and_difference(so, other);
     rt_set *result = set_new(so->frozen);
     int64_t pos = 0;
     const rt_set_entry *e;
     while (set_next(so, &pos, &e)) {
-        bool in_other = other.tag == RT_T_DICT ? (dict_find(other.v.d, e->key, mix64((uint64_t)e->hash), NULL) >= 0) : set_contains_entry(other.v.st, e->key, e->hash);
+        bool in_other = rt_val_is_dict(other) ? (dict_find(rt_val_dict_ptr(other), e->key, mix64((uint64_t)e->hash), NULL) >= 0) : set_contains_entry(rt_val_set_ptr(other), e->key, e->hash);
         if (!in_other) set_add_entry(result, e->key, e->hash);
     }
     return result;
@@ -394,18 +393,18 @@ static rt_set *set_difference(rt_set *so, rt_val other)
 /* so ^= other, where `other` is a set, an exact dict or any iterable */
 static void set_symdiff_update(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET && other.v.st == so) { set_clear_internal(so); return; }
-    if (other.tag == RT_T_DICT) {
-        rt_dict *d = other.v.d;
+    if (rt_val_is_set(other) && rt_val_set_ptr(other) == so) { set_clear_internal(so); return; }
+    if (rt_val_is_dict(other)) {
+        rt_dict *d = rt_val_dict_ptr(other);
         for (int64_t i = 0; i < d->nent; i++) {
-            if (d->ent[i].key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(d->ent[i].key)) continue;
             rt_val k = d->ent[i].key;
             int64_t h = set_key_hash(k);
             if (!set_discard_entry(so, k, h)) set_add_entry(so, k, h);
         }
         return;
     }
-    rt_set *oth = other.tag == RT_T_SET ? other.v.st : set_make(so->frozen, other);
+    rt_set *oth = rt_val_is_set(other) ? rt_val_set_ptr(other) : set_make(so->frozen, other);
     int64_t pos = 0;
     const rt_set_entry *e;
     while (set_next(oth, &pos, &e)) {
@@ -431,7 +430,7 @@ static bool set_issubset_set(rt_set *so, rt_set *other)
 
 static bool set_issubset(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET) return set_issubset_set(so, other.v.st);
+    if (rt_val_is_set(other)) return set_issubset_set(so, rt_val_set_ptr(other));
     rt_set *tmp = set_new(0);                                  /* plain hash errors, like CPython's issubset */
     rt_iter it = rt_val_iter(other);
     rt_val k;
@@ -441,7 +440,7 @@ static bool set_issubset(rt_set *so, rt_val other)
 
 static bool set_issuperset(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET) return set_issubset_set(other.v.st, so);
+    if (rt_val_is_set(other)) return set_issubset_set(rt_val_set_ptr(other), so);
     rt_iter it = rt_val_iter(other);
     rt_val k;
     while (rt_iter_next(&it, &k)) {
@@ -452,8 +451,8 @@ static bool set_issuperset(rt_set *so, rt_val other)
 
 static bool set_isdisjoint(rt_set *so, rt_val other)
 {
-    if (other.tag == RT_T_SET) {
-        rt_set *look = so, *iter = other.v.st;
+    if (rt_val_is_set(other)) {
+        rt_set *look = so, *iter = rt_val_set_ptr(other);
         if (iter == look) return look->used == 0;
         if (iter->used > look->used) { rt_set *tmp = look; look = iter; iter = tmp; }
         int64_t pos = 0;
@@ -475,7 +474,7 @@ rt_val rt_set_empty(int frozen) { return rt_val_set(set_new(frozen)); }
 
 rt_val rt_set_from(rt_val iterable, int frozen)
 {
-    if (frozen && iterable.tag == RT_T_SET && iterable.v.st->frozen) return iterable;
+    if (frozen && rt_val_is_set(iterable) && rt_val_set_ptr(iterable)->frozen) return iterable;
     return rt_val_set(set_make(frozen, iterable));
 }
 
@@ -516,11 +515,11 @@ rt_bool rt_set_order(rt_set *a, rt_set *b, int op)
 
 rt_val rt_set_binop(int op, rt_val a, rt_val b)
 {
-    rt_set *x = a.v.st;
+    rt_set *x = rt_val_set_ptr(a);
     switch (op) {
     case '|': {
         rt_set *r = set_copy(x);
-        if (x != b.v.st) set_merge(r, b.v.st);
+        if (x != rt_val_set_ptr(b)) set_merge(r, rt_val_set_ptr(b));
         return rt_val_set(r);
     }
     case '&': return rt_val_set(set_intersection(x, b));
@@ -536,18 +535,18 @@ static _Noreturn void set_inplace_unsupported(const char *op, rt_val a, rt_val b
 
 rt_val rt_val_ior(rt_val a, rt_val b)
 {
-    if (a.tag == RT_T_DICT && !a.v.d->proxy) return rt_val_dict_ior(a, b);   /* dict |= x is dict.update(x) in place: a non-iterable says "not iterable" */
-    if (a.tag == RT_T_SET && b.tag != RT_T_SET && !view_setlike(b)) set_inplace_unsupported("|=", a, b);
-    if (a.tag == RT_T_SET && b.tag == RT_T_SET && !a.v.st->frozen) { set_merge(a.v.st, b.v.st); return a; }
+    if (rt_val_is_dict(a) && !rt_val_dict_ptr(a)->proxy) return rt_val_dict_ior(a, b);   /* dict |= x is dict.update(x) in place: a non-iterable says "not iterable" */
+    if (rt_val_is_set(a) && !rt_val_is_set(b) && !view_setlike(b)) set_inplace_unsupported("|=", a, b);
+    if (rt_val_is_set(a) && rt_val_is_set(b) && !rt_val_set_ptr(a)->frozen) { set_merge(rt_val_set_ptr(a), rt_val_set_ptr(b)); return a; }
     return rt_val_or(a, b);
 }
 
 rt_val rt_val_iand(rt_val a, rt_val b)
 {
-    if (a.tag == RT_T_SET && b.tag != RT_T_SET && !view_setlike(b)) set_inplace_unsupported("&=", a, b);
-    if (a.tag == RT_T_SET && b.tag == RT_T_SET && !a.v.st->frozen) {
-        rt_set *tmp = set_intersection(a.v.st, b);
-        set_swap_bodies(a.v.st, tmp);
+    if (rt_val_is_set(a) && !rt_val_is_set(b) && !view_setlike(b)) set_inplace_unsupported("&=", a, b);
+    if (rt_val_is_set(a) && rt_val_is_set(b) && !rt_val_set_ptr(a)->frozen) {
+        rt_set *tmp = set_intersection(rt_val_set_ptr(a), b);
+        set_swap_bodies(rt_val_set_ptr(a), tmp);
         return a;
     }
     return rt_val_and(a, b);
@@ -555,15 +554,15 @@ rt_val rt_val_iand(rt_val a, rt_val b)
 
 rt_val rt_val_isub(rt_val a, rt_val b)
 {
-    if (a.tag == RT_T_SET && b.tag != RT_T_SET && !view_setlike(b)) set_inplace_unsupported("-=", a, b);
-    if (a.tag == RT_T_SET && b.tag == RT_T_SET && !a.v.st->frozen) { set_difference_update_internal(a.v.st, b); return a; }
+    if (rt_val_is_set(a) && !rt_val_is_set(b) && !view_setlike(b)) set_inplace_unsupported("-=", a, b);
+    if (rt_val_is_set(a) && rt_val_is_set(b) && !rt_val_set_ptr(a)->frozen) { set_difference_update_internal(rt_val_set_ptr(a), b); return a; }
     return rt_val_sub(a, b);
 }
 
 rt_val rt_val_ixor(rt_val a, rt_val b)
 {
-    if (a.tag == RT_T_SET && b.tag != RT_T_SET && !view_setlike(b)) set_inplace_unsupported("^=", a, b);
-    if (a.tag == RT_T_SET && b.tag == RT_T_SET && !a.v.st->frozen) { set_symdiff_update(a.v.st, b); return a; }
+    if (rt_val_is_set(a) && !rt_val_is_set(b) && !view_setlike(b)) set_inplace_unsupported("^=", a, b);
+    if (rt_val_is_set(a) && rt_val_is_set(b) && !rt_val_set_ptr(a)->frozen) { set_symdiff_update(rt_val_set_ptr(a), b); return a; }
     return rt_val_xor(a, b);
 }
 
@@ -585,7 +584,7 @@ rt_bool rt_set_iter_next(rt_iter *it, rt_val *out)
         rt_fail("RuntimeError", "Set changed size during iteration");
     }
     int64_t i = it->pos;
-    while (i <= so->mask && (so->table[i].key.tag == RT_SET_NULL || so->table[i].key.tag == RT_T_DUMMY)) i++;
+    while (i <= so->mask && (rt_val_is_set_null(so->table[i].key) || rt_val_is_dummy(so->table[i].key))) i++;
     it->pos = i + 1;
     if (i > so->mask) { it->kind = RT_IT_DONE; return false; }
     *out = so->table[i].key;
@@ -605,7 +604,7 @@ static rt_val set_bool(bool b) { return rt_val_bool(b); }
 
 rt_val rt_set_call_method(rt_val recv, const char *name, rt_val *args, int64_t nargs)
 {
-    rt_set *so = recv.v.st;
+    rt_set *so = rt_val_set_ptr(recv);
 #define M(s) (strcmp(name, (s)) == 0)
     switch (name[0]) {
     case '_':
@@ -661,13 +660,12 @@ rt_val rt_set_call_method(rt_val recv, const char *name, rt_val *args, int64_t n
             if (so->used == 0) rt_fail_key(rt_val_str(RT_STR("pop from an empty set")));
             rt_set_entry *entry = so->table + (so->finger & so->mask);
             rt_set_entry *limit = so->table + so->mask;
-            while (entry->key.tag == RT_SET_NULL || entry->key.tag == RT_T_DUMMY) {
+            while (rt_val_is_set_null(entry->key) || rt_val_is_dummy(entry->key)) {
                 entry++;
                 if (entry > limit) entry = so->table;
             }
             rt_val key = entry->key;
-            entry->key.tag = RT_T_DUMMY;
-            entry->key.v.i = 0;
+            entry->key = rt_val_dummy();
             entry->hash = -1;
             so->used--;
             so->finger = entry - so->table + 1;
@@ -689,7 +687,7 @@ rt_val rt_set_call_method(rt_val recv, const char *name, rt_val *args, int64_t n
     case 'u':
         if (M("union")) {
             rt_set *r = set_copy(so);
-            for (int64_t i = 0; i < nargs; i++) if (!(args[i].tag == RT_T_SET && args[i].v.st == so)) set_update_internal(r, args[i]);
+            for (int64_t i = 0; i < nargs; i++) if (!(rt_val_is_set(args[i]) && rt_val_set_ptr(args[i]) == so)) set_update_internal(r, args[i]);
             return rt_val_set(r);
         }
         if (!so->frozen && M("update")) {

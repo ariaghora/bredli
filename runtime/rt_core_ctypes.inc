@@ -285,11 +285,11 @@ static rt_val ct_u64_val(uint64_t u)
 
 static rt_val ct_index_unwrap(rt_val v)
 {
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG) return v;
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v)) return v;
+    if (rt_val_is_obj(v)) {
         rt_val r;
         if (rt_obj_special(v, "__index__", NULL, 0, &r)) {
-            if (r.tag == RT_T_INT || r.tag == RT_T_BOOL || r.tag == RT_T_BIG) return r;
+            if (rt_val_is_int(r) || rt_val_is_bool(r) || rt_val_is_big(r)) return r;
             rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(r));
         }
     }
@@ -299,9 +299,9 @@ static rt_val ct_index_unwrap(rt_val v)
 static uint64_t ct_to_u64_wrap(rt_val v)
 {
     rt_val iv = ct_index_unwrap(v);
-    if (iv.tag == RT_T_INT) return (uint64_t)iv.v.i;
-    if (iv.tag == RT_T_BOOL) return (uint64_t)(iv.v.b ? 1 : 0);
-    const rt_big *bg = iv.v.bg;
+    if (rt_val_is_int(iv)) return (uint64_t)rt_val_i48(iv);
+    if (rt_val_is_bool(iv)) return (uint64_t)(rt_val_bval(iv) ? 1 : 0);
+    const rt_big *bg = rt_val_big_ptr(iv);
     uint64_t mag = (uint64_t)bg->d[0];
     if (bg->n > 1) mag |= ((uint64_t)bg->d[1] << 32);
     return bg->neg ? (UINT64_C(0) - mag) : mag;
@@ -310,20 +310,20 @@ static uint64_t ct_to_u64_wrap(rt_val v)
 static int64_t ct_to_i64(rt_val v)
 {
     rt_val iv = ct_index_unwrap(v);
-    if (iv.tag == RT_T_INT) return iv.v.i;
-    if (iv.tag == RT_T_BOOL) return iv.v.b ? 1 : 0;
+    rt_int out;
+    if (rt_big_to_i64(iv, &out)) return out;
     rt_fail("OverflowError", "Python int too large to convert to C long");
 }
 
 static uint64_t ct_to_u64_strict(rt_val v)
 {
     rt_val iv = ct_index_unwrap(v);
-    if (iv.tag == RT_T_BOOL) return iv.v.b ? 1u : 0u;
-    if (iv.tag == RT_T_INT) {
-        if (iv.v.i < 0) rt_fail("OverflowError", "can't convert negative int to unsigned");
-        return (uint64_t)iv.v.i;
+    if (rt_val_is_bool(iv)) return rt_val_bval(iv) ? 1u : 0u;
+    if (rt_val_is_int(iv)) {
+        if (rt_val_i48(iv) < 0) rt_fail("OverflowError", "can't convert negative int to unsigned");
+        return (uint64_t)rt_val_i48(iv);
     }
-    const rt_big *bg = iv.v.bg;
+    const rt_big *bg = rt_val_big_ptr(iv);
     if (bg->neg || bg->n > 2) rt_fail("OverflowError", "int too large to convert to C unsigned long");
     uint64_t mag = (uint64_t)bg->d[0];
     if (bg->n > 1) mag |= ((uint64_t)bg->d[1] << 32);
@@ -332,13 +332,13 @@ static uint64_t ct_to_u64_strict(rt_val v)
 
 static double ct_to_double(rt_val v)
 {
-    if (v.tag == RT_T_FLOAT) return v.v.f;
-    if (v.tag == RT_T_INT) return (double)v.v.i;
-    if (v.tag == RT_T_BOOL) return v.v.b ? 1.0 : 0.0;
-    if (v.tag == RT_T_BIG) return rt_big_to_double(v);
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_float(v)) return rt_val_flt(v);
+    if (rt_val_is_int(v)) return (double)rt_val_i48(v);
+    if (rt_val_is_bool(v)) return rt_val_bval(v) ? 1.0 : 0.0;
+    if (rt_val_is_big(v)) return rt_big_to_double(v);
+    if (rt_val_is_obj(v)) {
         rt_val r;
-        if (rt_obj_special(v, "__float__", NULL, 0, &r) && r.tag == RT_T_FLOAT) return r.v.f;
+        if (rt_obj_special(v, "__float__", NULL, 0, &r) && rt_val_is_float(r)) return rt_val_flt(r);
         if (rt_obj_special(v, "__index__", NULL, 0, &r)) return ct_to_double(r);
     }
     rt_fail_fmt("TypeError", "must be real number, not %s", tag_name(v));
@@ -346,21 +346,21 @@ static double ct_to_double(rt_val v)
 
 static void ct_to_complex(rt_val v, double *re, double *im)
 {
-    if (v.tag == RT_T_COMPLEX) {
-        *re = v.v.cx->re;
-        *im = v.v.cx->im;
+    if (rt_val_is_complex(v)) {
+        *re = rt_val_complex_ptr(v)->re;
+        *im = rt_val_complex_ptr(v)->im;
         return;
     }
-    if (v.tag == RT_T_FLOAT || v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG) {
+    if (rt_val_is_float(v) || rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v)) {
         *re = ct_to_double(v);
         *im = 0.0;
         return;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val r;
-        if (rt_obj_special(v, "__complex__", NULL, 0, &r) && r.tag == RT_T_COMPLEX) {
-            *re = r.v.cx->re;
-            *im = r.v.cx->im;
+        if (rt_obj_special(v, "__complex__", NULL, 0, &r) && rt_val_is_complex(r)) {
+            *re = rt_val_complex_ptr(r)->re;
+            *im = rt_val_complex_ptr(r)->im;
             return;
         }
         *re = ct_to_double(v);
@@ -424,13 +424,13 @@ static int64_t ct_str_to_wchars(rt_str s, wchar_t *out, int64_t cap)
 
 static int ct_is_cdata_obj(rt_val v)
 {
-    return v.tag == RT_T_OBJ && rt_class_is_subclass(v.v.o->cls, &ct_cdata_class);
+    return rt_val_is_obj(v) && rt_class_is_subclass(rt_val_obj_ptr(v)->cls, &ct_cdata_class);
 }
 
 static bool ct_buf_hook_impl(rt_val v, unsigned char **p, int64_t *len, int *ro)
 {
     if (!ct_is_cdata_obj(v)) return false;
-    rt_cdata *cd = (rt_cdata *)v.v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(v);
     *p = cd->b_ptr;
     *len = cd->b_size;
     *ro = 0;
@@ -458,8 +458,8 @@ static rt_cdata *ct_cdata_alloc(rt_class *cls, unsigned char *ext_ptr, int64_t s
     cd->b_objects = rt_val_none();
     cd->fn_addr = 0;
     cd->fn_callable = rt_val_none();
-    cd->fn_restype.tag = RT_T_DUMMY;
-    cd->fn_argtypes.tag = RT_T_DUMMY;
+    cd->fn_restype = rt_val_dummy();
+    cd->fn_argtypes = rt_val_dummy();
     cd->fn_errcheck = rt_val_none();
     return cd;
 }
@@ -467,18 +467,18 @@ static rt_cdata *ct_cdata_alloc(rt_class *cls, unsigned char *ext_ptr, int64_t s
 static void ct_keep_ref(rt_val owner, rt_val ref)
 {
     if (!ct_is_cdata_obj(owner)) return;
-    rt_cdata *cd = (rt_cdata *)owner.v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(owner);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (stg && stg->kind == CT_KIND_SIMPLE) {
         cd->b_objects = ref;
         return;
     }
-    if (cd->b_objects.tag != RT_T_DICT) {
+    if (!rt_val_is_dict(cd->b_objects)) {
         rt_dict *d = rt_dict_new();
-        if (cd->b_objects.tag != RT_T_NONE) rt_dict_set(d, rt_val_int(0), cd->b_objects);
+        if (!rt_val_is_none(cd->b_objects)) rt_dict_set(d, rt_val_int(0), cd->b_objects);
         cd->b_objects = rt_val_dict(d);
     }
-    rt_dict_set(cd->b_objects.v.d, rt_val_int(cd->b_objects.v.d->len), ref);
+    rt_dict_set(rt_val_dict_ptr(cd->b_objects), rt_val_int(rt_val_dict_ptr(cd->b_objects)->len), ref);
 }
 
 /* ---------- Simple scalar type table ---------- */
@@ -645,10 +645,10 @@ static void ct_simple_write(const ct_stginfo *stg, unsigned char *ptr, rt_val ow
         switch (stg->typecode[0]) {
         case '?': { _Bool v = rt_val_truthy(val) ? 1 : 0; memcpy(tmp, &v, sizeof v); break; }
         case 'c': {
-            if (val.tag == RT_T_BYTES || val.tag == RT_T_BYTEARRAY) {
-                if (val.v.by->len != 1) rt_fail("TypeError", "one character bytes, bytearray or integer expected");
-                tmp[0] = val.v.by->p[0];
-            } else if (val.tag == RT_T_INT || val.tag == RT_T_BOOL || val.tag == RT_T_BIG) {
+            if (rt_val_is_bytes(val) || rt_val_is_bytearray(val)) {
+                if (rt_val_bytes_ptr(val)->len != 1) rt_fail("TypeError", "one character bytes, bytearray or integer expected");
+                tmp[0] = rt_val_bytes_ptr(val)->p[0];
+            } else if (rt_val_is_int(val) || rt_val_is_bool(val) || rt_val_is_big(val)) {
                 int64_t iv = ct_to_i64(val);
                 if (iv < 0 || iv > 255) rt_fail("OverflowError", "character integer out of range(0, 256)");
                 tmp[0] = (unsigned char)iv;
@@ -658,9 +658,9 @@ static void ct_simple_write(const ct_stginfo *stg, unsigned char *ptr, rt_val ow
             break;
         }
         case 'u': {
-            if (val.tag != RT_T_STR) rt_fail_fmt("TypeError", "one character unicode string expected, got %s", tag_name(val));
+            if (!rt_val_is_str(val)) rt_fail_fmt("TypeError", "one character unicode string expected, got %s", tag_name(val));
             wchar_t wb[2];
-            int64_t cnt = ct_str_to_wchars(*val.v.s, wb, 2);
+            int64_t cnt = ct_str_to_wchars(*rt_val_str_ptr(val), wb, 2);
             if (cnt != 1) rt_fail("TypeError", "one character unicode string expected");
             memcpy(tmp, &wb[0], sizeof(wchar_t));
             break;
@@ -680,12 +680,12 @@ static void ct_simple_write(const ct_stginfo *stg, unsigned char *ptr, rt_val ow
         case 'g': { long double v = (long double)ct_to_double(val); memcpy(tmp, &v, sizeof v); break; }
         case 'z': {
             const char *s = NULL;
-            if (val.tag == RT_T_NONE) {
+            if (rt_val_is_none(val)) {
                 s = NULL;
-            } else if (val.tag == RT_T_BYTES) {
-                s = (const char *)val.v.by->p;
+            } else if (rt_val_is_bytes(val)) {
+                s = (const char *)rt_val_bytes_ptr(val)->p;
                 ct_keep_ref(owner, val);
-            } else if (val.tag == RT_T_INT || val.tag == RT_T_BOOL || val.tag == RT_T_BIG) {
+            } else if (rt_val_is_int(val) || rt_val_is_bool(val) || rt_val_is_big(val)) {
                 uintptr_t u = (uintptr_t)ct_to_u64_wrap(val);
                 memcpy(tmp, &u, sizeof u);
                 memcpy(ptr, tmp, sz);
@@ -698,15 +698,15 @@ static void ct_simple_write(const ct_stginfo *stg, unsigned char *ptr, rt_val ow
         }
         case 'Z': {
             wchar_t *ws = NULL;
-            if (val.tag == RT_T_NONE) {
+            if (rt_val_is_none(val)) {
                 ws = NULL;
-            } else if (val.tag == RT_T_STR) {
-                int64_t nw = ct_str_to_wchars(*val.v.s, NULL, 0);
+            } else if (rt_val_is_str(val)) {
+                int64_t nw = ct_str_to_wchars(*rt_val_str_ptr(val), NULL, 0);
                 ws = (wchar_t *)rt_alloc((size_t)(nw + 1) * sizeof(wchar_t));
-                ct_str_to_wchars(*val.v.s, ws, nw);
+                ct_str_to_wchars(*rt_val_str_ptr(val), ws, nw);
                 ws[nw] = (wchar_t)0;
                 ct_keep_ref(owner, val);
-            } else if (val.tag == RT_T_INT || val.tag == RT_T_BOOL || val.tag == RT_T_BIG) {
+            } else if (rt_val_is_int(val) || rt_val_is_bool(val) || rt_val_is_big(val)) {
                 uintptr_t u = (uintptr_t)ct_to_u64_wrap(val);
                 memcpy(tmp, &u, sizeof u);
                 memcpy(ptr, tmp, sz);
@@ -719,9 +719,9 @@ static void ct_simple_write(const ct_stginfo *stg, unsigned char *ptr, rt_val ow
         }
         case 'P': {
             uintptr_t u = 0;
-            if (val.tag == RT_T_NONE) {
+            if (rt_val_is_none(val)) {
                 u = 0;
-            } else if (val.tag == RT_T_INT || val.tag == RT_T_BOOL || val.tag == RT_T_BIG) {
+            } else if (rt_val_is_int(val) || rt_val_is_bool(val) || rt_val_is_big(val)) {
                 u = (uintptr_t)ct_to_u64_wrap(val);
             } else {
                 rt_fail("TypeError", "cannot be converted to pointer");
@@ -787,30 +787,30 @@ static void ct_write_cdata_val(rt_class *cls, unsigned char *ptr, rt_val owner, 
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "invalid ctypes type");
     if (stg->kind == CT_KIND_SIMPLE) {
-        if (ct_is_cdata_obj(val) && rt_class_is_subclass(val.v.o->cls, cls)) {
-            rt_cdata *src = (rt_cdata *)val.v.o;
+        if (ct_is_cdata_obj(val) && rt_class_is_subclass(rt_val_obj_ptr(val)->cls, cls)) {
+            rt_cdata *src = (rt_cdata *)rt_val_obj_ptr(val);
             memcpy(ptr, src->b_ptr, (size_t)stg->size);
-            if (src->b_objects.tag != RT_T_NONE) ct_keep_ref(owner, src->b_objects);
+            if (!rt_val_is_none(src->b_objects)) ct_keep_ref(owner, src->b_objects);
             return;
         }
         ct_simple_write(stg, ptr, owner, val);
         return;
     }
     if (stg->kind == CT_KIND_POINTER) {
-        if (val.tag == RT_T_NONE) {
+        if (rt_val_is_none(val)) {
             memset(ptr, 0, (size_t)stg->size);
             return;
         }
-        if (ct_is_cdata_obj(val) && rt_class_is_subclass(val.v.o->cls, cls)) {
-            rt_cdata *src = (rt_cdata *)val.v.o;
+        if (ct_is_cdata_obj(val) && rt_class_is_subclass(rt_val_obj_ptr(val)->cls, cls)) {
+            rt_cdata *src = (rt_cdata *)rt_val_obj_ptr(val);
             memcpy(ptr, src->b_ptr, (size_t)stg->size);
             ct_keep_ref(owner, val);
             return;
         }
         if (stg->proto && ct_is_cdata_obj(val)) {
-            ct_stginfo *vstg = ct_stg_of(val.v.o->cls);
+            ct_stginfo *vstg = ct_stg_of(rt_val_obj_ptr(val)->cls);
             if (vstg && vstg->kind == CT_KIND_ARRAY && vstg->proto == stg->proto) {
-                unsigned char *ap = ((rt_cdata *)val.v.o)->b_ptr;
+                unsigned char *ap = ((rt_cdata *)rt_val_obj_ptr(val))->b_ptr;
                 memcpy(ptr, &ap, sizeof ap);
                 ct_keep_ref(owner, val);
                 return;
@@ -818,37 +818,37 @@ static void ct_write_cdata_val(rt_class *cls, unsigned char *ptr, rt_val owner, 
         }
         rt_fail_fmt("TypeError", "expected %s instance instead of %s", cls->name, tag_name(val));
     }
-    if (ct_is_cdata_obj(val) && rt_class_is_subclass(val.v.o->cls, cls)) {
-        rt_cdata *src = (rt_cdata *)val.v.o;
+    if (ct_is_cdata_obj(val) && rt_class_is_subclass(rt_val_obj_ptr(val)->cls, cls)) {
+        rt_cdata *src = (rt_cdata *)rt_val_obj_ptr(val);
         memcpy(ptr, src->b_ptr, (size_t)stg->size);
-        if (src->b_objects.tag != RT_T_NONE) ct_keep_ref(owner, src->b_objects);
+        if (!rt_val_is_none(src->b_objects)) ct_keep_ref(owner, src->b_objects);
         return;
     }
     if (stg->kind == CT_KIND_ARRAY) {
         if (stg->proto) {
             ct_stginfo *pstg = ct_stg_of(stg->proto);
-            if (pstg && pstg->kind == CT_KIND_SIMPLE && pstg->typecode[0] == 'c' && pstg->typecode[1] == '\0' && val.tag == RT_T_BYTES) {
-                if (val.v.by->len > stg->length) rt_fail("ValueError", "byte string too long");
+            if (pstg && pstg->kind == CT_KIND_SIMPLE && pstg->typecode[0] == 'c' && pstg->typecode[1] == '\0' && rt_val_is_bytes(val)) {
+                if (rt_val_bytes_ptr(val)->len > stg->length) rt_fail("ValueError", "byte string too long");
                 memset(ptr, 0, (size_t)stg->size);
-                if (val.v.by->len > 0) memcpy(ptr, val.v.by->p, (size_t)val.v.by->len);
+                if (rt_val_bytes_ptr(val)->len > 0) memcpy(ptr, rt_val_bytes_ptr(val)->p, (size_t)rt_val_bytes_ptr(val)->len);
                 return;
             }
         }
-        if (val.tag == RT_T_TUPLE || val.tag == RT_T_LIST) {
+        if (rt_val_is_tuple(val) || rt_val_is_list(val)) {
             rt_val *items = NULL;
             int64_t nitems = 0;
-            if (val.tag == RT_T_TUPLE) { items = val.v.t->items; nitems = val.v.t->len; }
-            else { rt_list_box(val.v.l); items = val.v.l->u.v; nitems = val.v.l->len; }
+            if (rt_val_is_tuple(val)) { items = rt_val_tuple_ptr(val)->items; nitems = rt_val_tuple_ptr(val)->len; }
+            else { rt_list_box(rt_val_list_ptr(val)); items = rt_val_list_ptr(val)->u.v; nitems = rt_val_list_ptr(val)->len; }
             rt_val tmp = rt_val_call(rt_val_class(cls), items, nitems);
-            rt_cdata *src = (rt_cdata *)tmp.v.o;
+            rt_cdata *src = (rt_cdata *)rt_val_obj_ptr(tmp);
             memcpy(ptr, src->b_ptr, (size_t)stg->size);
             ct_keep_ref(owner, tmp);
             return;
         }
     }
-    if ((stg->kind == CT_KIND_STRUCT || stg->kind == CT_KIND_UNION) && val.tag == RT_T_TUPLE) {
-        rt_val tmp = rt_val_call(rt_val_class(cls), val.v.t->items, val.v.t->len);
-        rt_cdata *src = (rt_cdata *)tmp.v.o;
+    if ((stg->kind == CT_KIND_STRUCT || stg->kind == CT_KIND_UNION) && rt_val_is_tuple(val)) {
+        rt_val tmp = rt_val_call(rt_val_class(cls), rt_val_tuple_ptr(val)->items, rt_val_tuple_ptr(val)->len);
+        rt_cdata *src = (rt_cdata *)rt_val_obj_ptr(tmp);
         memcpy(ptr, src->b_ptr, (size_t)stg->size);
         ct_keep_ref(owner, tmp);
         return;
@@ -882,10 +882,10 @@ static rt_val ct_call_type_new(rt_val mcls, rt_val name, rt_val bases, rt_val ns
 static rt_val ct_meta_mul(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail("TypeError", "__mul__ takes 2 arguments");
-    if (a[0].tag != RT_T_CLASS) return rt_not_implemented();
+    if (!rt_val_is_class(a[0])) return rt_not_implemented();
     rt_val rhs = a[1];
-    if (rhs.tag != RT_T_INT && rhs.tag != RT_T_BOOL && rhs.tag != RT_T_BIG) {
-        if (rhs.tag == RT_T_OBJ) {
+    if (!rt_val_is_int(rhs) && !rt_val_is_bool(rhs) && !rt_val_is_big(rhs)) {
+        if (rt_val_is_obj(rhs)) {
             rt_val idx;
             if (!rt_obj_special(rhs, "__index__", NULL, 0, &idx)) return rt_not_implemented();
             rhs = idx;
@@ -895,7 +895,7 @@ static rt_val ct_meta_mul(rt_val *a, int64_t n)
     }
     int64_t len = ct_to_i64(rhs);
     if (len < 0) rt_fail_fmt("ValueError", "Array length must be >= 0, not %lld", (long long)len);
-    return ct_make_array_type(a[0].v.c, len);
+    return ct_make_array_type(rt_val_class_ptr(a[0]), len);
 }
 
 static rt_val ct_meta_rmul(rt_val *a, int64_t n)
@@ -906,21 +906,21 @@ static rt_val ct_meta_rmul(rt_val *a, int64_t n)
 static void ct_extract_writable_buf(rt_val src, unsigned char **p_out, int64_t *len_out)
 {
     if (ct_is_cdata_obj(src)) {
-        rt_cdata *cd = (rt_cdata *)src.v.o;
+        rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(src);
         *p_out = cd->b_ptr;
         *len_out = cd->b_size;
         return;
     }
-    if (src.tag == RT_T_BYTEARRAY) {
-        *p_out = src.v.by->p;
-        *len_out = src.v.by->len;
+    if (rt_val_is_bytearray(src)) {
+        *p_out = rt_val_bytes_ptr(src)->p;
+        *len_out = rt_val_bytes_ptr(src)->len;
         return;
     }
-    if (src.tag == RT_T_MEMVIEW) {
-        if (src.v.by->ro) rt_fail("TypeError", "underlying buffer is not writable");
+    if (rt_val_is_memview(src)) {
+        if (rt_val_bytes_ptr(src)->ro) rt_fail("TypeError", "underlying buffer is not writable");
         if (by_strided(src)) by_not_contiguous();
-        *p_out = src.v.by->p;
-        *len_out = src.v.by->len;
+        *p_out = rt_val_bytes_ptr(src)->p;
+        *len_out = rt_val_bytes_ptr(src)->len;
         return;
     }
     rt_fail("TypeError", "underlying buffer is not writable");
@@ -929,7 +929,7 @@ static void ct_extract_writable_buf(rt_val src, unsigned char **p_out, int64_t *
 static void ct_extract_readable_buf(rt_val src, const unsigned char **p_out, int64_t *len_out)
 {
     if (ct_is_cdata_obj(src)) {
-        rt_cdata *cd = (rt_cdata *)src.v.o;
+        rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(src);
         *p_out = cd->b_ptr;
         *len_out = cd->b_size;
         return;
@@ -941,8 +941,8 @@ static void ct_extract_readable_buf(rt_val src, const unsigned char **p_out, int
 static rt_val ct_meta_from_buffer(rt_val *a, int64_t n)
 {
     if (n < 2 || n > 3) rt_fail_fmt("TypeError", "from_buffer() takes from 1 to 2 positional arguments (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_CLASS) rt_fail("TypeError", "from_buffer() requires a ctypes type");
-    rt_class *cls = a[0].v.c;
+    if (!rt_val_is_class(a[0])) rt_fail("TypeError", "from_buffer() requires a ctypes type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "abstract class");
     int64_t off = (n == 3) ? ct_to_i64(a[2]) : 0;
@@ -961,8 +961,8 @@ static rt_val ct_meta_from_buffer(rt_val *a, int64_t n)
 static rt_val ct_meta_from_buffer_copy(rt_val *a, int64_t n)
 {
     if (n < 2 || n > 3) rt_fail_fmt("TypeError", "from_buffer_copy() takes from 1 to 2 positional arguments (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_CLASS) rt_fail("TypeError", "from_buffer_copy() requires a ctypes type");
-    rt_class *cls = a[0].v.c;
+    if (!rt_val_is_class(a[0])) rt_fail("TypeError", "from_buffer_copy() requires a ctypes type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "abstract class");
     int64_t off = (n == 3) ? ct_to_i64(a[2]) : 0;
@@ -982,8 +982,8 @@ static rt_val ct_meta_from_buffer_copy(rt_val *a, int64_t n)
 static rt_val ct_meta_from_address(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "from_address() takes exactly 1 argument (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_CLASS) rt_fail("TypeError", "from_address() requires a ctypes type");
-    rt_class *cls = a[0].v.c;
+    if (!rt_val_is_class(a[0])) rt_fail("TypeError", "from_address() requires a ctypes type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "abstract class");
     uintptr_t addr = (uintptr_t)ct_to_u64_wrap(a[1]);
@@ -995,33 +995,33 @@ static rt_val ct_meta_from_address(rt_val *a, int64_t n)
 static rt_val ct_meta_from_param(rt_val *a, int64_t n)
 {
     if (n != 2) rt_fail_fmt("TypeError", "from_param() takes exactly 1 argument (%lld given)", (long long)(n - 1));
-    if (a[0].tag != RT_T_CLASS) rt_fail("TypeError", "from_param() requires a ctypes type");
-    rt_class *cls = a[0].v.c;
+    if (!rt_val_is_class(a[0])) rt_fail("TypeError", "from_param() requires a ctypes type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     rt_val val = a[1];
-    if (ct_is_cdata_obj(val) && rt_class_is_subclass(val.v.o->cls, cls)) return val;
-    if (val.tag == RT_T_OBJ && val.v.o->cls == &ct_carg_class) return val;
+    if (ct_is_cdata_obj(val) && rt_class_is_subclass(rt_val_obj_ptr(val)->cls, cls)) return val;
+    if (rt_val_is_obj(val) && rt_val_obj_ptr(val)->cls == &ct_carg_class) return val;
     ct_stginfo *stg = ct_stg_of(cls);
     if (stg && stg->kind == CT_KIND_SIMPLE) {
         rt_val args[1] = { val };
         return rt_val_call(a[0], args, 1);
     }
     if (stg && stg->kind == CT_KIND_POINTER) {
-        if (val.tag == RT_T_NONE) return rt_val_call(a[0], NULL, 0);
+        if (rt_val_is_none(val)) return rt_val_call(a[0], NULL, 0);
         if (stg->proto && ct_is_cdata_obj(val)) {
-            ct_stginfo *vstg = ct_stg_of(val.v.o->cls);
-            if (rt_class_is_subclass(val.v.o->cls, stg->proto) ||
+            ct_stginfo *vstg = ct_stg_of(rt_val_obj_ptr(val)->cls);
+            if (rt_class_is_subclass(rt_val_obj_ptr(val)->cls, stg->proto) ||
                 (vstg && vstg->kind == CT_KIND_ARRAY && vstg->proto == stg->proto)) {
                 rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
-                unsigned char *p = ((rt_cdata *)val.v.o)->b_ptr;
+                unsigned char *p = ((rt_cdata *)rt_val_obj_ptr(val))->b_ptr;
                 memcpy(cd->b_ptr, &p, sizeof p);
                 ct_keep_ref(rt_val_obj(&cd->hdr), val);
                 return rt_val_obj(&cd->hdr);
             }
         }
     }
-    if (val.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(val)) {
         rt_val ap;
-        if (rt_obj_extra_get(val.v.o, rt_name_c("_as_parameter_"), &ap)) {
+        if (rt_obj_extra_get(rt_val_obj_ptr(val), rt_name_c("_as_parameter_"), &ap)) {
             rt_val args[2] = { a[0], ap };
             return ct_meta_from_param(args, 2);
         }
@@ -1041,25 +1041,25 @@ static rt_val ct_meta_in_dll(rt_val *a, int64_t n)
 static rt_val ct_cdata_b_base(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _CData instance");
-    return ((rt_cdata *)a[0].v.o)->b_base;
+    return ((rt_cdata *)rt_val_obj_ptr(a[0]))->b_base;
 }
 
 static rt_val ct_cdata_b_needsfree(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _CData instance");
-    return rt_val_int(((rt_cdata *)a[0].v.o)->b_needsfree ? 1 : 0);
+    return rt_val_int(((rt_cdata *)rt_val_obj_ptr(a[0]))->b_needsfree ? 1 : 0);
 }
 
 static rt_val ct_cdata_objects(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _CData instance");
-    return ((rt_cdata *)a[0].v.o)->b_objects;
+    return ((rt_cdata *)rt_val_obj_ptr(a[0]))->b_objects;
 }
 
 static rt_val ct_cdata_bytes(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "__bytes__ requires a _CData instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     return rt_bytes_from(cd->b_ptr, cd->b_size);
 }
 
@@ -1072,7 +1072,7 @@ static rt_val ct_cdata_from_outparam(rt_val *a, int64_t n)
 static rt_val ct_cdata_setstate(rt_val *a, int64_t n)
 {
     if (n != 3 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "__setstate__ takes 2 arguments");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     const unsigned char *p = NULL;
     int64_t len = 0;
     ct_extract_readable_buf(a[2], &p, &len);
@@ -1087,23 +1087,23 @@ static rt_val ct_simple_meta_new(rt_val *a, int64_t n)
 {
     if (n != 4) rt_fail_fmt("TypeError", "PyCSimpleType.__new__() takes 3 arguments (%lld given)", (long long)(n - 1));
     rt_val cls_v = ct_call_type_new(a[0], a[1], a[2], a[3]);
-    rt_class *cls = cls_v.v.c;
+    rt_class *cls = rt_val_class_ptr(cls_v);
 
     rt_val tv;
     int has_own_type = 0;
-    if (a[3].tag == RT_T_DICT && rt_dict_lookup(a[3].v.d, sys_cstr("_type_"), &tv)) {
+    if (rt_val_is_dict(a[3]) && rt_dict_lookup(rt_val_dict_ptr(a[3]), sys_cstr("_type_"), &tv)) {
         has_own_type = 1;
-    } else if (rt_val_getattr_default(cls_v, rt_name_c("_type_"), rt_val_none()).tag != RT_T_NONE) {
+    } else if (!rt_val_is_none(rt_val_getattr_default(cls_v, rt_name_c("_type_"), rt_val_none()))) {
         tv = rt_val_getattr(cls_v, rt_name_c("_type_"));
     } else {
         rt_fail("AttributeError", "class must define a '_type_' attribute");
     }
-    if (tv.tag != RT_T_STR || tv.v.s->len < 1 || tv.v.s->len > 2) {
+    if (!rt_val_is_str(tv) || rt_val_str_ptr(tv)->len < 1 || rt_val_str_ptr(tv)->len > 2) {
         rt_fail("TypeError", "class must define a '_type_' string attribute");
     }
     char tc[4];
     memset(tc, 0, sizeof tc);
-    memcpy(tc, tv.v.s->p, (size_t)tv.v.s->len);
+    memcpy(tc, rt_val_str_ptr(tv)->p, (size_t)rt_val_str_ptr(tv)->len);
     int64_t sz = 0, al = 1;
     int swappable = 0;
     if (!ct_simple_type_info(tc, &sz, &al, &swappable)) {
@@ -1112,7 +1112,7 @@ static rt_val ct_simple_meta_new(rt_val *a, int64_t n)
 
     int is_swapped_arg = 0;
     rt_val sw_flag;
-    if (a[3].tag == RT_T_DICT && rt_dict_lookup(a[3].v.d, sys_cstr("__canopy_ct_swapped__"), &sw_flag)) {
+    if (rt_val_is_dict(a[3]) && rt_dict_lookup(rt_val_dict_ptr(a[3]), sys_cstr("__canopy_ct_swapped__"), &sw_flag)) {
         is_swapped_arg = rt_val_truthy(sw_flag) ? 1 : 0;
     }
 
@@ -1144,8 +1144,8 @@ static rt_val ct_simple_meta_new(rt_val *a, int64_t n)
             rt_val sbases = rt_val_tuple(rt_tuple_from(1, sbases_arr));
             rt_val sw_args[4] = { a[0], sys_cstr(sname), sbases, rt_val_dict(sns) };
             rt_val sw_cls_v = ct_simple_meta_new(sw_args, 4);
-            stg->swapped_cls = sw_cls_v.v.c;
-            ct_stginfo *sw_stg = ct_stg_get_exact(sw_cls_v.v.c);
+            stg->swapped_cls = rt_val_class_ptr(sw_cls_v);
+            ct_stginfo *sw_stg = ct_stg_get_exact(rt_val_class_ptr(sw_cls_v));
             if (sw_stg) {
                 sw_stg->swapped_cls = cls;
                 sw_stg->direct_simple = stg->direct_simple;
@@ -1168,9 +1168,9 @@ static rt_val ct_simple_meta_new(rt_val *a, int64_t n)
 
 static rt_val ct_simple_new(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "_SimpleCData.__new__ requires a type");
-    if (n > 2) rt_fail_fmt("TypeError", "%s() takes at most 1 argument (%lld given)", a[0].v.c->name, (long long)(n - 1));
-    rt_class *cls = a[0].v.c;
+    if (n < 1 || !rt_val_is_class(a[0])) rt_fail("TypeError", "_SimpleCData.__new__ requires a type");
+    if (n > 2) rt_fail_fmt("TypeError", "%s() takes at most 1 argument (%lld given)", rt_val_class_ptr(a[0])->name, (long long)(n - 1));
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg || stg->kind != CT_KIND_SIMPLE) rt_fail("TypeError", "abstract class");
     rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
@@ -1180,9 +1180,9 @@ static rt_val ct_simple_new(rt_val *a, int64_t n)
 static rt_val ct_simple_init(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _SimpleCData instance");
-    if (n > 2) rt_fail_fmt("TypeError", "%s() takes at most 1 argument (%lld given)", a[0].v.o->cls->name, (long long)(n - 1));
+    if (n > 2) rt_fail_fmt("TypeError", "%s() takes at most 1 argument (%lld given)", rt_val_obj_ptr(a[0])->cls->name, (long long)(n - 1));
     if (n == 2) {
-        rt_cdata *cd = (rt_cdata *)a[0].v.o;
+        rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
         ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
         if (stg) ct_simple_write(stg, cd->b_ptr, a[0], a[1]);
     }
@@ -1192,7 +1192,7 @@ static rt_val ct_simple_init(rt_val *a, int64_t n)
 static rt_val ct_simple_get_value(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _SimpleCData instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || stg->kind != CT_KIND_SIMPLE) rt_fail("TypeError", "invalid _SimpleCData object");
     return ct_simple_read(stg, cd->b_ptr);
@@ -1201,7 +1201,7 @@ static rt_val ct_simple_get_value(rt_val *a, int64_t n)
 static rt_val ct_simple_set_value(rt_val *a, int64_t n)
 {
     if (n != 2 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _SimpleCData instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || stg->kind != CT_KIND_SIMPLE) rt_fail("TypeError", "invalid _SimpleCData object");
     ct_simple_write(stg, cd->b_ptr, a[0], a[1]);
@@ -1211,7 +1211,7 @@ static rt_val ct_simple_set_value(rt_val *a, int64_t n)
 static rt_val ct_simple_repr(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _SimpleCData instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     rt_val val = ct_simple_get_value(a, 1);
     rt_str vr = rt_val_repr(val);
     size_t mark = g_sb.len;
@@ -1225,7 +1225,7 @@ static rt_val ct_simple_repr(rt_val *a, int64_t n)
 static rt_val ct_simple_bool(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _SimpleCData instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     for (int64_t i = 0; i < cd->b_size; i++) {
         if (cd->b_ptr[i] != 0) return rt_val_bool(1);
     }
@@ -1235,7 +1235,7 @@ static rt_val ct_simple_bool(rt_val *a, int64_t n)
 static rt_val ct_simple_from_outparam(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _SimpleCData instance");
-    ct_stginfo *stg = ct_stg_of(a[0].v.o->cls);
+    ct_stginfo *stg = ct_stg_of(rt_val_obj_ptr(a[0])->cls);
     if (stg && stg->direct_simple) return ct_simple_get_value(a, 1);
     return a[0];
 }
@@ -1273,11 +1273,11 @@ static void ct_write_unit_u64(unsigned char *ptr, int64_t unit_sz, int swapped, 
 static rt_val ct_cfield_get(rt_val *a, int64_t n)
 {
     if (n < 2 || n > 3) rt_fail("TypeError", "CField.__get__ takes 1 or 2 arguments");
-    if (a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ct_cfield_class) rt_fail("TypeError", "expected CField");
-    if (a[1].tag == RT_T_NONE) return a[0];
+    if (!rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &ct_cfield_class) rt_fail("TypeError", "expected CField");
+    if (rt_val_is_none(a[1])) return a[0];
     if (!ct_is_cdata_obj(a[1])) rt_fail("TypeError", "expected ctypes instance");
-    rt_cfield *cf = (rt_cfield *)a[0].v.o;
-    rt_cdata *cd = (rt_cdata *)a[1].v.o;
+    rt_cfield *cf = (rt_cfield *)rt_val_obj_ptr(a[0]);
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[1]);
 
     if (cf->is_bitfield) {
         ct_stginfo *fstg = ct_stg_of(cf->ctype);
@@ -1304,10 +1304,10 @@ static rt_val ct_cfield_get(rt_val *a, int64_t n)
 static rt_val ct_cfield_set(rt_val *a, int64_t n)
 {
     if (n != 3) rt_fail("TypeError", "CField.__set__ takes 2 arguments");
-    if (a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ct_cfield_class) rt_fail("TypeError", "expected CField");
+    if (!rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &ct_cfield_class) rt_fail("TypeError", "expected CField");
     if (!ct_is_cdata_obj(a[1])) rt_fail("TypeError", "expected ctypes instance");
-    rt_cfield *cf = (rt_cfield *)a[0].v.o;
-    rt_cdata *cd = (rt_cdata *)a[1].v.o;
+    rt_cfield *cf = (rt_cfield *)rt_val_obj_ptr(a[0]);
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[1]);
 
     if (cf->is_bitfield) {
         ct_stginfo *fstg = ct_stg_of(cf->ctype);
@@ -1327,8 +1327,8 @@ static rt_val ct_cfield_set(rt_val *a, int64_t n)
 
 static rt_val ct_cfield_repr(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_OBJ || a[0].v.o->cls != &ct_cfield_class) rt_fail("TypeError", "expected CField");
-    rt_cfield *cf = (rt_cfield *)a[0].v.o;
+    if (n != 1 || !rt_val_is_obj(a[0]) || rt_val_obj_ptr(a[0])->cls != &ct_cfield_class) rt_fail("TypeError", "expected CField");
+    rt_cfield *cf = (rt_cfield *)rt_val_obj_ptr(a[0]);
     char buf[256];
     if (cf->is_bitfield) {
         snprintf(buf, sizeof buf, "<ctypes.CField '%s' type=%s, ofs=%lld, bit_size=%d, bit_offset=%d>",
@@ -1342,16 +1342,16 @@ static rt_val ct_cfield_repr(rt_val *a, int64_t n)
     return sys_cstr(buf);
 }
 
-static rt_val ct_cfield_prop_offset(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)a[0].v.o)->offset); }
-static rt_val ct_cfield_prop_size(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)a[0].v.o)->size); }
-static rt_val ct_cfield_prop_byte_offset(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)a[0].v.o)->offset); }
-static rt_val ct_cfield_prop_byte_size(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)a[0].v.o)->byte_size); }
-static rt_val ct_cfield_prop_bit_offset(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)a[0].v.o)->bit_offset); }
-static rt_val ct_cfield_prop_bit_size(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)a[0].v.o)->bit_size); }
-static rt_val ct_cfield_prop_is_bitfield(rt_val *a, int64_t n) { (void)n; return rt_val_bool(((rt_cfield *)a[0].v.o)->is_bitfield != 0); }
-static rt_val ct_cfield_prop_is_anonymous(rt_val *a, int64_t n) { (void)n; return rt_val_bool(((rt_cfield *)a[0].v.o)->is_anonymous != 0); }
-static rt_val ct_cfield_prop_name(rt_val *a, int64_t n) { (void)n; rt_cfield *cf = (rt_cfield *)a[0].v.o; return cf->name ? rt_val_str(cf->name->s) : sys_cstr(""); }
-static rt_val ct_cfield_prop_type(rt_val *a, int64_t n) { (void)n; return rt_val_class(((rt_cfield *)a[0].v.o)->ctype); }
+static rt_val ct_cfield_prop_offset(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)rt_val_obj_ptr(a[0]))->offset); }
+static rt_val ct_cfield_prop_size(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)rt_val_obj_ptr(a[0]))->size); }
+static rt_val ct_cfield_prop_byte_offset(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)rt_val_obj_ptr(a[0]))->offset); }
+static rt_val ct_cfield_prop_byte_size(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)rt_val_obj_ptr(a[0]))->byte_size); }
+static rt_val ct_cfield_prop_bit_offset(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)rt_val_obj_ptr(a[0]))->bit_offset); }
+static rt_val ct_cfield_prop_bit_size(rt_val *a, int64_t n) { (void)n; return rt_val_int(((rt_cfield *)rt_val_obj_ptr(a[0]))->bit_size); }
+static rt_val ct_cfield_prop_is_bitfield(rt_val *a, int64_t n) { (void)n; return rt_val_bool(((rt_cfield *)rt_val_obj_ptr(a[0]))->is_bitfield != 0); }
+static rt_val ct_cfield_prop_is_anonymous(rt_val *a, int64_t n) { (void)n; return rt_val_bool(((rt_cfield *)rt_val_obj_ptr(a[0]))->is_anonymous != 0); }
+static rt_val ct_cfield_prop_name(rt_val *a, int64_t n) { (void)n; rt_cfield *cf = (rt_cfield *)rt_val_obj_ptr(a[0]); return cf->name ? rt_val_str(cf->name->s) : sys_cstr(""); }
+static rt_val ct_cfield_prop_type(rt_val *a, int64_t n) { (void)n; return rt_val_class(((rt_cfield *)rt_val_obj_ptr(a[0]))->ctype); }
 
 /* ---------- Structure & Union layout ---------- */
 
@@ -1421,8 +1421,8 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
         rt_iter ait = rt_val_iter(ae->v);
         rt_val an;
         while (rt_iter_next(&ait, &an)) {
-            if (an.tag != RT_T_STR) rt_fail("TypeError", "_anonymous_ must be a sequence of strings");
-            rt_set_add(anon_set.v.st, an);
+            if (!rt_val_is_str(an)) rt_fail("TypeError", "_anonymous_ must be a sequence of strings");
+            rt_set_add(rt_val_set_ptr(anon_set), an);
         }
     }
 
@@ -1463,19 +1463,19 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
 
     for (int64_t i = 0; i < flist->len; i++) {
         rt_val desc = rt_list_item(flist, i);
-        if (desc.tag != RT_T_TUPLE && desc.tag != RT_T_LIST) {
+        if (!rt_val_is_tuple(desc) && !rt_val_is_list(desc)) {
             rt_fail("TypeError", "_fields_ items must be tuples");
         }
-        int64_t dlen = (desc.tag == RT_T_TUPLE) ? desc.v.t->len : desc.v.l->len;
+        int64_t dlen = (rt_val_is_tuple(desc)) ? rt_val_tuple_ptr(desc)->len : rt_val_list_ptr(desc)->len;
         if (dlen < 2 || dlen > 3) {
             rt_fail("TypeError", "_fields_ tuple must have 2 or 3 items");
         }
-        rt_val fname_v = (desc.tag == RT_T_TUPLE) ? desc.v.t->items[0] : rt_list_item(desc.v.l, 0);
-        rt_val ftype_v = (desc.tag == RT_T_TUPLE) ? desc.v.t->items[1] : rt_list_item(desc.v.l, 1);
-        if (fname_v.tag != RT_T_STR) rt_fail("TypeError", "field name must be a string");
-        if (ftype_v.tag != RT_T_CLASS) rt_fail("TypeError", "second item in _fields_ tuple must be a C type");
+        rt_val fname_v = (rt_val_is_tuple(desc)) ? rt_val_tuple_ptr(desc)->items[0] : rt_list_item(rt_val_list_ptr(desc), 0);
+        rt_val ftype_v = (rt_val_is_tuple(desc)) ? rt_val_tuple_ptr(desc)->items[1] : rt_list_item(rt_val_list_ptr(desc), 1);
+        if (!rt_val_is_str(fname_v)) rt_fail("TypeError", "field name must be a string");
+        if (!rt_val_is_class(ftype_v)) rt_fail("TypeError", "second item in _fields_ tuple must be a C type");
 
-        rt_class *fcls = ftype_v.v.c;
+        rt_class *fcls = rt_val_class_ptr(ftype_v);
         ct_stginfo *fstg = ct_stg_of(fcls);
         if (!fstg) rt_fail("TypeError", "second item in _fields_ tuple must be a C type");
 
@@ -1490,7 +1490,7 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
             if (fstg->kind != CT_KIND_SIMPLE || !ct_is_integer_code(fstg->typecode)) {
                 rt_fail_fmt("TypeError", "bit fields not allowed for type %s", fcls->name);
             }
-            rt_val bits_v = (desc.tag == RT_T_TUPLE) ? desc.v.t->items[2] : rt_list_item(desc.v.l, 2);
+            rt_val bits_v = (rt_val_is_tuple(desc)) ? rt_val_tuple_ptr(desc)->items[2] : rt_list_item(rt_val_list_ptr(desc), 2);
             int64_t b64 = ct_to_i64(bits_v);
             if (b64 <= 0 || b64 > fsz * 8) {
                 rt_fail("ValueError", "number of bits invalid for bit field");
@@ -1539,14 +1539,14 @@ static void ct_struct_set_fields(rt_class *cls, ct_stginfo *stg, rt_val fields_v
 
         ct_field_info fi;
         memset(&fi, 0, sizeof fi);
-        fi.name = rt_name_intern(*fname_v.v.s);
+        fi.name = rt_name_intern(*rt_val_str_ptr(fname_v));
         fi.ctype = fcls;
         fi.offset = field_off;
         fi.size = fsz;
         fi.bit_offset = field_bit_off;
         fi.bit_size = is_bf ? bits : 0;
         fi.is_bitfield = is_bf;
-        fi.is_anonymous = rt_set_has(anon_set.v.st, fname_v) ? 1 : 0;
+        fi.is_anonymous = rt_set_has(rt_val_set_ptr(anon_set), fname_v) ? 1 : 0;
         arr[out_idx++] = fi;
 
         rt_val cfv = ct_make_cfield_obj(&fi, swapped_bits);
@@ -1583,14 +1583,14 @@ static rt_val ct_struct_union_meta_new(rt_val *a, int64_t n, int is_union)
     rt_val fields_v;
     int has_fields = 0;
     rt_val ns_for_new = a[3];
-    if (a[3].tag == RT_T_DICT && rt_dict_lookup(a[3].v.d, sys_cstr("_fields_"), &fields_v)) {
+    if (rt_val_is_dict(a[3]) && rt_dict_lookup(rt_val_dict_ptr(a[3]), sys_cstr("_fields_"), &fields_v)) {
         has_fields = 1;
         rt_dict *copy = rt_dict_new();
-        rt_dict *src = a[3].v.d;
+        rt_dict *src = rt_val_dict_ptr(a[3]);
         for (int64_t i = 0; i < src->nent; i++) {
-            if (src->ent[i].key.tag == RT_T_DUMMY) continue;
-            if (src->ent[i].key.tag == RT_T_STR && src->ent[i].key.v.s->len == 8 &&
-                memcmp(src->ent[i].key.v.s->p, "_fields_", 8) == 0) {
+            if (rt_val_is_dummy(src->ent[i].key)) continue;
+            if (rt_val_is_str(src->ent[i].key) && rt_val_str_ptr(src->ent[i].key)->len == 8 &&
+                memcmp(rt_val_str_ptr(src->ent[i].key)->p, "_fields_", 8) == 0) {
                 continue;
             }
             rt_dict_set(copy, src->ent[i].key, src->ent[i].value);
@@ -1599,7 +1599,7 @@ static rt_val ct_struct_union_meta_new(rt_val *a, int64_t n, int is_union)
     }
 
     rt_val cls_v = ct_call_type_new(a[0], a[1], a[2], ns_for_new);
-    rt_class *cls = cls_v.v.c;
+    rt_class *cls = rt_val_class_ptr(cls_v);
 
     ct_stginfo *stg = ct_stg_alloc(is_union ? CT_KIND_UNION : CT_KIND_STRUCT);
     if (cls->nbases > 0) {
@@ -1626,11 +1626,11 @@ static rt_val ct_union_meta_new(rt_val *a, int64_t n) { return ct_struct_union_m
 static rt_val ct_struct_union_meta_setattr(rt_val *a, int64_t n, int is_union)
 {
     if (n != 3) rt_fail("TypeError", "__setattr__ takes 2 arguments");
-    if (a[0].tag != RT_T_CLASS) rt_fail("TypeError", "expected ctypes type");
-    if (a[1].tag != RT_T_STR) rt_fail("TypeError", "attribute name must be string");
-    const rt_name *nm = rt_name_intern(*a[1].v.s);
-    if (a[1].v.s->len == 8 && memcmp(a[1].v.s->p, "_fields_", 8) == 0) {
-        rt_class *cls = a[0].v.c;
+    if (!rt_val_is_class(a[0])) rt_fail("TypeError", "expected ctypes type");
+    if (!rt_val_is_str(a[1])) rt_fail("TypeError", "attribute name must be string");
+    const rt_name *nm = rt_name_intern(*rt_val_str_ptr(a[1]));
+    if (rt_val_str_ptr(a[1])->len == 8 && memcmp(rt_val_str_ptr(a[1])->p, "_fields_", 8) == 0) {
+        rt_class *cls = rt_val_class_ptr(a[0]);
         ct_stginfo *stg = ct_stg_get_exact(cls);
         if (!stg) {
             stg = ct_stg_alloc(is_union ? CT_KIND_UNION : CT_KIND_STRUCT);
@@ -1650,8 +1650,8 @@ static rt_val ct_union_meta_setattr(rt_val *a, int64_t n) { return ct_struct_uni
 static rt_val ct_struct_new(rt_val *a, int64_t n)
 {
     (void)n;
-    if (a[0].tag != RT_T_CLASS) rt_fail("TypeError", "Structure.__new__ requires a type");
-    rt_class *cls = a[0].v.c;
+    if (!rt_val_is_class(a[0])) rt_fail("TypeError", "Structure.__new__ requires a type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "abstract class");
     rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
@@ -1662,12 +1662,12 @@ static rt_val ct_struct_init(rt_val *a, int64_t n)
 {
     (void)n;
     if (!ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Structure or Union instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg) return rt_val_none();
 
-    rt_tuple *pos = (a[1].tag == RT_T_TUPLE) ? a[1].v.t : NULL;
-    rt_dict *kw = (a[2].tag == RT_T_DICT) ? a[2].v.d : NULL;
+    rt_tuple *pos = (rt_val_is_tuple(a[1])) ? rt_val_tuple_ptr(a[1]) : NULL;
+    rt_dict *kw = (rt_val_is_dict(a[2])) ? rt_val_dict_ptr(a[2]) : NULL;
     int64_t npos = pos ? pos->len : 0;
 
     if (stg->kind == CT_KIND_UNION && npos > 1) {
@@ -1688,9 +1688,9 @@ static rt_val ct_struct_init(rt_val *a, int64_t n)
     }
     if (kw && kw->len > 0) {
         for (int64_t i = 0; i < kw->nent; i++) {
-            if (kw->ent[i].key.tag == RT_T_DUMMY) continue;
-            if (kw->ent[i].key.tag != RT_T_STR) continue;
-            const rt_name *kn = rt_name_intern(*kw->ent[i].key.v.s);
+            if (rt_val_is_dummy(kw->ent[i].key)) continue;
+            if (!rt_val_is_str(kw->ent[i].key)) continue;
+            const rt_name *kn = rt_name_intern(*rt_val_str_ptr(kw->ent[i].key));
             rt_val_setattr(a[0], kn, kw->ent[i].value);
         }
     }
@@ -1702,7 +1702,7 @@ static rt_val ct_struct_init(rt_val *a, int64_t n)
 static rt_val ct_char_arr_get_value(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     int64_t len = cd->b_length;
     int64_t slen = 0;
     while (slen < len && cd->b_ptr[slen] != 0) slen++;
@@ -1712,11 +1712,11 @@ static rt_val ct_char_arr_get_value(rt_val *a, int64_t n)
 static rt_val ct_char_arr_set_value(rt_val *a, int64_t n)
 {
     if (n != 2 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    if (a[1].tag != RT_T_BYTES) rt_fail_fmt("TypeError", "bytes expected instead of %s instance", tag_name(a[1]));
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
-    int64_t slen = a[1].v.by->len;
+    if (!rt_val_is_bytes(a[1])) rt_fail_fmt("TypeError", "bytes expected instead of %s instance", tag_name(a[1]));
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
+    int64_t slen = rt_val_bytes_ptr(a[1])->len;
     if (slen > cd->b_length) rt_fail("ValueError", "byte string too long");
-    if (slen > 0) memcpy(cd->b_ptr, a[1].v.by->p, (size_t)slen);
+    if (slen > 0) memcpy(cd->b_ptr, rt_val_bytes_ptr(a[1])->p, (size_t)slen);
     if (slen < cd->b_length) cd->b_ptr[slen] = 0;
     return rt_val_none();
 }
@@ -1724,7 +1724,7 @@ static rt_val ct_char_arr_set_value(rt_val *a, int64_t n)
 static rt_val ct_char_arr_get_raw(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     return rt_bytes_from(cd->b_ptr, cd->b_length);
 }
 
@@ -1734,7 +1734,7 @@ static rt_val ct_char_arr_set_raw(rt_val *a, int64_t n)
     const unsigned char *p = NULL;
     int64_t slen = 0;
     ct_extract_readable_buf(a[1], &p, &slen);
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     if (slen > cd->b_length) rt_fail("ValueError", "byte string too long");
     if (slen > 0) memcpy(cd->b_ptr, p, (size_t)slen);
     return rt_val_none();
@@ -1743,7 +1743,7 @@ static rt_val ct_char_arr_set_raw(rt_val *a, int64_t n)
 static rt_val ct_wchar_arr_get_value(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     const wchar_t *wp = (const wchar_t *)cd->b_ptr;
     int64_t slen = 0;
     while (slen < cd->b_length && wp[slen] != (wchar_t)0) slen++;
@@ -1753,12 +1753,12 @@ static rt_val ct_wchar_arr_get_value(rt_val *a, int64_t n)
 static rt_val ct_wchar_arr_set_value(rt_val *a, int64_t n)
 {
     if (n != 2 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    if (a[1].tag != RT_T_STR) rt_fail_fmt("TypeError", "unicode string expected instead of %s instance", tag_name(a[1]));
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
-    int64_t nw = ct_str_to_wchars(*a[1].v.s, NULL, 0);
+    if (!rt_val_is_str(a[1])) rt_fail_fmt("TypeError", "unicode string expected instead of %s instance", tag_name(a[1]));
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
+    int64_t nw = ct_str_to_wchars(*rt_val_str_ptr(a[1]), NULL, 0);
     if (nw > cd->b_length) rt_fail("ValueError", "string too long");
     wchar_t *wp = (wchar_t *)cd->b_ptr;
-    ct_str_to_wchars(*a[1].v.s, wp, cd->b_length);
+    ct_str_to_wchars(*rt_val_str_ptr(a[1]), wp, cd->b_length);
     if (nw < cd->b_length) wp[nw] = (wchar_t)0;
     return rt_val_none();
 }
@@ -1774,20 +1774,20 @@ static rt_val ct_array_meta_new(rt_val *a, int64_t n)
 {
     if (n != 4) rt_fail_fmt("TypeError", "PyCArrayType.__new__() takes 3 arguments (%lld given)", (long long)(n - 1));
     rt_val cls_v = ct_call_type_new(a[0], a[1], a[2], a[3]);
-    rt_class *cls = cls_v.v.c;
+    rt_class *cls = rt_val_class_ptr(cls_v);
 
     rt_val tv = rt_val_getattr_default(cls_v, rt_name_c("_type_"), rt_val_none());
     rt_val lv = rt_val_getattr_default(cls_v, rt_name_c("_length_"), rt_val_none());
-    if (tv.tag != RT_T_CLASS) rt_fail("TypeError", "_type_ must have storage info");
-    ct_stginfo *estg = ct_stg_of(tv.v.c);
+    if (!rt_val_is_class(tv)) rt_fail("TypeError", "_type_ must have storage info");
+    ct_stginfo *estg = ct_stg_of(rt_val_class_ptr(tv));
     if (!estg) rt_fail("TypeError", "_type_ must have storage info");
-    if (lv.tag == RT_T_NONE) rt_fail("AttributeError", "class must define a '_length_' attribute");
+    if (rt_val_is_none(lv)) rt_fail("AttributeError", "class must define a '_length_' attribute");
     int64_t length = ct_to_i64(lv);
     if (length < 0) rt_fail("ValueError", "The '_length_' attribute must not be negative");
     if (estg->size > 0 && length > INT64_MAX / estg->size) rt_fail("OverflowError", "array too large");
 
     ct_stginfo *stg = ct_stg_alloc(CT_KIND_ARRAY);
-    stg->proto = tv.v.c;
+    stg->proto = rt_val_class_ptr(tv);
     stg->length = length;
     stg->size = estg->size * length;
     stg->align = estg->align;
@@ -1831,15 +1831,15 @@ static rt_val ct_make_array_type(rt_class *elem_cls, int64_t length)
     }
     ct_arr_cache[ct_arr_len].elem = elem_cls;
     ct_arr_cache[ct_arr_len].len = length;
-    ct_arr_cache[ct_arr_len].arr_cls = arr_cls_v.v.c;
+    ct_arr_cache[ct_arr_len].arr_cls = rt_val_class_ptr(arr_cls_v);
     ct_arr_len++;
     return arr_cls_v;
 }
 
 static rt_val ct_array_new(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "Array.__new__ requires a type");
-    rt_class *cls = a[0].v.c;
+    if (n < 1 || !rt_val_is_class(a[0])) rt_fail("TypeError", "Array.__new__ requires a type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg || stg->kind != CT_KIND_ARRAY) rt_fail("TypeError", "abstract class");
     rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
@@ -1849,7 +1849,7 @@ static rt_val ct_array_new(rt_val *a, int64_t n)
 static rt_val ct_array_init(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || stg->kind != CT_KIND_ARRAY) return rt_val_none();
     int64_t ninit = n - 1;
@@ -1865,13 +1865,13 @@ static rt_val ct_array_init(rt_val *a, int64_t n)
 static rt_val ct_array_len(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    return rt_val_int(((rt_cdata *)a[0].v.o)->b_length);
+    return rt_val_int(((rt_cdata *)rt_val_obj_ptr(a[0]))->b_length);
 }
 
 static rt_val ct_array_getitem(rt_val *a, int64_t n)
 {
     if (n != 2 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     ct_stginfo *estg = ct_stg_of(stg->proto);
     int64_t esz = estg ? estg->size : 0;
@@ -1917,7 +1917,7 @@ static rt_val ct_array_getitem(rt_val *a, int64_t n)
 static rt_val ct_array_setitem(rt_val *a, int64_t n)
 {
     if (n != 3 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected Array instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     ct_stginfo *estg = ct_stg_of(stg->proto);
     int64_t esz = estg ? estg->size : 0;
@@ -1933,9 +1933,9 @@ static rt_val ct_array_setitem(rt_val *a, int64_t n)
         int64_t start = 0, step = 1;
         int64_t cnt = slice_adjust(len, ha, ia, hb, ib, hc, ic, &start, &step);
         if (cnt < 0) cnt = 0;
-        if (estg && estg->kind == CT_KIND_SIMPLE && estg->typecode[1] == '\0' && estg->typecode[0] == 'c' && a[2].tag == RT_T_BYTES) {
-            if (a[2].v.by->len != cnt) rt_fail("ValueError", "Can only assign sequence of same size");
-            for (int64_t k = 0; k < cnt; k++) cd->b_ptr[start + k * step] = a[2].v.by->p[k];
+        if (estg && estg->kind == CT_KIND_SIMPLE && estg->typecode[1] == '\0' && estg->typecode[0] == 'c' && rt_val_is_bytes(a[2])) {
+            if (rt_val_bytes_ptr(a[2])->len != cnt) rt_fail("ValueError", "Can only assign sequence of same size");
+            for (int64_t k = 0; k < cnt; k++) cd->b_ptr[start + k * step] = rt_val_bytes_ptr(a[2])->p[k];
             return rt_val_none();
         }
         rt_list *vals = rt_list_new();
@@ -1963,7 +1963,7 @@ static rt_val ct_array_iter(rt_val *a, int64_t n)
     rt_ct_arr_iter *it = (rt_ct_arr_iter *)rt_obj_new(&ct_arr_iter_class, sizeof(rt_ct_arr_iter));
     it->arr = a[0];
     it->idx = 0;
-    it->len = ((rt_cdata *)a[0].v.o)->b_length;
+    it->len = ((rt_cdata *)rt_val_obj_ptr(a[0]))->b_length;
     return rt_val_obj(&it->hdr);
 }
 
@@ -1976,7 +1976,7 @@ static rt_val ct_arr_iter_self(rt_val *a, int64_t n)
 static rt_val ct_arr_iter_next(rt_val *a, int64_t n)
 {
     (void)n;
-    rt_ct_arr_iter *it = (rt_ct_arr_iter *)a[0].v.o;
+    rt_ct_arr_iter *it = (rt_ct_arr_iter *)rt_val_obj_ptr(a[0]);
     if (it->idx >= it->len) rt_fail("StopIteration", "");
     rt_val args[2] = { it->arr, rt_val_int(it->idx++) };
     return ct_array_getitem(args, 2);
@@ -1988,7 +1988,7 @@ static rt_val ct_ptr_meta_new(rt_val *a, int64_t n)
 {
     if (n != 4) rt_fail_fmt("TypeError", "PyCPointerType.__new__() takes 3 arguments (%lld given)", (long long)(n - 1));
     rt_val cls_v = ct_call_type_new(a[0], a[1], a[2], a[3]);
-    rt_class *cls = cls_v.v.c;
+    rt_class *cls = rt_val_class_ptr(cls_v);
 
     ct_stginfo *stg = ct_stg_alloc(CT_KIND_POINTER);
     stg->size = (int64_t)sizeof(void *);
@@ -1996,11 +1996,11 @@ static rt_val ct_ptr_meta_new(rt_val *a, int64_t n)
     stg->length = 1;
 
     rt_val tv;
-    if (a[3].tag == RT_T_DICT && rt_dict_lookup(a[3].v.d, sys_cstr("_type_"), &tv)) {
-        if (tv.tag != RT_T_CLASS || !ct_stg_of(tv.v.c)) {
+    if (rt_val_is_dict(a[3]) && rt_dict_lookup(rt_val_dict_ptr(a[3]), sys_cstr("_type_"), &tv)) {
+        if (!rt_val_is_class(tv) || !ct_stg_of(rt_val_class_ptr(tv))) {
             rt_fail("TypeError", "_type_ must be a type");
         }
-        stg->proto = tv.v.c;
+        stg->proto = rt_val_class_ptr(tv);
         rt_raw_setattr(tv, rt_name_c("__pointer_type__"), cls_v);
     }
     ct_stg_put(cls, stg);
@@ -2009,12 +2009,12 @@ static rt_val ct_ptr_meta_new(rt_val *a, int64_t n)
 
 static rt_val ct_ptr_meta_set_type(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "set_type() takes 1 argument");
-    if (a[1].tag != RT_T_CLASS || !ct_stg_of(a[1].v.c)) rt_fail("TypeError", "_type_ must be a type");
-    rt_class *cls = a[0].v.c;
+    if (n != 2 || !rt_val_is_class(a[0])) rt_fail("TypeError", "set_type() takes 1 argument");
+    if (!rt_val_is_class(a[1]) || !ct_stg_of(rt_val_class_ptr(a[1]))) rt_fail("TypeError", "_type_ must be a type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg || stg->kind != CT_KIND_POINTER) rt_fail("TypeError", "not a pointer type");
-    stg->proto = a[1].v.c;
+    stg->proto = rt_val_class_ptr(a[1]);
     rt_raw_setattr(a[0], rt_name_c("_type_"), a[1]);
     rt_raw_setattr(a[1], rt_name_c("__pointer_type__"), a[0]);
     return rt_val_none();
@@ -2022,8 +2022,8 @@ static rt_val ct_ptr_meta_set_type(rt_val *a, int64_t n)
 
 static rt_val ct_ptr_new(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "_Pointer.__new__ requires a type");
-    rt_class *cls = a[0].v.c;
+    if (n < 1 || !rt_val_is_class(a[0])) rt_fail("TypeError", "_Pointer.__new__ requires a type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg || stg->kind != CT_KIND_POINTER) rt_fail("TypeError", "abstract class");
     rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
@@ -2033,15 +2033,15 @@ static rt_val ct_ptr_new(rt_val *a, int64_t n)
 static rt_val ct_ptr_init(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _Pointer instance");
-    if (n > 2) rt_fail_fmt("TypeError", "%s() takes at most 1 argument (%lld given)", a[0].v.o->cls->name, (long long)(n - 1));
-    if (n == 1 || a[1].tag == RT_T_NONE) return rt_val_none();
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    if (n > 2) rt_fail_fmt("TypeError", "%s() takes at most 1 argument (%lld given)", rt_val_obj_ptr(a[0])->cls->name, (long long)(n - 1));
+    if (n == 1 || rt_val_is_none(a[1])) return rt_val_none();
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || !stg->proto) rt_fail("TypeError", "pointer type has no _type_");
-    if (!ct_is_cdata_obj(a[1]) || !rt_class_is_subclass(a[1].v.o->cls, stg->proto)) {
+    if (!ct_is_cdata_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, stg->proto)) {
         rt_fail_fmt("TypeError", "expected %s instead of %s", stg->proto->name, tag_name(a[1]));
     }
-    unsigned char *target = ((rt_cdata *)a[1].v.o)->b_ptr;
+    unsigned char *target = ((rt_cdata *)rt_val_obj_ptr(a[1]))->b_ptr;
     memcpy(cd->b_ptr, &target, sizeof target);
     ct_keep_ref(a[0], a[1]);
     return rt_val_none();
@@ -2050,7 +2050,7 @@ static rt_val ct_ptr_init(rt_val *a, int64_t n)
 static rt_val ct_ptr_get_contents(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _Pointer instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || !stg->proto) rt_fail("TypeError", "pointer type has no _type_");
     unsigned char *target = NULL;
@@ -2062,13 +2062,13 @@ static rt_val ct_ptr_get_contents(rt_val *a, int64_t n)
 static rt_val ct_ptr_set_contents(rt_val *a, int64_t n)
 {
     if (n != 2 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _Pointer instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || !stg->proto) rt_fail("TypeError", "pointer type has no _type_");
-    if (!ct_is_cdata_obj(a[1]) || !rt_class_is_subclass(a[1].v.o->cls, stg->proto)) {
+    if (!ct_is_cdata_obj(a[1]) || !rt_class_is_subclass(rt_val_obj_ptr(a[1])->cls, stg->proto)) {
         rt_fail_fmt("TypeError", "expected %s instead of %s", stg->proto->name, tag_name(a[1]));
     }
-    unsigned char *target = ((rt_cdata *)a[1].v.o)->b_ptr;
+    unsigned char *target = ((rt_cdata *)rt_val_obj_ptr(a[1]))->b_ptr;
     memcpy(cd->b_ptr, &target, sizeof target);
     ct_keep_ref(a[0], a[1]);
     return rt_val_none();
@@ -2077,7 +2077,7 @@ static rt_val ct_ptr_set_contents(rt_val *a, int64_t n)
 static rt_val ct_ptr_getitem(rt_val *a, int64_t n)
 {
     if (n != 2 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _Pointer instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || !stg->proto) rt_fail("TypeError", "pointer type has no _type_");
     unsigned char *target = NULL;
@@ -2088,10 +2088,10 @@ static rt_val ct_ptr_getitem(rt_val *a, int64_t n)
 
     rt_val s0, s1, s2;
     if (rt_slice_unpack(a[1], &s0, &s1, &s2)) {
-        if (s1.tag == RT_T_NONE) rt_fail("ValueError", "slice stop is required");
-        int64_t start = (s0.tag == RT_T_NONE) ? 0 : ct_to_i64(s0);
+        if (rt_val_is_none(s1)) rt_fail("ValueError", "slice stop is required");
+        int64_t start = (rt_val_is_none(s0)) ? 0 : ct_to_i64(s0);
         int64_t stop = ct_to_i64(s1);
-        int64_t step = (s2.tag == RT_T_NONE) ? 1 : ct_to_i64(s2);
+        int64_t step = (rt_val_is_none(s2)) ? 1 : ct_to_i64(s2);
         if (step == 0) rt_fail("ValueError", "slice step cannot be zero");
         int64_t cnt = 0;
         if (step > 0 && start < stop) cnt = (stop - start - 1) / step + 1;
@@ -2124,7 +2124,7 @@ static rt_val ct_ptr_getitem(rt_val *a, int64_t n)
 static rt_val ct_ptr_setitem(rt_val *a, int64_t n)
 {
     if (n != 3 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _Pointer instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     if (!stg || !stg->proto) rt_fail("TypeError", "pointer type has no _type_");
     unsigned char *target = NULL;
@@ -2140,7 +2140,7 @@ static rt_val ct_ptr_setitem(rt_val *a, int64_t n)
 static rt_val ct_ptr_bool(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected _Pointer instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     void *p = NULL;
     memcpy(&p, cd->b_ptr, sizeof p);
     return rt_val_bool(p != NULL);
@@ -2150,19 +2150,19 @@ static rt_val ct_ptr_bool(rt_val *a, int64_t n)
 
 static void *ct_arg_as_ptr(rt_val v)
 {
-    if (v.tag == RT_T_NONE) return NULL;
-    if (v.tag == RT_T_INT || v.tag == RT_T_BOOL || v.tag == RT_T_BIG) {
+    if (rt_val_is_none(v)) return NULL;
+    if (rt_val_is_int(v) || rt_val_is_bool(v) || rt_val_is_big(v)) {
         return (void *)(uintptr_t)ct_to_u64_wrap(v);
     }
-    if (v.tag == RT_T_BYTES || v.tag == RT_T_BYTEARRAY || v.tag == RT_T_MEMVIEW) {
+    if (rt_val_is_bytes(v) || rt_val_is_bytearray(v) || rt_val_is_memview(v)) {
         if (by_strided(v)) by_not_contiguous();
-        return (void *)v.v.by->p;
+        return (void *)rt_val_bytes_ptr(v)->p;
     }
-    if (v.tag == RT_T_OBJ && v.v.o->cls == &ct_carg_class) {
-        return (void *)((rt_carg *)v.v.o)->ptr;
+    if (rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &ct_carg_class) {
+        return (void *)((rt_carg *)rt_val_obj_ptr(v))->ptr;
     }
     if (ct_is_cdata_obj(v)) {
-        rt_cdata *cd = (rt_cdata *)v.v.o;
+        rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(v);
         ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
         if (stg) {
             if (stg->kind == CT_KIND_POINTER || stg->kind == CT_KIND_FUNCPTR) {
@@ -2179,9 +2179,9 @@ static void *ct_arg_as_ptr(rt_val v)
         }
         return (void *)cd->b_ptr;
     }
-    if (v.tag == RT_T_OBJ) {
+    if (rt_val_is_obj(v)) {
         rt_val ap;
-        if (rt_obj_extra_get(v.v.o, rt_name_c("_as_parameter_"), &ap)) {
+        if (rt_obj_extra_get(rt_val_obj_ptr(v), rt_name_c("_as_parameter_"), &ap)) {
             return ct_arg_as_ptr(ap);
         }
     }
@@ -2194,14 +2194,14 @@ static rt_val ct_funcptr_meta_new(rt_val *a, int64_t n)
 {
     if (n != 4) rt_fail_fmt("TypeError", "PyCFuncPtrType.__new__() takes 3 arguments (%lld given)", (long long)(n - 1));
     rt_val cls_v = ct_call_type_new(a[0], a[1], a[2], a[3]);
-    rt_class *cls = cls_v.v.c;
+    rt_class *cls = rt_val_class_ptr(cls_v);
 
     ct_stginfo *stg = ct_stg_alloc(CT_KIND_FUNCPTR);
     stg->size = (int64_t)sizeof(void *);
     stg->align = (int64_t)_Alignof(void *);
     stg->length = 1;
     rt_val fv = rt_val_getattr_default(cls_v, rt_name_c("_flags_"), rt_val_int(CT_FUNCFLAG_CDECL));
-    if (fv.tag == RT_T_INT || fv.tag == RT_T_BOOL) stg->flags = ct_to_i64(fv);
+    if (rt_val_is_int(fv) || rt_val_is_bool(fv)) stg->flags = ct_to_i64(fv);
     stg->restype = rt_val_getattr_default(cls_v, rt_name_c("_restype_"), rt_val_none());
     stg->argtypes = rt_val_getattr_default(cls_v, rt_name_c("_argtypes_"), rt_val_none());
     ct_stg_put(cls, stg);
@@ -2210,8 +2210,8 @@ static rt_val ct_funcptr_meta_new(rt_val *a, int64_t n)
 
 static rt_val ct_funcptr_new(rt_val *a, int64_t n)
 {
-    if (n < 1 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "CFuncPtr.__new__ requires a type");
-    rt_class *cls = a[0].v.c;
+    if (n < 1 || !rt_val_is_class(a[0])) rt_fail("TypeError", "CFuncPtr.__new__ requires a type");
+    rt_class *cls = rt_val_class_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg || stg->kind != CT_KIND_FUNCPTR) rt_fail("TypeError", "abstract class");
     rt_cdata *cd = ct_cdata_alloc(cls, NULL, stg->size, rt_val_none());
@@ -2221,19 +2221,19 @@ static rt_val ct_funcptr_new(rt_val *a, int64_t n)
 static rt_val ct_funcptr_init(rt_val *a, int64_t n)
 {
     if (n < 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected CFuncPtr instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     if (n == 1) return rt_val_none();
     rt_val spec = a[1];
-    if (spec.tag == RT_T_INT || spec.tag == RT_T_BOOL || spec.tag == RT_T_BIG) {
+    if (rt_val_is_int(spec) || rt_val_is_bool(spec) || rt_val_is_big(spec)) {
         uintptr_t addr = (uintptr_t)ct_to_u64_wrap(spec);
         cd->fn_addr = addr;
         memcpy(cd->b_ptr, &addr, sizeof addr);
         return rt_val_none();
     }
-    if (spec.tag == RT_T_TUPLE) {
+    if (rt_val_is_tuple(spec)) {
         ct_ffi_not_impl();
     }
-    if (spec.tag == RT_T_FUNC || spec.tag == RT_T_BOUND || spec.tag == RT_T_CLASS || spec.tag == RT_T_OBJ) {
+    if (rt_val_is_func(spec) || rt_val_is_bound(spec) || rt_val_is_class(spec) || rt_val_is_obj(spec)) {
         cd->fn_callable = spec;
         return rt_val_none();
     }
@@ -2244,8 +2244,8 @@ static rt_val ct_funcptr_call(rt_val *a, int64_t n)
 {
     (void)n;
     if (!ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected CFuncPtr instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
-    rt_tuple *pos = (a[1].tag == RT_T_TUPLE) ? a[1].v.t : NULL;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
+    rt_tuple *pos = (rt_val_is_tuple(a[1])) ? rt_val_tuple_ptr(a[1]) : NULL;
     int64_t nargs = pos ? pos->len : 0;
     rt_val *args = pos ? pos->items : NULL;
 
@@ -2269,8 +2269,8 @@ static rt_val ct_funcptr_call(rt_val *a, int64_t n)
     }
     if (cd->fn_addr == (uintptr_t)&ct_sentinel_cast) {
         if (nargs != 3) rt_fail("TypeError", "cast() takes exactly 2 arguments");
-        if (args[2].tag != RT_T_CLASS) rt_fail("TypeError", "cast() argument 2 must be a pointer type");
-        rt_class *typ = args[2].v.c;
+        if (!rt_val_is_class(args[2])) rt_fail("TypeError", "cast() argument 2 must be a pointer type");
+        rt_class *typ = rt_val_class_ptr(args[2]);
         ct_stginfo *tstg = ct_stg_of(typ);
         int is_ptr_type = tstg && (tstg->kind == CT_KIND_POINTER || tstg->kind == CT_KIND_FUNCPTR ||
             (tstg->kind == CT_KIND_SIMPLE && tstg->typecode[1] == '\0' &&
@@ -2328,15 +2328,15 @@ static rt_val ct_funcptr_call(rt_val *a, int64_t n)
 static rt_val ct_funcptr_bool(rt_val *a, int64_t n)
 {
     if (n != 1 || !ct_is_cdata_obj(a[0])) rt_fail("TypeError", "expected CFuncPtr instance");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
-    return rt_val_bool(cd->fn_addr != 0 || cd->fn_callable.tag != RT_T_NONE);
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
+    return rt_val_bool(cd->fn_addr != 0 || !rt_val_is_none(cd->fn_callable));
 }
 
 static rt_val ct_funcptr_get_restype(rt_val *a, int64_t n)
 {
     (void)n;
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
-    if (cd->fn_restype.tag != RT_T_DUMMY) return cd->fn_restype;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
+    if (!rt_val_is_dummy(cd->fn_restype)) return cd->fn_restype;
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     return stg ? stg->restype : rt_val_none();
 }
@@ -2344,15 +2344,15 @@ static rt_val ct_funcptr_get_restype(rt_val *a, int64_t n)
 static rt_val ct_funcptr_set_restype(rt_val *a, int64_t n)
 {
     (void)n;
-    ((rt_cdata *)a[0].v.o)->fn_restype = a[1];
+    ((rt_cdata *)rt_val_obj_ptr(a[0]))->fn_restype = a[1];
     return rt_val_none();
 }
 
 static rt_val ct_funcptr_get_argtypes(rt_val *a, int64_t n)
 {
     (void)n;
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
-    if (cd->fn_argtypes.tag != RT_T_DUMMY) return cd->fn_argtypes;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
+    if (!rt_val_is_dummy(cd->fn_argtypes)) return cd->fn_argtypes;
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     return stg ? stg->argtypes : rt_val_none();
 }
@@ -2360,20 +2360,20 @@ static rt_val ct_funcptr_get_argtypes(rt_val *a, int64_t n)
 static rt_val ct_funcptr_set_argtypes(rt_val *a, int64_t n)
 {
     (void)n;
-    ((rt_cdata *)a[0].v.o)->fn_argtypes = a[1];
+    ((rt_cdata *)rt_val_obj_ptr(a[0]))->fn_argtypes = a[1];
     return rt_val_none();
 }
 
 static rt_val ct_funcptr_get_errcheck(rt_val *a, int64_t n)
 {
     (void)n;
-    return ((rt_cdata *)a[0].v.o)->fn_errcheck;
+    return ((rt_cdata *)rt_val_obj_ptr(a[0]))->fn_errcheck;
 }
 
 static rt_val ct_funcptr_set_errcheck(rt_val *a, int64_t n)
 {
     (void)n;
-    ((rt_cdata *)a[0].v.o)->fn_errcheck = a[1];
+    ((rt_cdata *)rt_val_obj_ptr(a[0]))->fn_errcheck = a[1];
     return rt_val_none();
 }
 
@@ -2382,13 +2382,13 @@ static rt_val ct_funcptr_set_errcheck(rt_val *a, int64_t n)
 static rt_val ct_carg_obj(rt_val *a, int64_t n)
 {
     (void)n;
-    return ((rt_carg *)a[0].v.o)->obj;
+    return ((rt_carg *)rt_val_obj_ptr(a[0]))->obj;
 }
 
 static rt_val ct_carg_repr(rt_val *a, int64_t n)
 {
     (void)n;
-    rt_carg *ca = (rt_carg *)a[0].v.o;
+    rt_carg *ca = (rt_carg *)rt_val_obj_ptr(a[0]);
     char buf[128];
     snprintf(buf, sizeof buf, "<cparam 'P' (%p)>", (const void *)ca->ptr);
     return sys_cstr(buf);
@@ -2399,13 +2399,13 @@ static rt_val ct_carg_repr(rt_val *a, int64_t n)
 static rt_val ct_fn_sizeof(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "sizeof() takes exactly one argument (%lld given)", (long long)n);
-    if (a[0].tag == RT_T_CLASS) {
-        ct_stginfo *stg = ct_stg_of(a[0].v.c);
+    if (rt_val_is_class(a[0])) {
+        ct_stginfo *stg = ct_stg_of(rt_val_class_ptr(a[0]));
         if (!stg) rt_fail("TypeError", "this type has no size");
         return rt_val_int(stg->size);
     }
     if (ct_is_cdata_obj(a[0])) {
-        return rt_val_int(((rt_cdata *)a[0].v.o)->b_size);
+        return rt_val_int(((rt_cdata *)rt_val_obj_ptr(a[0]))->b_size);
     }
     rt_fail("TypeError", "this type has no size");
 }
@@ -2414,8 +2414,8 @@ static rt_val ct_fn_alignment(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "alignment() takes exactly one argument (%lld given)", (long long)n);
     rt_class *cls = NULL;
-    if (a[0].tag == RT_T_CLASS) cls = a[0].v.c;
-    else if (ct_is_cdata_obj(a[0])) cls = a[0].v.o->cls;
+    if (rt_val_is_class(a[0])) cls = rt_val_class_ptr(a[0]);
+    else if (ct_is_cdata_obj(a[0])) cls = rt_val_obj_ptr(a[0])->cls;
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "no alignment info");
     return rt_val_int(stg->align);
@@ -2425,7 +2425,7 @@ static rt_val ct_fn_addressof(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "addressof() takes exactly one argument (%lld given)", (long long)n);
     if (!ct_is_cdata_obj(a[0])) rt_fail("TypeError", "invalid type");
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     return ct_u64_val((uint64_t)(uintptr_t)cd->b_ptr);
 }
 
@@ -2434,7 +2434,7 @@ static rt_val ct_fn_byref(rt_val *a, int64_t n)
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "byref() takes 1 or 2 arguments (%lld given)", (long long)n);
     if (!ct_is_cdata_obj(a[0])) rt_fail_fmt("TypeError", "byref() argument must be a ctypes instance, not '%s'", tag_name(a[0]));
     int64_t off = (n == 2) ? ct_to_i64(a[1]) : 0;
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     rt_carg *ca = (rt_carg *)rt_obj_new(&ct_carg_class, sizeof(rt_carg));
     ca->obj = a[0];
     ca->ptr = cd->b_ptr + off;
@@ -2447,7 +2447,7 @@ static rt_val ct_fn_resize(rt_val *a, int64_t n)
     if (n != 2) rt_fail_fmt("TypeError", "resize() takes exactly 2 arguments (%lld given)", (long long)n);
     if (!ct_is_cdata_obj(a[0])) rt_fail_fmt("TypeError", "expected ctypes instance instead of %s", tag_name(a[0]));
     int64_t newsz = ct_to_i64(a[1]);
-    rt_cdata *cd = (rt_cdata *)a[0].v.o;
+    rt_cdata *cd = (rt_cdata *)rt_val_obj_ptr(a[0]);
     ct_stginfo *stg = ct_stg_of(cd->hdr.cls);
     int64_t minsz = stg ? stg->size : 0;
     if (newsz < minsz) {
@@ -2485,8 +2485,8 @@ static rt_val ct_fn_buffer_info(rt_val *a, int64_t n)
 {
     if (n != 1) rt_fail_fmt("TypeError", "buffer_info() takes exactly one argument (%lld given)", (long long)n);
     rt_class *cls = NULL;
-    if (a[0].tag == RT_T_CLASS) cls = a[0].v.c;
-    else if (ct_is_cdata_obj(a[0])) cls = a[0].v.o->cls;
+    if (rt_val_is_class(a[0])) cls = rt_val_class_ptr(a[0]);
+    else if (ct_is_cdata_obj(a[0])) cls = rt_val_obj_ptr(a[0])->cls;
     ct_stginfo *stg = ct_stg_of(cls);
     if (!stg) rt_fail("TypeError", "not a ctypes type or object");
 
@@ -2528,7 +2528,7 @@ static rt_val ct_fn_buffer_info(rt_val *a, int64_t n)
 static rt_val ct_fn_dlopen(rt_val *a, int64_t n)
 {
     if (n < 1 || n > 2) rt_fail_fmt("TypeError", "dlopen() takes 1 or 2 arguments (%lld given)", (long long)n);
-    if (a[0].tag == RT_T_NONE) return rt_val_int(0);
+    if (rt_val_is_none(a[0])) return rt_val_int(0);
     ct_ffi_not_impl();
 }
 
@@ -2561,12 +2561,12 @@ static rt_val ct_fn_format_error(rt_val *a, int64_t n)
 
 static rt_val ct_fn_unpickle(rt_val *a, int64_t n)
 {
-    if (n != 2 || a[0].tag != RT_T_CLASS) rt_fail("TypeError", "_unpickle() takes 2 arguments");
+    if (n != 2 || !rt_val_is_class(a[0])) rt_fail("TypeError", "_unpickle() takes 2 arguments");
     rt_val new_fn = rt_val_getattr(a[0], rt_name_c("__new__"));
     rt_val obj = rt_val_call(new_fn, &a[0], 1);
-    if (a[1].tag == RT_T_TUPLE && a[1].v.t->len == 2) {
+    if (rt_val_is_tuple(a[1]) && rt_val_tuple_ptr(a[1])->len == 2) {
         rt_val ss_fn = rt_val_getattr(obj, rt_name_c("__setstate__"));
-        rt_val_call(ss_fn, a[1].v.t->items, 2);
+        rt_val_call(ss_fn, rt_val_tuple_ptr(a[1])->items, 2);
     }
     return obj;
 }
@@ -2580,11 +2580,11 @@ static rt_val ct_fn_dyld_cache(rt_val *a, int64_t n)
 
 static rt_val ct_fn_mod_getattr(rt_val *a, int64_t n)
 {
-    if (n != 1 || a[0].tag != RT_T_STR) rt_fail("TypeError", "__getattr__ expects attribute name");
-    if (a[0].v.s->len == 11 && memcmp(a[0].v.s->p, "__version__", 11) == 0) {
+    if (n != 1 || !rt_val_is_str(a[0])) rt_fail("TypeError", "__getattr__ expects attribute name");
+    if (rt_val_str_ptr(a[0])->len == 11 && memcmp(rt_val_str_ptr(a[0])->p, "__version__", 11) == 0) {
         return sys_cstr("1.1.0");
     }
-    rt_fail_fmt("AttributeError", "module '_ctypes' has no attribute '%s'", a[0].v.s->p);
+    rt_fail_fmt("AttributeError", "module '_ctypes' has no attribute '%s'", rt_val_str_ptr(a[0])->p);
 }
 
 /* ---------- Class tables & initialization ---------- */

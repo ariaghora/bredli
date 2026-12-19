@@ -18,7 +18,7 @@ em_thunk_atoms :: proc(fnode: u32, ptypes: []u32, qual: string) -> []string {
 		if param_kwonly(params[3 * k + 1]) && d != 0 {
 			v := fmt.tprintf("kwv%d", k)
 			em_ln("rt_val ", v, " = ", a, ";")
-			em_ln("if (", v, ".tag == RT_T_DUMMY) {")
+			em_ln("if (rt_val_is_dummy(", v, ")) {")
 			em_ind += 1
 			dv := em_lower(d)
 			em_ln(v, " = ", em_box(dv, nodes[d].type), ";")

@@ -56,7 +56,7 @@ typedef struct {
     bool bm;                    /* bytes % args (CPython's _PyBytes_FormatEx): bytes in and out, %b and %c differ, widths count bytes */
 } fmt_ctx;
 
-static bool fmt_is_mapping(rt_val v) { return v.tag == RT_T_DICT || v.tag == RT_T_LIST || v.tag == RT_T_RANGE; }   /* PyMapping_Check without tuple and str */
+static bool fmt_is_mapping(rt_val v) { return rt_val_is_dict(v) || rt_val_is_list(v) || rt_val_is_range(v); }   /* PyMapping_Check without tuple and str */
 
 static int64_t fmt_cpos(const fmt_ctx *c, int64_t off)   /* the position CPython reports: a character index of the str format, a byte index of a bytes format */
 {
@@ -85,7 +85,7 @@ static rt_val fmt_next_arg(fmt_ctx *c, bool allowone)
     if (i < c->arglen && (allowone || c->arglen >= 0)) {
         c->argidx++;
         if (c->arglen < 0) return c->args;
-        return c->args.v.t->items[i];
+        return rt_val_tuple_ptr(c->args)->items[i];
     }
     rt_fail_fmt("TypeError", "not enough arguments for format string (got %lld)", (long long)(c->arglen < 0 ? 1 : c->arglen));
 }
@@ -217,12 +217,12 @@ static int64_t fmt_star_int(fmt_ctx *c, bool is_width)   /* the argument of a `*
 {
     if (c->arglen < -1) FMT_POS_FAIL(c, "ValueError", "* cannot be used with a parenthesised mapping key at position %lld");
     rt_val v = fmt_next_arg(c, false);
-    if (v.tag == RT_T_BIG) {
+    if (rt_val_is_big(v)) {
         if (is_width) FMT_ARG_FAIL(c, "OverflowError", "too big for width");
         FMT_ARG_FAIL(c, "OverflowError", "too big for precision");
     }
-    if (v.tag != RT_T_INT && v.tag != RT_T_BOOL) FMT_ARG_FAIL(c, "TypeError", "* requires int, not %s", tag_name(v));
-    return v.v.i;
+    if (!rt_val_is_int(v) && !rt_val_is_bool(v)) FMT_ARG_FAIL(c, "TypeError", "* requires int, not %s", tag_name(v));
+    return rt_val_i48(v);
 }
 
 static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is just after the '%' */
@@ -244,7 +244,7 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
         }
         if (c->eof || pcount > 0) FMT_POS_FAIL(c, "ValueError", "stray %% or incomplete format key at position %lld");
         rt_val key = c->bm ? rt_bytes_from(c->s + keystart, c->pos - keystart - 1) : rt_val_str((rt_str){ c->s + keystart, c->pos - keystart - 1 });
-        rt_val got = c->dict.tag == RT_T_DICT ? rt_dict_get(c->dict.v.d, key) : rt_val_getitem(c->dict, key);
+        rt_val got = rt_val_is_dict(c->dict) ? rt_dict_get(rt_val_dict_ptr(c->dict), key) : rt_val_getitem(c->dict, key);
         c->args = got;
         c->arglen = -3;
         c->argidx = -4;
@@ -305,7 +305,7 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
     if (c->eof) FMT_POS_FAIL(c, "ValueError", "stray %% at position %lld");
 
     rt_val v = fmt_next_arg(c, true);
-    if (v.tag == RT_T_OBJ && rt_cls_ops && c->ch != 's' && c->ch != 'r' && c->ch != 'a' && c->ch != 'b') v = rt_cls_ops->pl_self(v);      /* a number or character conversion of an instance that derives from int, float or str uses its value */
+    if (rt_val_is_obj(v) && rt_cls_ops && c->ch != 's' && c->ch != 'r' && c->ch != 'a' && c->ch != 'b') v = rt_cls_ops->pl_self(v);      /* a number or character conversion of an instance that derives from int, float or str uses its value */
     rt_str str = RT_STR("");
     bool sign = false;
     char small[96], cbuf[4];
@@ -325,7 +325,7 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
             str = (rt_str){ (const char *)bp, bn };
             break;
         }
-        str = v.tag == RT_T_STR ? *v.v.s : rt_val_to_str(v);
+        str = rt_val_is_str(v) ? *rt_val_str_ptr(v) : rt_val_to_str(v);
         break;
     case 'r':
         str = c->bm ? rt_val_ascii(v) : rt_val_repr(v);                      /* bytes: %r is %a */
@@ -338,17 +338,17 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
         rt_int n = 0;
         bool big = false, bneg = false;
         rt_str bds = RT_STR("");
-        if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) n = v.v.i;
-        else if (v.tag == RT_T_BIG) big = true;
-        else if (!octhex && v.tag == RT_T_FLOAT) {
-            rt_pint pv = rt_ifrom_float(v.v.f);
-            if (pv.tag == RT_T_BIG) { v = pv; big = true; }
-            else n = pv.v.i;
+        if (rt_val_is_int(v) || rt_val_is_bool(v)) n = rt_val_i48(v);
+        else if (rt_val_is_big(v)) big = true;
+        else if (!octhex && rt_val_is_float(v)) {
+            rt_pint pv = rt_ifrom_float(rt_val_flt(v));
+            if (rt_val_is_big(pv)) { v = pv; big = true; }
+            else n = rt_val_i48(pv);
         }
         else if (octhex) FMT_ARG_FAIL(c, "TypeError", "%%%c requires an integer, not %s", (char)c->ch, tag_name(v));
         else FMT_ARG_FAIL(c, "TypeError", "%%%c requires a real number, not %s", (char)c->ch, tag_name(v));
         if (big) {
-            bneg = v.v.bg->neg;
+            bneg = rt_val_big_ptr(v)->neg;
             bds = conv == 'o' ? rt_big_to_pow2(v, 3, false) : ((conv == 'x' || conv == 'X') ? rt_big_to_pow2(v, 4, conv == 'X') : rt_big_to_str(v));
             if (bds.len > 0 && bds.p[0] == '-') { bds.p++; bds.len--; }
         }
@@ -365,9 +365,9 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
     }
     case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': {
         double x;
-        if (v.tag == RT_T_FLOAT) x = v.v.f;
-        else if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) x = (double)v.v.i;
-        else if (v.tag == RT_T_BIG) x = rt_big_to_double(v);
+        if (rt_val_is_float(v)) x = rt_val_flt(v);
+        else if (rt_val_is_int(v) || rt_val_is_bool(v)) x = (double)rt_val_i48(v);
+        else if (rt_val_is_big(v)) x = rt_big_to_double(v);
         else FMT_ARG_FAIL(c, "TypeError", "%%%c requires a real number, not %s", (char)c->ch, tag_name(v));
         str = fmt_double(x, conv, prec, (flags & FMT_ALT) != 0, small, sizeof small, &heap);
         sign = true;
@@ -378,23 +378,23 @@ static void fmt_arg(fmt_ctx *c)                  /* one conversion; c->pos is ju
         if (c->bm) {
             const unsigned char *bp;
             int64_t bn;
-            if ((v.tag == RT_T_BYTES || v.tag == RT_T_BYTEARRAY) && by_buf(v, &bp, &bn) && bn == 1) cbuf[0] = (char)bp[0];
-            else if (BY_ISINT(v) && v.v.i >= 0 && v.v.i <= 255) cbuf[0] = (char)v.v.i;
-            else if ((v.tag == RT_T_BYTES || v.tag == RT_T_BYTEARRAY) && by_buf(v, &bp, &bn)) FMT_ARG_FAIL(c, "TypeError", "%%c requires an integer in range(256) or a single byte, not a %s object of length %lld", v.tag == RT_T_BYTES ? "bytes" : "bytearray", (long long)bn);
-            else if (BY_ISINT(v) || v.tag == RT_T_BIG) FMT_ARG_FAIL(c, "OverflowError", "%%c argument not in range(256)");
+            if ((rt_val_is_bytes(v) || rt_val_is_bytearray(v)) && by_buf(v, &bp, &bn) && bn == 1) cbuf[0] = (char)bp[0];
+            else if (BY_ISINT(v) && rt_val_i48(v) >= 0 && rt_val_i48(v) <= 255) cbuf[0] = (char)rt_val_i48(v);
+            else if ((rt_val_is_bytes(v) || rt_val_is_bytearray(v)) && by_buf(v, &bp, &bn)) FMT_ARG_FAIL(c, "TypeError", "%%c requires an integer in range(256) or a single byte, not a %s object of length %lld", rt_val_is_bytes(v) ? "bytes" : "bytearray", (long long)bn);
+            else if (BY_ISINT(v) || rt_val_is_big(v)) FMT_ARG_FAIL(c, "OverflowError", "%%c argument not in range(256)");
             else FMT_ARG_FAIL(c, "TypeError", "%%c requires an integer in range(256) or a single byte, not %s", tag_name(v));
             str = (rt_str){ cbuf, 1 };
             break;
         }
-        if (v.tag == RT_T_STR) {
-            if (rt_str_len(*v.v.s) != 1) FMT_ARG_FAIL(c, "TypeError", "%%c requires an integer or a unicode character, not a string of length %lld", (long long)rt_str_len(*v.v.s));
+        if (rt_val_is_str(v)) {
+            if (rt_str_len(*rt_val_str_ptr(v)) != 1) FMT_ARG_FAIL(c, "TypeError", "%%c requires an integer or a unicode character, not a string of length %lld", (long long)rt_str_len(*rt_val_str_ptr(v)));
             int k;
-            cp = u8_decode((const unsigned char *)v.v.s->p, &k);
-        } else if (v.tag == RT_T_BIG) {
+            cp = u8_decode((const unsigned char *)rt_val_str_ptr(v)->p, &k);
+        } else if (rt_val_is_big(v)) {
             FMT_ARG_FAIL(c, "OverflowError", "%%c argument not in range(0x110000)");
-        } else if (v.tag == RT_T_INT || v.tag == RT_T_BOOL) {
-            if (v.v.i < 0 || v.v.i > 0x10FFFF) FMT_ARG_FAIL(c, "OverflowError", "%%c argument not in range(0x110000)");
-            cp = (uint32_t)v.v.i;
+        } else if (rt_val_is_int(v) || rt_val_is_bool(v)) {
+            if (rt_val_i48(v) < 0 || rt_val_i48(v) > 0x10FFFF) FMT_ARG_FAIL(c, "OverflowError", "%%c argument not in range(0x110000)");
+            cp = (uint32_t)rt_val_i48(v);
         } else {
             FMT_ARG_FAIL(c, "TypeError", "%%c requires an integer or a unicode character, not %s", tag_name(v));
         }
@@ -428,11 +428,11 @@ static rt_str fmt_run(rt_str fmt, rt_val args, bool bm)
     memset(&c, 0, sizeof c);
     c.s = fmt.p;
     c.n = fmt.len;
-    if (args.tag == RT_T_OBJ && rt_cls_ops) (void)rt_cls_ops->pl_unwrap_tag(&args, RT_T_TUPLE);
+    if (rt_val_is_obj(args) && rt_cls_ops) (void)rt_cls_ops->pl_unwrap_tag(&args, RT_T_TUPLE);
     c.args = args;
     c.dict = rt_val_none();
     c.bm = bm;
-    if (args.tag == RT_T_TUPLE) { c.arglen = args.v.t->len; c.argidx = 0; }
+    if (rt_val_is_tuple(args)) { c.arglen = rt_val_tuple_ptr(args)->len; c.argidx = 0; }
     else { c.arglen = -1; c.argidx = -2; }
     if (fmt_is_mapping(args) || (!bm && RT_BYTES_P(args))) { c.mapping = true; c.dict = args; }   /* a bytes is a mapping for a str format, not for a bytes one */
     size_t mark = g_sb.len;
@@ -463,7 +463,7 @@ rt_str rt_str_format(rt_str fmt, rt_val args) { return fmt_run(fmt, args, false)
 
 rt_val rt_bytes_format(rt_val fmt, rt_val args)
 {
-    rt_str r = fmt_run((rt_str){ (const char *)fmt.v.by->p, fmt.v.by->len }, args, true);
+    rt_str r = fmt_run((rt_str){ (const char *)rt_val_bytes_ptr(fmt)->p, rt_val_bytes_ptr(fmt)->len }, args, true);
     return by_new(by_rtag(fmt), (const unsigned char *)r.p, r.len);
 }
 

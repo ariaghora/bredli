@@ -54,8 +54,8 @@ static inline rt_val call_ic_dispatch(rt_val recv, const rt_class *c, const rt_c
 rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
 {
     uint64_t ep = rt_mro_epoch;
-    if (o.tag == RT_T_CLASS) {
-        rt_class *c = o.v.c;
+    if (rt_val_is_class(o)) {
+        rt_class *c = rt_val_class_ptr(o);
         for (int k = 0; k < 4; k++) {
             const rt_attr_ic_ent *e = &ic->e[k];
             if (e->cls == c && e->epoch == ep && e->kind == RT_AIC_CLS_VAL) return e->val;
@@ -65,14 +65,14 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
         rt_val dummy, out;
         if ((meta == &rt_type_type || !mro_method(meta, rt_wk(RT_WK_GETATTRIBUTE), &dummy)) && class_find(c, name, &out)) {
             bool ok = false;
-            if (out.tag != RT_T_OBJ) {
+            if (!rt_val_is_obj(out)) {
                 ok = true;
             } else {
                 const rt_func *wf = descr_live ? descr_wrap_func(out, 3) : NULL;
                 if (wf) {
                     out = rt_val_func((rt_func *)wf);
                     ok = true;
-                } else if (!(descr_live && descr_kind(out) != 0) && !(cls_live && mro_method(out.v.o->cls, rt_wk(RT_WK_GET), &dummy))) {
+                } else if (!(descr_live && descr_kind(out) != 0) && !(cls_live && mro_method(rt_val_obj_ptr(out)->cls, rt_wk(RT_WK_GET), &dummy))) {
                     ok = true;
                 }
             }
@@ -87,8 +87,8 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
         }
         return rt_val_getattr(o, name);
     }
-    if (o.tag != RT_T_OBJ) return rt_val_getattr(o, name);
-    rt_obj *ob = o.v.o;
+    if (!rt_val_is_obj(o)) return rt_val_getattr(o, name);
+    rt_obj *ob = rt_val_obj_ptr(o);
     rt_class *c = ob->cls;
     for (int k = 0; k < 4; k++) {
         const rt_attr_ic_ent *e = &ic->e[k];
@@ -118,14 +118,14 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
             return e->val;
         }
         case RT_AIC_PROPERTY:
-            return e->val.v.fn->fn(&o, 1);
+            return rt_val_func_ptr(e->val)->fn(&o, 1);
         case RT_AIC_PROPERTY_ENV: {
-            const rt_func *fn = e->val.v.fn;
+            const rt_func *fn = rt_val_func_ptr(e->val);
             rt_val av[2] = { fn->env, o };
             return fn->fn(av, 2);
         }
         case RT_AIC_PROPERTY_CALL:
-            return call_func(e->val.v.fn, &o, 1);
+            return call_func(rt_val_func_ptr(e->val), &o, 1);
         case RT_AIC_BOUND: {
             if (ob->extra) {
                 const ntab_ent *ne = ntab_find((const ntab *)ob->extra, name);
@@ -181,9 +181,9 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                         const ntab_ent *ee = ntab_find((const ntab *)ob->extra, name);
                         if (ee) return ee->v;
                     }
-                } else if (mval.tag == RT_T_FUNC) {
+                } else if (rt_val_is_func(mval)) {
                     ne->cls = c; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
-                    ne->kind = (mval.v.fn->has_env & RT_FUNC_NOBIND) ? RT_AIC_CLASS_VAL : RT_AIC_BOUND;
+                    ne->kind = (rt_val_func_ptr(mval)->has_env & RT_FUNC_NOBIND) ? RT_AIC_CLASS_VAL : RT_AIC_BOUND;
                     ne->epoch = rt_mro_epoch;
                     ic->next = (uint8_t)((slot + 1) & 3);
                     if (ob->extra) {
@@ -191,7 +191,7 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                         if (ee) return ee->v;
                     }
                     return (ne->kind == RT_AIC_CLASS_VAL) ? mval : rt_bound_new(o, mval);
-                } else if (mval.tag != RT_T_OBJ || (!(descr_live && descr_kind(mval) != 0) && !(cls_live && mro_method(mval.v.o->cls, rt_wk(RT_WK_GET), &dummy)))) {
+                } else if (!rt_val_is_obj(mval) || (!(descr_live && descr_kind(mval) != 0) && !(cls_live && mro_method(rt_val_obj_ptr(mval)->cls, rt_wk(RT_WK_GET), &dummy)))) {
                     ne->cls = c; ne->kind = RT_AIC_CLASS_VAL; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
                     ne->epoch = rt_mro_epoch;
                     ic->next = (uint8_t)((slot + 1) & 3);
@@ -209,8 +209,8 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
 
 void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *ic)
 {
-    if (o.tag != RT_T_OBJ) { rt_val_setattr(o, name, v); return; }
-    rt_obj *ob = o.v.o;
+    if (!rt_val_is_obj(o)) { rt_val_setattr(o, name, v); return; }
+    rt_obj *ob = rt_val_obj_ptr(o);
     rt_class *c = ob->cls;
     uint64_t ep = rt_mro_epoch;
     for (int k = 0; k < 4; k++) {
@@ -238,9 +238,9 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
             bool has_data_desc = false;
             rt_val d;
             if ((descr_live || cls_live) && class_find(c, name, &d)) {
-                if (d.tag == RT_T_OBJ && ((descr_live && descr_kind(d) == 1) ||
+                if (rt_val_is_obj(d) && ((descr_live && descr_kind(d) == 1) ||
                     (rt_cls_ops && rt_cls_ops->is_desc(d)) ||
-                    (cls_live && mro_method(d.v.o->cls, rt_wk(RT_WK_SET), &dummy)))) {
+                    (cls_live && mro_method(rt_val_obj_ptr(d)->cls, rt_wk(RT_WK_SET), &dummy)))) {
                     has_data_desc = true;
                 }
             }
@@ -274,8 +274,8 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
 rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
 {
     uint64_t ep = rt_mro_epoch;
-    if (recv.tag == RT_T_CLASS) {
-        rt_class *c = recv.v.c;
+    if (rt_val_is_class(recv)) {
+        rt_class *c = rt_val_class_ptr(recv);
         for (int k = 0; k < 4; k++) {
             const rt_call_ic_ent *e = &ic->e[k];
             if (e->cls != c || e->epoch != ep) continue;
@@ -295,8 +295,8 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
         if ((meta == &rt_type_type || !mro_method(meta, rt_wk(RT_WK_GETATTRIBUTE), &dummy)) && class_find(c, nm, &mval)) {
             uint8_t kind = RT_CIC_EMPTY;
             const rt_func *fn = NULL;
-            if (mval.tag == RT_T_FUNC) { kind = RT_CIC_CLS_NOBIND; fn = mval.v.fn; }
-            else if (descr_live && mval.tag == RT_T_OBJ) {
+            if (rt_val_is_func(mval)) { kind = RT_CIC_CLS_NOBIND; fn = rt_val_func_ptr(mval); }
+            else if (descr_live && rt_val_is_obj(mval)) {
                 const rt_func *wf = descr_wrap_func(mval, 2);
                 if (wf) { kind = RT_CIC_CLS_CLASSMETHOD; fn = wf; }
                 else if ((wf = descr_wrap_func(mval, 3)) != NULL) { kind = RT_CIC_CLS_NOBIND; fn = wf; }
@@ -317,8 +317,8 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
         }
         return rt_obj_call_method(recv, nm, args, nargs);
     }
-    if (recv.tag != RT_T_OBJ) return rt_val_call_method_nm(recv, nm, args, nargs);
-    rt_obj *ob = recv.v.o;
+    if (!rt_val_is_obj(recv)) return rt_val_call_method_nm(recv, nm, args, nargs);
+    rt_obj *ob = rt_val_obj_ptr(recv);
     rt_class *c = ob->cls;
     for (int k = 0; k < 4; k++) {
         const rt_call_ic_ent *e = &ic->e[k];
@@ -339,12 +339,12 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
             if (mres == MRO_RES_NONDATA) {
                 uint8_t kind = RT_CIC_EMPTY;
                 const rt_func *fn = NULL;
-                if (mval.tag == RT_T_FUNC) {
-                    fn = mval.v.fn;
+                if (rt_val_is_func(mval)) {
+                    fn = rt_val_func_ptr(mval);
                     if (fn->has_env & RT_FUNC_NOBIND) kind = RT_CIC_NOBIND;
                     else if (!fn->sig && !(fn->has_env & 1) && !(fn->co_flags & 0x100) && fn->nparams >= 1) kind = RT_CIC_DIRECT;
                     else kind = RT_CIC_FUNC;
-                } else if (descr_live && mval.tag == RT_T_OBJ) {
+                } else if (descr_live && rt_val_is_obj(mval)) {
                     const rt_func *wf = descr_wrap_func(mval, 2);
                     if (wf) { kind = RT_CIC_CLASSMETHOD; fn = wf; }
                     else if ((wf = descr_wrap_func(mval, 3)) != NULL) { kind = RT_CIC_NOBIND; fn = wf; }
@@ -559,51 +559,51 @@ void rt_globals_del(rt_str name)
 
 rt_val rt_globals_getitem(rt_val key)
 {
-    if (key.tag != RT_T_STR) {
+    if (!rt_val_is_str(key)) {
         rt_val out;
         if (g_extra && rt_dict_lookup(g_extra, key, &out)) return out;
         globals_key_error(key);
     }
-    gent *g = g_find(rt_name_intern(*key.v.s));
+    gent *g = g_find(rt_name_intern(*rt_val_str_ptr(key)));
     if (g_is_bound(g)) return *g->slot;
     rt_val attr;
-    int m = g_module_attr(*key.v.s, &attr);
+    int m = g_module_attr(*rt_val_str_ptr(key), &attr);
     if (m == 1) return attr;
-    if (m == 2) g_module_attr_fail(*key.v.s);
+    if (m == 2) g_module_attr_fail(*rt_val_str_ptr(key));
     globals_key_error(key);
 }
 
 void rt_globals_setitem(rt_val key, rt_val v)
 {
-    if (key.tag != RT_T_STR) {
+    if (!rt_val_is_str(key)) {
         if (!g_extra) g_extra = rt_dict_new();
         rt_dict_set(g_extra, key, v);
         return;
     }
-    rt_globals_set(*key.v.s, v);
+    rt_globals_set(*rt_val_str_ptr(key), v);
 }
 
 rt_bool rt_globals_contains(rt_val key)
 {
-    if (key.tag != RT_T_STR) {
+    if (!rt_val_is_str(key)) {
         if (!g_extra) g_extra = rt_dict_new();
         return rt_dict_has(g_extra, key);                     /* an unhashable key raises the text of a dict lookup */
     }
-    if (rt_globals_has(*key.v.s)) return true;
+    if (rt_globals_has(*rt_val_str_ptr(key))) return true;
     rt_val attr;
-    int m = g_module_attr(*key.v.s, &attr);
-    if (m == 2) g_module_attr_fail(*key.v.s);
+    int m = g_module_attr(*rt_val_str_ptr(key), &attr);
+    if (m == 2) g_module_attr_fail(*rt_val_str_ptr(key));
     return m == 1;
 }
 
 void rt_globals_delitem(rt_val key)
 {
-    if (key.tag != RT_T_STR) {
+    if (!rt_val_is_str(key)) {
         rt_val out;
         if (g_extra && rt_dict_lookup(g_extra, key, &out)) { rt_dict_delete(g_extra, key); return; }
         globals_key_error(key);
     }
-    rt_globals_del(*key.v.s);
+    rt_globals_del(*rt_val_str_ptr(key));
 }
 
 rt_dict *rt_globals_dict(void)
@@ -623,7 +623,7 @@ rt_dict *rt_globals_dict(void)
     if (g_extra) {
         for (int64_t i = 0; i < g_extra->nent; i++) {
             const rt_dict_entry *e = &g_extra->ent[i];
-            if (e->key.tag == RT_T_DUMMY) continue;
+            if (rt_val_is_dummy(e->key)) continue;
             rt_dict_set(d, e->key, e->value);
         }
     }
@@ -633,8 +633,8 @@ rt_dict *rt_globals_dict(void)
 rt_val rt_match_args(rt_val cls, rt_val npos_v)
 {
     int64_t npos = rt_val_as_int(npos_v);
-    if (cls.tag != RT_T_CLASS) rt_fail("TypeError", "called match pattern must be a type");
-    rt_class *c = cls.v.c;
+    if (!rt_val_is_class(cls)) rt_fail("TypeError", "called match pattern must be a type");
+    rt_class *c = rt_val_class_ptr(cls);
     if (c == &rt_type_bool || c == &rt_type_bytearray || c == &rt_type_bytes || c == &rt_type_complex ||
         c == &rt_type_dict || c == &rt_type_float || c == &rt_type_frozenset || c == &rt_type_int ||
         c == &rt_type_list || c == &rt_type_set || c == &rt_type_str || c == &rt_type_tuple) {
@@ -645,17 +645,17 @@ rt_val rt_match_args(rt_val cls, rt_val npos_v)
     }
     rt_val empty = rt_val_tuple(rt_tuple_new(0));
     rt_val ma = rt_val_getattr_default(cls, rt_name_c("__match_args__"), empty);
-    if (ma.tag != RT_T_TUPLE) {
+    if (!rt_val_is_tuple(ma)) {
         rt_fail_fmt("TypeError", "%s.__match_args__ must be a tuple (got %s)", c->name, tag_name(ma));
     }
-    if (ma.v.t->len < npos) {
+    if (rt_val_tuple_ptr(ma)->len < npos) {
         rt_fail_fmt("TypeError", "%s() accepts %lld positional sub-pattern%s (%lld given)",
-                    c->name, (long long)ma.v.t->len, ma.v.t->len == 1 ? "" : "s", (long long)npos);
+                    c->name, (long long)rt_val_tuple_ptr(ma)->len, rt_val_tuple_ptr(ma)->len == 1 ? "" : "s", (long long)npos);
     }
     for (int64_t i = 0; i < npos; i++) {
-        if (ma.v.t->items[i].tag != RT_T_STR) {
+        if (!rt_val_is_str(rt_val_tuple_ptr(ma)->items[i])) {
             rt_fail_fmt("TypeError", "%s.__match_args__[%lld] must be a str (got %s)",
-                        c->name, (long long)i, tag_name(ma.v.t->items[i]));
+                        c->name, (long long)i, tag_name(rt_val_tuple_ptr(ma)->items[i]));
         }
     }
     return ma;
