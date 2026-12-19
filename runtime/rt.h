@@ -304,6 +304,52 @@ enum {
     RT_WK_FROMHEX,            /* fromhex */
     RT_WK_INSTANCECHECK,      /* __instancecheck__ */
     RT_WK_SUBCLASSCHECK,      /* __subclasscheck__ */
+    RT_WK_INDEX,              /* __index__ */
+    RT_WK_BOOL,               /* __bool__ */
+    RT_WK_INT,                /* __int__ */
+    RT_WK_FLOAT,              /* __float__ */
+    RT_WK_BYTES,              /* __bytes__ */
+    RT_WK_SETITEM,            /* __setitem__ */
+    RT_WK_DELITEM,            /* __delitem__ */
+    RT_WK_CONTAINS,           /* __contains__ */
+    RT_WK_REVERSED,           /* __reversed__ */
+    RT_WK_ADD,                /* __add__ */
+    RT_WK_RADD,               /* __radd__ */
+    RT_WK_IADD,               /* __iadd__ */
+    RT_WK_SUB,                /* __sub__ */
+    RT_WK_RSUB,               /* __rsub__ */
+    RT_WK_MUL,                /* __mul__ */
+    RT_WK_RMUL,               /* __rmul__ */
+    RT_WK_TRUEDIV,            /* __truediv__ */
+    RT_WK_RTRUEDIV,           /* __rtruediv__ */
+    RT_WK_FLOORDIV,           /* __floordiv__ */
+    RT_WK_RFLOORDIV,          /* __rfloordiv__ */
+    RT_WK_MOD,                /* __mod__ */
+    RT_WK_RMOD,               /* __rmod__ */
+    RT_WK_DIVMOD,             /* __divmod__ */
+    RT_WK_RDIVMOD,            /* __rdivmod__ */
+    RT_WK_POW,                /* __pow__ */
+    RT_WK_RPOW,               /* __rpow__ */
+    RT_WK_LSHIFT,             /* __lshift__ */
+    RT_WK_RLSHIFT,            /* __rlshift__ */
+    RT_WK_RSHIFT,             /* __rshift__ */
+    RT_WK_RRSHIFT,            /* __rrshift__ */
+    RT_WK_AND,                /* __and__ */
+    RT_WK_RAND,               /* __rand__ */
+    RT_WK_OR,                 /* __or__ */
+    RT_WK_ROR,                /* __ror__ */
+    RT_WK_XOR,                /* __xor__ */
+    RT_WK_RXOR,               /* __rxor__ */
+    RT_WK_MATMUL,             /* __matmul__ */
+    RT_WK_RMATMUL,            /* __rmatmul__ */
+    RT_WK_IMATMUL,            /* __imatmul__ */
+    RT_WK_NEG,                /* __neg__ */
+    RT_WK_POS,                /* __pos__ */
+    RT_WK_INVERT,             /* __invert__ */
+    RT_WK_ABS,                /* __abs__ */
+    RT_WK_KEYS,               /* keys */
+    RT_WK_SORT,               /* sort */
+    RT_WK_UPDATE,             /* update */
     RT_WK_COUNT
 };
 #define RT_NMF_DUNDER           1u   /* starts and ends with "__" (len >= 4) */
@@ -317,7 +363,7 @@ typedef struct rt_name {
     int64_t dict_hash;                                                  /* cached mix64((uint64_t)py_hash), matches dict_key_hash */
     uint32_t flags;                                                     /* RT_NMF_* classification bits */
     uint16_t wk;                                                        /* RT_WK_* enum id (0 = ordinary name) */
-    uint16_t _pad;
+    uint16_t bm;                                                        /* RT_BM_* builtin method/attr/dunder id (0 = none) */
 } rt_name;                                                              /* interned: s.p is NUL terminated */
 typedef struct rt_field { const char *name; int32_t offset; int32_t present_offset; const rt_name *id; } rt_field;
 typedef struct rt_slot { const char *name; rt_val fn; uint8_t set; uint8_t shadow; const rt_name *id; } rt_slot;
@@ -885,7 +931,9 @@ rt_bool rt_f3_isinstance(rt_val x, rt_val spec);                         /* isin
 rt_list *rt_unpack(rt_val x, int64_t n, int64_t star);                   /* tuple unpacking: n values of the iterable x as a list; star = index of the starred target or -1; the starred slot holds a list; CPython's ValueError / TypeError texts */
 extern int rt_unpack_mode;                                               /* set while rt_unpack builds its iterator: a non-iterable is `cannot unpack non-iterable T object` */
 rt_val rt_val_call_method(rt_val recv, const char *name, rt_val *args, int64_t nargs);   /* list.append dict.keys/values/items str.upper/lower; instance receivers: see rt_obj_call_method below */
+rt_val rt_val_call_method_nm(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs);
 rt_val rt_str_call_method(rt_str s, const char *name, rt_val *args, int64_t nargs);       /* s.name(args) for a receiver of static type str (typed method calls, milestone 3) */
+rt_val rt_str_call_method_nm(rt_str s, const rt_name *nm, rt_val *args, int64_t nargs);
 void rt_list_sort_kw(rt_list *l, rt_val key, rt_val reverse);                              /* l.sort(key=key, reverse=reverse); key None: no key function */
 void rt_dict_update_kw(rt_val d, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw);   /* d.update(m, **kw) on a dict: the positional mapping or pairs first, then the keywords */
 rt_val rt_val_sort_kw(rt_val recv, rt_val key, rt_val reverse);                            /* the same on a receiver of unknown type */
@@ -982,8 +1030,11 @@ rt_val rt_super_new(rt_class *cls, rt_val self);                        /* first
 rt_val rt_super_new_v(rt_val cls, rt_val self);
 /* special methods of user classes (rt_obj.inc): the generic operations of rt_val.inc call these for an RT_T_OBJ operand */
 rt_bool rt_obj_special(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out);   /* o.__name__(args) found on the class; false when it has none */
+rt_bool rt_obj_special_nm(rt_val o, const rt_name *name, rt_val *args, int64_t nargs, rt_val *out);
 rt_bool rt_obj_binop(const char *m, const char *rm, rt_val a, rt_val b, rt_val *out);     /* a.m(b), then b.rm(a); false when both are absent or answer NotImplemented */
+rt_bool rt_obj_binop_nm(const rt_name *m, const rt_name *rm, rt_val a, rt_val b, rt_val *out);
 rt_bool rt_obj_cmp(const char *m, const char *rm, rt_val a, rt_val b, rt_val *out);       /* the same for == != < <= > >=: the reflected method is tried for operands of one class too (CPython's do_richcompare) */
+rt_bool rt_obj_cmp_nm(const rt_name *m, const rt_name *rm, rt_val a, rt_val b, rt_val *out);
 rt_val rt_not_implemented(void);                                         /* the NotImplemented singleton */
 rt_val rt_ellipsis(void);                                                /* the Ellipsis singleton (`...`) */
 rt_bool rt_is_ellipsis(rt_val v);

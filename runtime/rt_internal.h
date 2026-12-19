@@ -329,14 +329,64 @@ _Noreturn void by_unknown_handler(rt_val e);
 rt_val by_decode(const unsigned char *p, int64_t n, rt_val *args, int64_t nargs, const char *who);
 
 /* ---------- rt_meth.c ---------- */
+enum {
+    RT_BM_NONE = 0,
+    RT_BM_real,
+    RT_BM_imag,
+    RT_BM_numerator,
+    RT_BM_denominator,
+    RT_BM_start,
+    RT_BM_stop,
+    RT_BM_step,
+    RT_BM_nbytes,
+    RT_BM_readonly,
+    RT_BM_itemsize,
+    RT_BM_ndim,
+    RT_BM_format,
+    RT_BM_contiguous,
+    RT_BM_c_contiguous,
+    RT_BM_f_contiguous,
+    RT_BM_shape,
+    RT_BM_strides,
+    RT_BM_DATA_LAST = RT_BM_strides,
+    RT_BM___contains__,
+    RT_BM___delitem__,
+    RT_BM___eq__,
+    RT_BM___getitem__,
+    RT_BM___iter__,
+    RT_BM___len__,
+    RT_BM___setitem__,
+    RT_BM___index__,
+    RT_BM_DUNDER_CALL_LAST = RT_BM___index__,
+    RT_BM_add, RT_BM_discard, RT_BM_append, RT_BM_as_integer_ratio, RT_BM_bit_count, RT_BM_bit_length,
+    RT_BM_center, RT_BM_clear, RT_BM_conjugate, RT_BM_copy, RT_BM_count, RT_BM_decode, RT_BM_endswith,
+    RT_BM_expandtabs, RT_BM_extend, RT_BM_fromkeys, RT_BM_find, RT_BM_get, RT_BM_index, RT_BM_insert,
+    RT_BM_is_integer, RT_BM_isascii, RT_BM_isspace, RT_BM_items, RT_BM_join, RT_BM_keys, RT_BM_ljust,
+    RT_BM_lower, RT_BM_lstrip, RT_BM_partition, RT_BM_pop, RT_BM_popitem, RT_BM_remove, RT_BM_removeprefix,
+    RT_BM_removesuffix, RT_BM_replace, RT_BM_reverse, RT_BM_rfind, RT_BM_rindex, RT_BM_rjust,
+    RT_BM_rpartition, RT_BM_rsplit, RT_BM_rstrip, RT_BM_setdefault, RT_BM_sort, RT_BM_split,
+    RT_BM_splitlines, RT_BM_startswith, RT_BM_strip, RT_BM_update, RT_BM_upper, RT_BM_values, RT_BM_zfill,
+    RT_BM_capitalize, RT_BM_casefold, RT_BM_difference, RT_BM_difference_update, RT_BM_encode, RT_BM_hex,
+    RT_BM_intersection, RT_BM_intersection_update, RT_BM_isalnum, RT_BM_isalpha, RT_BM_isdecimal,
+    RT_BM_isdigit, RT_BM_isdisjoint, RT_BM_isidentifier, RT_BM_islower, RT_BM_isnumeric, RT_BM_isprintable,
+    RT_BM_issubset, RT_BM_issuperset, RT_BM_istitle, RT_BM_isupper, RT_BM_maketrans, RT_BM_swapcase,
+    RT_BM_symmetric_difference, RT_BM_symmetric_difference_update, RT_BM_take_bytes, RT_BM_title,
+    RT_BM_translate, RT_BM_union,
+    RT_BM_to_bytes,
+    RT_BM_NAMED_COUNT
+};
 extern rt_val *sort_keys;
 extern rt_val *sort_keys_next;
-int builtin_member(rt_val recv, const char *name, rt_val *out);
+extern bool bm_tab_ready;
+void bm_tab_init(void);
+int builtin_member_nm(rt_val recv, const rt_name *nm, rt_val *out);
 bool bm_bound_call_kw(rt_val recv, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out);
 void dict_update_from(rt_dict *d, rt_val src);
-bool builtin_method_call(rt_val recv, const char *name, rt_val *args, int64_t nargs, rt_val *out);
+bool builtin_method_call_nm(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_val *out);
+bool builtin_is_known_bm(rt_val recv, uint16_t bid);
+bool builtin_type_method_by_tag_nm(int tag, int frozen, const rt_name *nm, rt_val *out);
+bool builtin_pl_has_method_nm(int tag, int frozen, const rt_name *nm);
 const char *const *known_methods(rt_val v);
-bool builtin_type_method_by_tag(int tag, int frozen, const char *name, rt_val *out);
 rt_val rt_str_maketrans(rt_val *args, int64_t nargs);
 
 /* ---------- rt_obj.c (obj + sig + descr + suggest + payload + cls) ---------- */
@@ -365,6 +415,7 @@ extern rt_func func_fn_get;
 rt_val class_construct(rt_class *c, rt_val *args, int64_t nargs);
 rt_val class_construct_plain(rt_class *c, rt_val *args, int64_t nargs);
 bool obj_dunder(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out);
+bool obj_dunder_nm(rt_val o, const rt_name *nm, rt_val *args, int64_t nargs, rt_val *out);
 bool obj_find(rt_val recv, const rt_name *n, rt_val *out, bool *bind);
 bool class_find(rt_class *c, const rt_name *n, rt_val *out);
 bool object_attr(rt_val recv, const rt_name *n, bool probe, rt_val *out);

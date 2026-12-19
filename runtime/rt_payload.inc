@@ -211,22 +211,14 @@ static rt_val pl_samples[PLK_BYTEARRAY + 1];
 static bool pl_samples_made[PLK_BYTEARRAY + 1];
 static bool pl_samples_rooted;
 
-static bool pl_has_method(int kind, const char *name)
+static bool pl_has_method(int kind, const rt_name *n)
 {
-    static const char *const set_m[] = { "add", "clear", "copy", "difference", "difference_update", "discard", "intersection", "intersection_update", "isdisjoint",
-                                          "issubset", "issuperset", "pop", "remove", "symmetric_difference", "symmetric_difference_update", "union", "update", NULL };
-    static const char *const fset_m[] = { "copy", "difference", "intersection", "isdisjoint", "issubset", "issuperset", "symmetric_difference", "union", NULL };
-    static const char *const bytes_m[] = { "capitalize", "center", "count", "decode", "endswith", "expandtabs", "find", "hex", "index", "isalnum", "isalpha",
-                                            "isascii", "isdigit", "islower", "isspace", "istitle", "isupper", "join", "ljust", "lower", "lstrip", "partition",
-                                            "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
-                                            "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "zfill", NULL };
-    static const char *const bytearray_m[] = { "append", "clear", "copy", "extend", "insert", "pop", "remove", "reverse", NULL };
     switch (kind) {
-    case PLK_SET: return name_in(name, set_m);
-    case PLK_FROZENSET: return name_in(name, fset_m);
-    case PLK_BYTES: return name_in(name, bytes_m);
-    case PLK_BYTEARRAY: return name_in(name, bytes_m) || name_in(name, bytearray_m);
-    case PLK_COMPLEX: return strcmp(name, "conjugate") == 0;
+    case PLK_SET: return builtin_pl_has_method_nm(RT_T_SET, 0, n);
+    case PLK_FROZENSET: return builtin_pl_has_method_nm(RT_T_SET, 1, n);
+    case PLK_BYTES: return builtin_pl_has_method_nm(RT_T_BYTES, 0, n);
+    case PLK_BYTEARRAY: return builtin_pl_has_method_nm(RT_T_BYTEARRAY, 0, n);
+    case PLK_COMPLEX: return builtin_pl_has_method_nm(RT_T_COMPLEX, 0, n);
     default: break;
     }
     if (!pl_samples_made[kind]) {
@@ -235,7 +227,7 @@ static bool pl_has_method(int kind, const char *name)
         pl_samples_made[kind] = true;
     }
     rt_val tmp;
-    return builtin_member(pl_samples[kind], name, &tmp) != 0;
+    return builtin_member_nm(pl_samples[kind], n, &tmp) != 0;
 }
 
 /* a method of the builtin as a function that takes the receiver first (an instance or the builtin value itself): the name is its environment */
@@ -285,7 +277,7 @@ static bool pl_member(rt_class *m, const rt_name *n, rt_val *out)
         *out = rt_val_func(pl_funcs[id]);
         return true;
     }
-    if (!pl_has_method(kind, n->s.p)) return false;
+    if (!pl_has_method(kind, n)) return false;
     *out = pl_method_func(n);
     return true;
 }

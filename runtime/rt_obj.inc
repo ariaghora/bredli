@@ -53,7 +53,7 @@ const rt_name *rt_name_intern(rt_str s)
     n->dict_hash = mix64((uint64_t)n->py_hash);
     n->flags = (s.len >= 4 && p[0] == '_' && p[1] == '_' && p[s.len - 2] == '_' && p[s.len - 1] == '_') ? RT_NMF_DUNDER : 0u;
     n->wk = RT_WK_NONE;
-    n->_pad = 0;
+    n->bm = 0;
     name_tab[j] = n;
     return n;
 }
@@ -136,6 +136,52 @@ void rt_wk_init(void)
     rt_wk_reg(RT_WK_FROMHEX, "fromhex", RT_NMF_BUILTIN_CLS_ATTR);
     rt_wk_reg(RT_WK_INSTANCECHECK, "__instancecheck__", 0u);
     rt_wk_reg(RT_WK_SUBCLASSCHECK, "__subclasscheck__", 0u);
+    rt_wk_reg(RT_WK_INDEX, "__index__", 0u);
+    rt_wk_reg(RT_WK_BOOL, "__bool__", 0u);
+    rt_wk_reg(RT_WK_INT, "__int__", 0u);
+    rt_wk_reg(RT_WK_FLOAT, "__float__", 0u);
+    rt_wk_reg(RT_WK_BYTES, "__bytes__", 0u);
+    rt_wk_reg(RT_WK_SETITEM, "__setitem__", 0u);
+    rt_wk_reg(RT_WK_DELITEM, "__delitem__", 0u);
+    rt_wk_reg(RT_WK_CONTAINS, "__contains__", 0u);
+    rt_wk_reg(RT_WK_REVERSED, "__reversed__", 0u);
+    rt_wk_reg(RT_WK_ADD, "__add__", 0u);
+    rt_wk_reg(RT_WK_RADD, "__radd__", 0u);
+    rt_wk_reg(RT_WK_IADD, "__iadd__", 0u);
+    rt_wk_reg(RT_WK_SUB, "__sub__", 0u);
+    rt_wk_reg(RT_WK_RSUB, "__rsub__", 0u);
+    rt_wk_reg(RT_WK_MUL, "__mul__", 0u);
+    rt_wk_reg(RT_WK_RMUL, "__rmul__", 0u);
+    rt_wk_reg(RT_WK_TRUEDIV, "__truediv__", 0u);
+    rt_wk_reg(RT_WK_RTRUEDIV, "__rtruediv__", 0u);
+    rt_wk_reg(RT_WK_FLOORDIV, "__floordiv__", 0u);
+    rt_wk_reg(RT_WK_RFLOORDIV, "__rfloordiv__", 0u);
+    rt_wk_reg(RT_WK_MOD, "__mod__", 0u);
+    rt_wk_reg(RT_WK_RMOD, "__rmod__", 0u);
+    rt_wk_reg(RT_WK_DIVMOD, "__divmod__", 0u);
+    rt_wk_reg(RT_WK_RDIVMOD, "__rdivmod__", 0u);
+    rt_wk_reg(RT_WK_POW, "__pow__", 0u);
+    rt_wk_reg(RT_WK_RPOW, "__rpow__", 0u);
+    rt_wk_reg(RT_WK_LSHIFT, "__lshift__", 0u);
+    rt_wk_reg(RT_WK_RLSHIFT, "__rlshift__", 0u);
+    rt_wk_reg(RT_WK_RSHIFT, "__rshift__", 0u);
+    rt_wk_reg(RT_WK_RRSHIFT, "__rrshift__", 0u);
+    rt_wk_reg(RT_WK_AND, "__and__", 0u);
+    rt_wk_reg(RT_WK_RAND, "__rand__", 0u);
+    rt_wk_reg(RT_WK_OR, "__or__", 0u);
+    rt_wk_reg(RT_WK_ROR, "__ror__", 0u);
+    rt_wk_reg(RT_WK_XOR, "__xor__", 0u);
+    rt_wk_reg(RT_WK_RXOR, "__rxor__", 0u);
+    rt_wk_reg(RT_WK_MATMUL, "__matmul__", 0u);
+    rt_wk_reg(RT_WK_RMATMUL, "__rmatmul__", 0u);
+    rt_wk_reg(RT_WK_IMATMUL, "__imatmul__", 0u);
+    rt_wk_reg(RT_WK_NEG, "__neg__", 0u);
+    rt_wk_reg(RT_WK_POS, "__pos__", 0u);
+    rt_wk_reg(RT_WK_INVERT, "__invert__", 0u);
+    rt_wk_reg(RT_WK_ABS, "__abs__", 0u);
+    rt_wk_reg(RT_WK_KEYS, "keys", 0u);
+    rt_wk_reg(RT_WK_SORT, "sort", 0u);
+    rt_wk_reg(RT_WK_UPDATE, "update", 0u);
 }
 
 const rt_name *rt_name_c(const char *s) { return rt_name_intern((rt_str){ s, (int64_t)strlen(s) }); }
@@ -824,10 +870,15 @@ rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs)
 /* o.name(*args) for a special method (`__str__`, `__len__`, ...) found on the class, not on the instance (CPython's implicit special lookup) */
 bool obj_dunder(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out)
 {
+    return obj_dunder_nm(o, rt_name_c(name), args, nargs, out);
+}
+
+bool obj_dunder_nm(rt_val o, const rt_name *nm, rt_val *args, int64_t nargs, rt_val *out)
+{
     rt_val fn;
     rt_class *c = o.tag == RT_T_OBJ ? o.v.o->cls : (o.tag == RT_T_CLASS && cls_live ? cls_meta(o.v.c) : NULL);
     if (!c || (o.tag == RT_T_CLASS && c == &rt_type_type)) return false;
-    if (!mro_method(c, rt_name_c(name), &fn)) return false;
+    if (!mro_method(c, nm, &fn)) return false;
     *out = call_special(o, c, fn, args, nargs);
     return true;
 }
@@ -843,7 +894,7 @@ static bool builtin_attr(rt_val recv, const rt_name *n, rt_val *out)
         rt_val tv = recv.tag == RT_T_BIG ? rt_val_class(&rt_type_int) : rt_val_type(recv);
         return rt_cls_ops->builtin_attr(tv.v.c, n, out ? out : &tmp);
     }
-    int r = builtin_member(recv, n->s.p, out ? out : &tmp);
+    int r = builtin_member_nm(recv, n, out ? out : &tmp);
     if (r == 2 && out) rt_fail_fmt("NotImplementedError", "method %s.%s is not supported", tag_name(recv), n->s.p);
     return r != 0;
 }
@@ -1071,7 +1122,7 @@ bool class_find(rt_class *c, const rt_name *n, rt_val *out)
             else if (m == &rt_type_int) bt = RT_T_INT;
             else if (m == &rt_type_float) bt = RT_T_FLOAT;
             else if (m == &rt_type_complex) bt = RT_T_COMPLEX;
-            if (bt >= 0 && builtin_type_method_by_tag(bt, bf, n->s.p, &v)) { found = 1; goto done; }
+            if (bt >= 0 && builtin_type_method_by_tag_nm(bt, bf, n, &v)) { found = 1; goto done; }
         }
     }
     if ((n->flags & RT_NMF_BUILTIN_CLS_ATTR) && rt_builtin_class_attr(c, n, &v)) { found = 1; goto done; }
@@ -1897,7 +1948,7 @@ static rt_val type_construct_int(rt_val *a, int64_t n)
     rt_val bv = a[1];
     if (bv.tag == RT_T_OBJ) {
         rt_val idx;
-        if (obj_dunder(bv, "__index__", NULL, 0, &idx) && (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL || idx.tag == RT_T_BIG)) bv = idx;
+        if (obj_dunder_nm(bv, rt_wk(RT_WK_INDEX), NULL, 0, &idx) && (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL || idx.tag == RT_T_BIG)) bv = idx;
         else if (rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&bv, RT_T_INT)) { /* unwrapped int subclass */ }
     }
     if (bv.tag == RT_T_BIG) rt_fail("ValueError", "int() base must be >= 2 and <= 36, or 0");
@@ -2114,7 +2165,7 @@ static int64_t slice_idx_int(rt_val v, const char *err_msg, int *clamped) {
     }
     if (v.tag == RT_T_OBJ) {
         rt_val idx;
-        if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
+        if (obj_dunder_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &idx)) {
             if (idx.tag == RT_T_INT) return idx.v.i;
             if (idx.tag == RT_T_BOOL) return idx.v.b ? 1 : 0;
             if (idx.tag == RT_T_BIG) {
@@ -2368,12 +2419,13 @@ rt_bool rt_is_not_impl_obj(rt_val v) { return v.tag == RT_T_OBJ && v.v.o == &not
 rt_bool rt_is_ellipsis(rt_val v) { return v.tag == RT_T_OBJ && v.v.o == &ellipsis_obj; }
 
 rt_bool rt_obj_special(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out) { return obj_dunder(o, name, args, nargs, out); }
+rt_bool rt_obj_special_nm(rt_val o, const rt_name *name, rt_val *args, int64_t nargs, rt_val *out) { return obj_dunder_nm(o, name, args, nargs, out); }
 
-static bool binop_try(rt_val self, const char *m, rt_val other, rt_val *out)
+static bool binop_try_nm(rt_val self, const rt_name *m, rt_val other, rt_val *out)
 {
     rt_val fn;
     rt_class *c = self.tag == RT_T_OBJ ? self.v.o->cls : (self.tag == RT_T_CLASS && cls_live ? cls_meta(self.v.c) : NULL);
-    if (!c || (self.tag == RT_T_CLASS && c == &rt_type_type) || !mro_method(c, rt_name_c(m), &fn)) return false;
+    if (!c || (self.tag == RT_T_CLASS && c == &rt_type_type) || !mro_method(c, m, &fn)) return false;
     rt_val r = call_self(fn, self, &other, 1);
     if (is_not_impl(r)) return false;
     *out = r;
@@ -2382,33 +2434,43 @@ static bool binop_try(rt_val self, const char *m, rt_val other, rt_val *out)
 
 rt_bool rt_obj_binop(const char *m, const char *rm, rt_val a, rt_val b, rt_val *out)
 {
+    return rt_obj_binop_nm(rt_name_c(m), rt_name_c(rm), a, b, out);
+}
+
+rt_bool rt_obj_binop_nm(const rt_name *m, const rt_name *rm, rt_val a, rt_val b, rt_val *out)
+{
     rt_class *ca = a.tag == RT_T_OBJ ? a.v.o->cls : (a.tag == RT_T_CLASS && cls_live ? cls_meta(a.v.c) : NULL);
     rt_class *cb = b.tag == RT_T_OBJ ? b.v.o->cls : (b.tag == RT_T_CLASS && cls_live ? cls_meta(b.v.c) : NULL);
     bool same = ca && cb && ca == cb;
     bool b_first = ca && cb && !same && rt_class_is_subclass(cb, ca);
-    if (b_first && binop_try(b, rm, a, out)) return true;
-    if (binop_try(a, m, b, out)) return true;
-    if (!b_first && !same && binop_try(b, rm, a, out)) return true;
+    if (b_first && binop_try_nm(b, rm, a, out)) return true;
+    if (binop_try_nm(a, m, b, out)) return true;
+    if (!b_first && !same && binop_try_nm(b, rm, a, out)) return true;
     return false;
 }
 
 rt_bool rt_obj_cmp(const char *m, const char *rm, rt_val a, rt_val b, rt_val *out)
 {
+    return rt_obj_cmp_nm(rt_name_c(m), rt_name_c(rm), a, b, out);
+}
+
+rt_bool rt_obj_cmp_nm(const rt_name *m, const rt_name *rm, rt_val a, rt_val b, rt_val *out)
+{
     bool b_first = a.tag == RT_T_OBJ && b.tag == RT_T_OBJ && a.v.o->cls != b.v.o->cls && rt_class_is_subclass(b.v.o->cls, a.v.o->cls);
-    if (b_first && binop_try(b, rm, a, out)) return true;
-    if (binop_try(a, m, b, out)) return true;
-    if (!b_first && binop_try(b, rm, a, out)) return true;
+    if (b_first && binop_try_nm(b, rm, a, out)) return true;
+    if (binop_try_nm(a, m, b, out)) return true;
+    if (!b_first && binop_try_nm(b, rm, a, out)) return true;
     return false;
 }
 
 rt_bool rt_obj_truthy(rt_val o)
 {
     rt_val r;
-    if (obj_dunder(o, "__bool__", NULL, 0, &r)) {
+    if (obj_dunder_nm(o, rt_wk(RT_WK_BOOL), NULL, 0, &r)) {
         if (r.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "__bool__ should return bool, returned %s", tag_name(r));
         return r.v.i != 0;
     }
-    if (obj_dunder(o, "__len__", NULL, 0, &r)) {
+    if (obj_dunder_nm(o, rt_wk(RT_WK_LEN), NULL, 0, &r)) {
         if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(r));
         if (r.v.i < 0) rt_fail("ValueError", "__len__() should return >= 0");
         return r.v.i != 0;
@@ -2419,7 +2481,7 @@ rt_bool rt_obj_truthy(rt_val o)
 rt_int rt_obj_len(rt_val o)
 {
     rt_val r;
-    if (!obj_dunder(o, "__len__", NULL, 0, &r)) rt_fail_fmt("TypeError", "object of type '%s' has no len()", tag_name(o));
+    if (!obj_dunder_nm(o, rt_wk(RT_WK_LEN), NULL, 0, &r)) rt_fail_fmt("TypeError", "object of type '%s' has no len()", tag_name(o));
     if (r.tag != RT_T_INT && r.tag != RT_T_BOOL) rt_fail_fmt("TypeError", "'%s' object cannot be interpreted as an integer", tag_name(r));
     if (r.v.i < 0) rt_fail("ValueError", "__len__() should return >= 0");
     return r.v.i;
@@ -2428,26 +2490,26 @@ rt_int rt_obj_len(rt_val o)
 rt_val rt_obj_getitem(rt_val o, rt_val i)
 {
     rt_val r;
-    if (!obj_dunder(o, "__getitem__", &i, 1, &r)) rt_fail_fmt("TypeError", "'%s' object is not subscriptable", tag_name(o));
+    if (!obj_dunder_nm(o, rt_wk(RT_WK_GETITEM), &i, 1, &r)) rt_fail_fmt("TypeError", "'%s' object is not subscriptable", tag_name(o));
     return r;
 }
 
 void rt_obj_setitem(rt_val o, rt_val i, rt_val v)
 {
     rt_val args[2] = { i, v }, r;
-    if (!obj_dunder(o, "__setitem__", args, 2, &r)) rt_fail_fmt("TypeError", "'%s' object does not support item assignment", tag_name(o));
+    if (!obj_dunder_nm(o, rt_wk(RT_WK_SETITEM), args, 2, &r)) rt_fail_fmt("TypeError", "'%s' object does not support item assignment", tag_name(o));
 }
 
 void rt_obj_delitem(rt_val o, rt_val i)
 {
     rt_val r;
-    if (!obj_dunder(o, "__delitem__", &i, 1, &r)) rt_fail_fmt("TypeError", "'%s' object doesn't support item deletion", tag_name(o));
+    if (!obj_dunder_nm(o, rt_wk(RT_WK_DELITEM), &i, 1, &r)) rt_fail_fmt("TypeError", "'%s' object doesn't support item deletion", tag_name(o));
 }
 
 rt_bool rt_obj_contains(rt_val o, rt_val item)
 {
     rt_val r;
-    if (obj_dunder(o, "__contains__", &item, 1, &r)) return rt_val_truthy(r);
+    if (obj_dunder_nm(o, rt_wk(RT_WK_CONTAINS), &item, 1, &r)) return rt_val_truthy(r);
     rt_val fn;
     rt_class *c = o.tag == RT_T_CLASS ? cls_meta(o.v.c) : o.v.o->cls;
     if ((o.tag == RT_T_CLASS && c == &rt_type_type) || (!mro_method(c, rt_wk(RT_WK_ITER), &fn) && !(o.tag == RT_T_OBJ && mro_method(c, rt_wk(RT_WK_GETITEM), &fn))))
@@ -2547,7 +2609,7 @@ rt_iter rt_obj_iter(rt_val o)
         rt_iter pit;
         if (o.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_iter(o, &pit)) return pit;   /* the payload of an instance of a class that derives from a builtin type */
     }
-    if (!obj_dunder(o, "__iter__", NULL, 0, &r)) {
+    if (!obj_dunder_nm(o, rt_wk(RT_WK_ITER), NULL, 0, &r)) {
         rt_val gfn;
         if (o.tag == RT_T_OBJ && mro_method(o.v.o->cls, rt_wk(RT_WK_GETITEM), &gfn)) {
             rt_seq_iter *si = (rt_seq_iter *)rt_obj_new(&seq_iter_cls, sizeof(rt_seq_iter));
@@ -2994,7 +3056,7 @@ static void rt_obj_run_finalizer(rt_obj *o)
     rt_try_push(&t);
     if (RT_SETJMP(t.jb) == 0) {
         rt_val ignored;
-        obj_dunder(rt_val_obj(o), "__del__", NULL, 0, &ignored);
+        obj_dunder_nm(rt_val_obj(o), rt_wk(RT_WK_DEL), NULL, 0, &ignored);
         rt_try_pop(&t);
     } else {
         (void)rt_try_caught(&t);

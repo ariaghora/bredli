@@ -173,7 +173,7 @@ rt_int rt_val_count(rt_val v)
         if (rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
         if (v.tag == RT_T_OBJ) {
             rt_val idx;
-            if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
+            if (obj_dunder_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &idx)) {
                 if (idx.tag == RT_T_INT || idx.tag == RT_T_BOOL) return idx.v.i;
                 if (idx.tag == RT_T_BIG) rt_big_index_fail(1);
                 rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));
@@ -258,26 +258,26 @@ _Static_assert(RT_T_OBJ < 32 && RT_T_VIEW < 32 && RT_T_BYTES < 32 && RT_T_BYTEAR
  * The helpers used to be marked noinline, a compiler attribute; plain C11 has none. Measured with the whole portable change, noinline gone included
  * (bench/compare.py, best of 7 interleaved, against the build that still had it): value_tree +2.4 %, value_untyped +1.4 %, class_particles -1.5 %,
  * all inside the noise of those short runs. */
-static rt_val obj_cmp_val(const char *m, const char *rm, rt_val a, rt_val b)
+static rt_val obj_cmp_val(const rt_name *m, const rt_name *rm, rt_val a, rt_val b)
 {
     rt_val r;
-    if (rt_obj_cmp(m, rm, a, b, &r)) return r;
+    if (rt_obj_cmp_nm(m, rm, a, b, &r)) return r;
     r.tag = RT_T_DUMMY;
     return r;
 }
 
-static rt_val obj_binop_val(const char *m, const char *rm, rt_val a, rt_val b)
+static rt_val obj_binop_val(const rt_name *m, const rt_name *rm, rt_val a, rt_val b)
 {
     rt_val r;
-    if (rt_obj_binop(m, rm, a, b, &r)) return r;
+    if (rt_obj_binop_nm(m, rm, a, b, &r)) return r;
     r.tag = RT_T_DUMMY;
     return r;
 }
 
-static rt_val obj_unary_val(rt_val a, const char *m)
+static rt_val obj_unary_val(rt_val a, const rt_name *m)
 {
     rt_val r;
-    if (rt_obj_special(a, m, NULL, 0, &r)) return r;
+    if (rt_obj_special_nm(a, m, NULL, 0, &r)) return r;
     r.tag = RT_T_DUMMY;
     return r;
 }
@@ -285,7 +285,7 @@ static rt_val obj_unary_val(rt_val a, const char *m)
 static rt_val obj_iadd_val(rt_val a, rt_val b)
 {
     rt_val r;
-    if (rt_obj_special(a, "__iadd__", &b, 1, &r) && !rt_is_not_impl_obj(r)) return r;
+    if (rt_obj_special_nm(a, rt_wk(RT_WK_IADD), &b, 1, &r) && !rt_is_not_impl_obj(r)) return r;
     r.tag = RT_T_DUMMY;
     return r;
 }
@@ -297,7 +297,7 @@ rt_bool rt_val_eq(rt_val a, rt_val b)
         return rt_complex_ops->eq(a, b);
     if (a.tag != b.tag || ((RT_EQ_RARE >> a.tag) & 1u)) {      /* the rare cases: different tags, instances (their __eq__), views */
         if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ) {
-            rt_val r = obj_cmp_val("__eq__", "__eq__", a, b);
+            rt_val r = obj_cmp_val(rt_wk(RT_WK_EQ), rt_wk(RT_WK_EQ), a, b);
             if (r.tag != RT_T_DUMMY) return rt_val_truthy(r);
         }
         if (IS_NUM(a)) return false;
@@ -361,7 +361,7 @@ rt_bool rt_val_eq(rt_val a, rt_val b)
 rt_bool rt_val_ne(rt_val a, rt_val b)
 {
     if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ) {
-        rt_val r = obj_cmp_val("__ne__", "__ne__", a, b);
+        rt_val r = obj_cmp_val(rt_wk(RT_WK_NE), rt_wk(RT_WK_NE), a, b);
         if (r.tag != RT_T_DUMMY) return rt_val_truthy(r);
     }
     return !rt_val_eq(a, b);
@@ -453,9 +453,9 @@ static bool val_order(rt_val a, rt_val b, int op)
         if (r >= 0) return r;
     }
     if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ) {
-        static const char *const names[] = { "__lt__", "__le__", "__gt__", "__ge__" };
-        static const char *const reflected[] = { "__gt__", "__ge__", "__lt__", "__le__" };
-        rt_val r = obj_cmp_val(names[op], reflected[op], a, b);
+        static const int names[] = { RT_WK_LT, RT_WK_LE, RT_WK_GT, RT_WK_GE };
+        static const int reflected[] = { RT_WK_GT, RT_WK_GE, RT_WK_LT, RT_WK_LE };
+        rt_val r = obj_cmp_val(rt_wk(names[op]), rt_wk(reflected[op]), a, b);
         if (r.tag != RT_T_DUMMY) return rt_val_truthy(r);
     }
     rt_fail_fmt("TypeError", "'%s' not supported between instances of '%s' and '%s'", syms[op], tag_name(a), tag_name(b));
@@ -518,8 +518,8 @@ static _Noreturn void unsupported_op(const char *op, rt_val a, rt_val b)
     rt_fail_fmt("TypeError", "unsupported operand type(s) for %s: '%s' and '%s'", op, tag_name(a), tag_name(b));
 }
 
-#define OBJ_BINOP(m, rm) do { if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ || (cls_live && (a.tag == RT_T_CLASS || b.tag == RT_T_CLASS))) { rt_val r_ = obj_binop_val(m, rm, a, b); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
-#define OBJ_UNARY(m) do { if (a.tag == RT_T_OBJ) { rt_val r_ = obj_unary_val(a, m); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
+#define OBJ_BINOP(m, rm) do { if (a.tag == RT_T_OBJ || b.tag == RT_T_OBJ || (cls_live && (a.tag == RT_T_CLASS || b.tag == RT_T_CLASS))) { rt_val r_ = obj_binop_val(rt_wk(m), rt_wk(rm), a, b); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
+#define OBJ_UNARY(m) do { if (a.tag == RT_T_OBJ) { rt_val r_ = obj_unary_val(a, rt_wk(m)); if (r_.tag != RT_T_DUMMY) return r_; } } while (0)
 
 /* | & - ^ with a keys() / items() view on either side (dictviews_or, _PyDictView_Intersect, dictviews_sub, dictviews_xor): the result is a set and
  * the other operand is any iterable; a values() view has no such operators. */
@@ -567,7 +567,7 @@ rt_val rt_val_add(rt_val a, rt_val b)
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_add(a, b);
     if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
         return rt_complex_ops->add(a, b);
-    OBJ_BINOP("__add__", "__radd__");
+    OBJ_BINOP(RT_WK_ADD, RT_WK_RADD);
     if (a.tag == RT_T_STR) { if (b.tag != RT_T_STR) concat_error("str", b); return rt_val_str(rt_str_concat(*a.v.s, *b.v.s)); }
     if (a.tag == RT_T_LIST) { if (b.tag != RT_T_LIST) concat_error("list", b); return rt_val_list(rt_list_concat(a.v.l, b.v.l)); }
     if (a.tag == RT_T_TUPLE) { if (b.tag != RT_T_TUPLE) concat_error("tuple", b); return rt_val_tuple(rt_tuple_concat(a.v.t, b.v.t)); }
@@ -592,7 +592,7 @@ rt_val rt_val_sub(rt_val a, rt_val b)
     if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
         return rt_complex_ops->sub(a, b);
     if (a.tag == RT_T_SET && b.tag == RT_T_SET) return rt_set_ops->binop('-', a, b);
-    OBJ_BINOP("__sub__", "__rsub__");
+    OBJ_BINOP(RT_WK_SUB, RT_WK_RSUB);
     VIEW_BINOP('-', true);
     unsupported_op("-", a, b);
 }
@@ -609,7 +609,7 @@ rt_val rt_val_mul(rt_val a, rt_val b)
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_mul(a, b);
     if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
         return rt_complex_ops->mul(a, b);
-    OBJ_BINOP("__mul__", "__rmul__");
+    OBJ_BINOP(RT_WK_MUL, RT_WK_RMUL);
     if (RT_BYTES_P(a)) {
         return rt_bytes_ops->mul(a, rt_val_count(b));
     }
@@ -630,14 +630,14 @@ rt_val rt_val_truediv(rt_val a, rt_val b)
     if (IS_NUM(a) && IS_NUM(b)) return rt_val_float(rt_num_truediv(a, b));
     if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
         return rt_complex_ops->truediv(a, b);
-    OBJ_BINOP("__truediv__", "__rtruediv__");
+    OBJ_BINOP(RT_WK_TRUEDIV, RT_WK_RTRUEDIV);
     unsupported_op("/", a, b);
 }
 
 rt_val rt_val_floordiv(rt_val a, rt_val b)
 {
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_floordiv(a, b);
-    OBJ_BINOP("__floordiv__", "__rfloordiv__");
+    OBJ_BINOP(RT_WK_FLOORDIV, RT_WK_RFLOORDIV);
     unsupported_op("//", a, b);
 }
 
@@ -646,7 +646,7 @@ rt_val rt_val_mod(rt_val a, rt_val b)
     if (IS_NUM(a) && IS_NUM(b)) return rt_num_mod(a, b);
     if (a.tag == RT_T_STR) return rt_val_str(rt_str_format(*a.v.s, b));
     if (RT_BYTES_P(a)) return rt_bytes_ops->format(a, b);
-    OBJ_BINOP("__mod__", "__rmod__");
+    OBJ_BINOP(RT_WK_MOD, RT_WK_RMOD);
     unsupported_op("%", a, b);
 }
 
@@ -666,21 +666,21 @@ rt_val rt_val_pow(rt_val a, rt_val b)
     }
     if ((a.tag == RT_T_COMPLEX || b.tag == RT_T_COMPLEX) && (a.tag == RT_T_COMPLEX || IS_NUM(a)) && (b.tag == RT_T_COMPLEX || IS_NUM(b)))
         return rt_complex_ops->pow(a, b);
-    OBJ_BINOP("__pow__", "__rpow__");
+    OBJ_BINOP(RT_WK_POW, RT_WK_RPOW);
     unsupported_op("** or pow()", a, b);
 }
 
 rt_val rt_val_shl(rt_val a, rt_val b)
 {
     if (IS_INTLIKE(a) && IS_INTLIKE(b)) return rt_num_shl(a, b);
-    OBJ_BINOP("__lshift__", "__rlshift__");
+    OBJ_BINOP(RT_WK_LSHIFT, RT_WK_RLSHIFT);
     unsupported_op("<<", a, b);
 }
 
 rt_val rt_val_shr(rt_val a, rt_val b)
 {
     if (IS_INTLIKE(a) && IS_INTLIKE(b)) return rt_num_shr(a, b);
-    OBJ_BINOP("__rshift__", "__rrshift__");
+    OBJ_BINOP(RT_WK_RSHIFT, RT_WK_RRSHIFT);
     unsupported_op(">>", a, b);
 }
 
@@ -688,14 +688,14 @@ rt_val rt_val_and(rt_val a, rt_val b)
 {
     if (IS_INTLIKE(a) && IS_INTLIKE(b)) return rt_num_and(a, b);
     if (a.tag == RT_T_SET && b.tag == RT_T_SET) return rt_set_ops->binop('&', a, b);
-    OBJ_BINOP("__and__", "__rand__");
+    OBJ_BINOP(RT_WK_AND, RT_WK_RAND);
     VIEW_BINOP('&', true);
     unsupported_op("&", a, b);
 }
 /* a @ b: only instances answer (__matmul__, then the right operand's __rmatmul__); every other operand type is a TypeError, as in CPython. */
 rt_val rt_val_matmul(rt_val a, rt_val b)
 {
-    OBJ_BINOP("__matmul__", "__rmatmul__");
+    OBJ_BINOP(RT_WK_MATMUL, RT_WK_RMATMUL);
     unsupported_op("@", a, b);
 }
 
@@ -704,9 +704,9 @@ rt_val rt_val_imatmul(rt_val a, rt_val b)
 {
     if (a.tag == RT_T_OBJ) {
         rt_val r;
-        if (rt_obj_special(a, "__imatmul__", &b, 1, &r) && !rt_is_not_impl_obj(r)) return r;
+        if (rt_obj_special_nm(a, rt_wk(RT_WK_IMATMUL), &b, 1, &r) && !rt_is_not_impl_obj(r)) return r;
     }
-    OBJ_BINOP("__matmul__", "__rmatmul__");
+    OBJ_BINOP(RT_WK_MATMUL, RT_WK_RMATMUL);
     unsupported_op("@=", a, b);
 }
 
@@ -714,7 +714,7 @@ rt_val rt_val_xor(rt_val a, rt_val b)
 {
     if (IS_INTLIKE(a) && IS_INTLIKE(b)) return rt_num_xor(a, b);
     if (a.tag == RT_T_SET && b.tag == RT_T_SET) return rt_set_ops->binop('^', a, b);
-    OBJ_BINOP("__xor__", "__rxor__");
+    OBJ_BINOP(RT_WK_XOR, RT_WK_RXOR);
     VIEW_BINOP('^', true);
     unsupported_op("^", a, b);
 }
@@ -748,7 +748,7 @@ rt_val rt_val_or(rt_val a, rt_val b)
         rt_val_setattr(rt_val_obj(u), rt_name_c("__args__"), rt_val_tuple(rt_tuple_from(2, items)));
         return rt_val_obj(u);
     }
-    OBJ_BINOP("__or__", "__ror__");
+    OBJ_BINOP(RT_WK_OR, RT_WK_ROR);
     VIEW_BINOP('|', true);
     unsupported_op("|", a, b);
 }
@@ -758,15 +758,15 @@ static _Noreturn void bad_unary(const char *op, rt_val a)
     rt_fail_fmt("TypeError", "bad operand type for unary %s: '%s'", op, tag_name(a));
 }
 
-rt_val rt_val_neg(rt_val a) { if (IS_NUM(a)) return rt_num_neg(a); if (a.tag == RT_T_COMPLEX) return rt_complex_ops->neg(a.v.cx); OBJ_UNARY("__neg__"); bad_unary("-", a); }
-rt_val rt_val_pos(rt_val a) { if (a.tag == RT_T_BOOL) return rt_val_int(a.v.i); if (IS_NUM(a)) return a; if (a.tag == RT_T_COMPLEX) return rt_complex_ops->pos(a.v.cx); OBJ_UNARY("__pos__"); bad_unary("+", a); }
-rt_val rt_val_invert(rt_val a) { if (IS_INTLIKE(a)) return a.tag == RT_T_BIG ? rt_big_invert(a) : rt_val_int(~a.v.i); OBJ_UNARY("__invert__"); bad_unary("~", a); }
+rt_val rt_val_neg(rt_val a) { if (IS_NUM(a)) return rt_num_neg(a); if (a.tag == RT_T_COMPLEX) return rt_complex_ops->neg(a.v.cx); OBJ_UNARY(RT_WK_NEG); bad_unary("-", a); }
+rt_val rt_val_pos(rt_val a) { if (a.tag == RT_T_BOOL) return rt_val_int(a.v.i); if (IS_NUM(a)) return a; if (a.tag == RT_T_COMPLEX) return rt_complex_ops->pos(a.v.cx); OBJ_UNARY(RT_WK_POS); bad_unary("+", a); }
+rt_val rt_val_invert(rt_val a) { if (IS_INTLIKE(a)) return a.tag == RT_T_BIG ? rt_big_invert(a) : rt_val_int(~a.v.i); OBJ_UNARY(RT_WK_INVERT); bad_unary("~", a); }
 
 rt_val rt_val_abs(rt_val a)
 {
     if (IS_NUM(a)) return rt_num_abs(a);
     if (a.tag == RT_T_COMPLEX) return rt_complex_ops->abs_val(a.v.cx);
-    OBJ_UNARY("__abs__");
+    OBJ_UNARY(RT_WK_ABS);
     rt_fail_fmt("TypeError", "bad operand type for abs(): '%s'", tag_name(a));
 }
 
@@ -824,7 +824,7 @@ rt_val rt_val_getitem(rt_val x, rt_val i)
     case RT_T_OBJ: return rt_obj_getitem(x, i);
     case RT_T_CLASS: {
         rt_val r;
-        if (obj_dunder(x, "__getitem__", &i, 1, &r)) return r;
+        if (obj_dunder_nm(x, rt_wk(RT_WK_GETITEM), &i, 1, &r)) return r;
         return rt_class_getitem(x, i);
     }
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW: return rt_bytes_ops->getitem(x, i);
@@ -892,7 +892,7 @@ rt_val rt_val_slice(rt_val x, rt_val a, rt_val b, rt_val c)
     if (x.tag == RT_T_OBJ) {
         if (!(rt_cls_ops && rt_cls_ops->pl_slice_payload(&x))) {
             rt_val sl = rt_slice_new(a, b, c), r;
-            if (obj_dunder(x, "__getitem__", &sl, 1, &r)) return r;
+            if (obj_dunder_nm(x, rt_wk(RT_WK_GETITEM), &sl, 1, &r)) return r;
         }
     }
     if (x.tag != RT_T_LIST && x.tag != RT_T_TUPLE && x.tag != RT_T_STR && x.tag != RT_T_RANGE && !RT_BYTESLIKE_P(x)) {
@@ -964,7 +964,7 @@ void rt_val_setslice(rt_val x, rt_val a, rt_val b, rt_val c, rt_val v)
 {
     if (x.tag == RT_T_OBJ) {
         rt_val args[2] = { rt_slice_new(a, b, c), v }, r;
-        if (obj_dunder(x, "__setitem__", args, 2, &r)) return;
+        if (obj_dunder_nm(x, rt_wk(RT_WK_SETITEM), args, 2, &r)) return;
     }
     if (x.tag == RT_T_BYTEARRAY || x.tag == RT_T_MEMVIEW) { rt_bytes_ops->setslice(x, a, b, c, v, false); return; }
     if (x.tag != RT_T_LIST) slice_change_fail(x, a, b, c, false);
@@ -986,7 +986,7 @@ void rt_val_delslice(rt_val x, rt_val a, rt_val b, rt_val c)
 {
     if (x.tag == RT_T_OBJ) {
         rt_val sl = rt_slice_new(a, b, c), r;
-        if (obj_dunder(x, "__delitem__", &sl, 1, &r)) return;
+        if (obj_dunder_nm(x, rt_wk(RT_WK_DELITEM), &sl, 1, &r)) return;
     }
     if (x.tag == RT_T_BYTEARRAY || x.tag == RT_T_MEMVIEW) { rt_bytes_ops->setslice(x, a, b, c, rt_val_none(), true); return; }
     if (x.tag != RT_T_LIST) slice_change_fail(x, a, b, c, true);
@@ -1187,7 +1187,7 @@ static void repr_val(rt_val v)
             sb_puts("NotImplemented");
             return;
         }
-        if (obj_dunder(v, "__repr__", NULL, 0, &r)) {
+        if (obj_dunder_nm(v, rt_wk(RT_WK_REPR), NULL, 0, &r)) {
             if (r.tag != RT_T_STR) rt_fail_fmt("TypeError", "__repr__ returned non-string (type %s)", tag_name(r));
             sb_put(r.v.s->p, (size_t)r.v.s->len);
             return;
@@ -1202,14 +1202,14 @@ static void repr_val(rt_val v)
     }
     case RT_T_CLASS: {
         rt_val r;
-        if (obj_dunder(v, "__repr__", NULL, 0, &r)) {
+        if (obj_dunder_nm(v, rt_wk(RT_WK_REPR), NULL, 0, &r)) {
             if (r.tag != RT_T_STR) rt_fail_fmt("TypeError", "__repr__ returned non-string (type %s)", tag_name(r));
             sb_put(r.v.s->p, (size_t)r.v.s->len);
             return;
         }
         {
             extern int rt_class_is_builtin(rt_class *c);
-            const ntab_ent *me = ntab_find((const ntab *)v.v.c->extra, rt_name_c("__module__"));
+            const ntab_ent *me = ntab_find((const ntab *)v.v.c->extra, rt_wk(RT_WK_MODULE));
             if (me && me->v.tag == RT_T_STR) {
                 sb_puts("<class '");
                 if (!(me->v.v.s->len == 8 && memcmp(me->v.v.s->p, "builtins", 8) == 0)) {
@@ -1293,7 +1293,7 @@ rt_str rt_val_to_str(rt_val a)
     case RT_T_NONE: return RT_STR("None");
     case RT_T_OBJ: case RT_T_CLASS: {
         rt_val r;
-        if (obj_dunder(a, "__str__", NULL, 0, &r)) {
+        if (obj_dunder_nm(a, rt_wk(RT_WK_STR), NULL, 0, &r)) {
             if (r.tag != RT_T_STR) rt_fail_fmt("TypeError", "__str__ returned non-string (type %s)", tag_name(r));
             return *r.v.s;
         }
@@ -1513,13 +1513,13 @@ rt_val rt_val_to_int(rt_val a)
     }
     case RT_T_OBJ: {
         rt_val r;
-        if (obj_dunder(a, "__int__", NULL, 0, &r)) {
+        if (obj_dunder_nm(a, rt_wk(RT_WK_INT), NULL, 0, &r)) {
             if (r.tag == RT_T_INT || r.tag == RT_T_BIG) return r;
             if (r.tag == RT_T_BOOL) return rt_val_int(r.v.i);
             if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_INT)) return r;
             rt_fail_fmt("TypeError", "__int__ returned non-int (type %s)", tag_name(r));
         }
-        if (obj_dunder(a, "__index__", NULL, 0, &r)) {
+        if (obj_dunder_nm(a, rt_wk(RT_WK_INDEX), NULL, 0, &r)) {
             if (r.tag == RT_T_INT || r.tag == RT_T_BIG) return r;
             if (r.tag == RT_T_BOOL) return rt_val_int(r.v.i);
             rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(r));
@@ -1541,12 +1541,12 @@ rt_val rt_val_to_float(rt_val a)
         return rt_val_float(rt_str_to_float(*a.v.s));
     case RT_T_OBJ: {
         rt_val r;
-        if (obj_dunder(a, "__float__", NULL, 0, &r)) {
+        if (obj_dunder_nm(a, rt_wk(RT_WK_FLOAT), NULL, 0, &r)) {
             if (r.tag == RT_T_FLOAT) return r;
             if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_FLOAT)) return r;
             rt_fail_fmt("TypeError", "__float__ returned non-float (type %s)", tag_name(r));
         }
-        if (obj_dunder(a, "__index__", NULL, 0, &r)) {
+        if (obj_dunder_nm(a, rt_wk(RT_WK_INDEX), NULL, 0, &r)) {
             if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) return rt_val_float((rt_float)r.v.i);
             if (r.tag == RT_T_BIG) return rt_val_float(rt_big_to_double(r));
             rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(r));
@@ -1586,44 +1586,49 @@ static void no_args(const char *type, const char *name, int64_t nargs)
 
 rt_val rt_val_call_method(rt_val recv, const char *name, rt_val *args, int64_t nargs)
 {
-    const char *const *known = NULL;
-    if (recv.tag == RT_T_OBJ || recv.tag == RT_T_CLASS || recv.tag == RT_T_FUNC || recv.tag == RT_T_BOUND) return obj_call_method(recv, name, args, nargs);
+    return rt_val_call_method_nm(recv, rt_name_c(name), args, nargs);
+}
+
+rt_val rt_val_call_method_nm(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs)
+{
+    if (recv.tag == RT_T_OBJ || recv.tag == RT_T_CLASS || recv.tag == RT_T_FUNC || recv.tag == RT_T_BOUND)
+        return rt_obj_call_method(recv, nm, args, nargs);
+    if (!bm_tab_ready) bm_tab_init();
+    uint16_t bid = nm->bm;
+    const char *name = nm->s.p;
     switch (recv.tag) {
     case RT_T_LIST:
-        if (strcmp(name, "append") == 0) {
+        if (bid == RT_BM_append) {
             if (nargs != 1) rt_fail_fmt("TypeError", "list.append() takes exactly one argument (%lld given)", (long long)nargs);
             rt_list_append(recv.v.l, args[0]);
             return rt_val_none();
         }
-        known = list_methods;
         break;
     case RT_T_DICT:
-        if (strcmp(name, "keys") == 0) { no_args("dict", name, nargs); return rt_dict_keys(recv.v.d); }
-        if (strcmp(name, "values") == 0) { no_args("dict", name, nargs); return rt_dict_values(recv.v.d); }
-        if (strcmp(name, "items") == 0) { no_args("dict", name, nargs); return rt_dict_items(recv.v.d); }
-        known = dict_methods;
+        if (bid == RT_BM_keys) { no_args("dict", name, nargs); return rt_dict_keys(recv.v.d); }
+        if (bid == RT_BM_values) { no_args("dict", name, nargs); return rt_dict_values(recv.v.d); }
+        if (bid == RT_BM_items) { no_args("dict", name, nargs); return rt_dict_items(recv.v.d); }
         break;
     case RT_T_STR:
-        if (strcmp(name, "upper") == 0) { no_args("str", name, nargs); return rt_val_str(rt_str_upper(*recv.v.s)); }
-        if (strcmp(name, "lower") == 0) { no_args("str", name, nargs); return rt_val_str(rt_str_lower(*recv.v.s)); }
-        known = str_methods;
+        if (bid == RT_BM_upper) { no_args("str", name, nargs); return rt_val_str(rt_str_upper(*recv.v.s)); }
+        if (bid == RT_BM_lower) { no_args("str", name, nargs); return rt_val_str(rt_str_lower(*recv.v.s)); }
         break;
-    case RT_T_TUPLE: known = tuple_methods; break;
+    case RT_T_TUPLE: break;
     case RT_T_SET:
-        if (strcmp(name, "__iter__") == 0) break;
+        if (bid == RT_BM___iter__) break;
         return rt_set_ops->call_method(recv, name, args, nargs);
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW:
-        if (strcmp(name, "__iter__") == 0 && recv.tag != RT_T_MEMVIEW) break;
+        if (bid == RT_BM___iter__ && recv.tag != RT_T_MEMVIEW) break;
         return rt_bytes_ops->call_method(recv, name, args, nargs);
     case RT_T_COMPLEX: return rt_complex_ops->call_method(recv, name, args, nargs);
     default: break;
     }
     {
         rt_val r;
-        if (builtin_method_call(recv, name, args, nargs, &r)) return r;
+        if (builtin_method_call_nm(recv, nm, args, nargs, &r)) return r;
     }
-    known = known_methods(recv);
-    if (known && name_in(name, known)) rt_fail_fmt("NotImplementedError", "method %s.%s is not supported", tag_name(recv), name);
+    if (bid != 0 && builtin_is_known_bm(recv, bid))
+        rt_fail_fmt("NotImplementedError", "method %s.%s is not supported", tag_name(recv), name);
     rt_attr_err_suffix_hook = sg_fallback_suffix;
     rt_fail_fmt("AttributeError", "'%s' object has no attribute '%s'", tag_name(recv), name);
 }

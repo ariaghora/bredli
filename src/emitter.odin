@@ -3617,13 +3617,13 @@ em_call :: proc(n: Node) -> string {
 		return "0"
 	case .Aiter:
 		a0 := em_box(em_lower(args[0]), nodes[args[0]].type)
-		return em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method(%s, \"__aiter__\", NULL, 0)", a0))
+		return em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method_nm(%s, %s, NULL, 0)", a0, emc_name(intern("__aiter__"))))
 	case .Anext:
 		a0 := em_box(em_lower(args[0]), nodes[args[0]].type)
 		if len(args) == 2 {
 			_ = em_lower(args[1])
 		}
-		return em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method(%s, \"__anext__\", NULL, 0)", a0))
+		return em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method_nm(%s, %s, NULL, 0)", a0, emc_name(intern("__anext__"))))
 	case .Cell_Del:
 		c := em_lower(args[0])
 		label := intern_get(nodes[args[1]].a)
@@ -3786,7 +3786,7 @@ em_method_call :: proc(n: Node) -> string {
 	if len(args) > 0 {
 		arr = em_array(boxed)
 	}
-	r := em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method(%s, \"%s\", %s, %d)", em_box(recv, recv_t), intern_get(callee.b), arr, len(args)))
+	r := em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method_nm(%s, %s, %s, %d)", em_box(recv, recv_t), emc_name(callee.b), arr, len(args)))
 	return em_coerce_atom(r, TY_VALUE, n.type, n.pos)
 }
 

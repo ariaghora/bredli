@@ -599,41 +599,56 @@ rt_val rt_set_call_method(rt_val recv, const char *name, rt_val *args, int64_t n
 {
     rt_set *so = recv.v.st;
 #define M(s) (strcmp(name, (s)) == 0)
-    /* methods of both set and frozenset */
-    if (M("__contains__")) { set_argc(so, name, nargs, 1); return set_bool(rt_set_has(so, args[0])); }
-    if (M("__len__")) { set_argc(so, name, nargs, 0); return rt_val_int(so->used); }
-    if (M("copy")) { set_argc(so, name, nargs, 0); return so->frozen ? recv : rt_val_set(set_copy(so)); }
-    if (M("union")) {
-        rt_set *r = set_copy(so);
-        for (int64_t i = 0; i < nargs; i++) if (!(args[i].tag == RT_T_SET && args[i].v.st == so)) set_update_internal(r, args[i]);
-        return rt_val_set(r);
-    }
-    if (M("intersection")) {
-        if (nargs == 0) return rt_val_set(set_copy(so));
-        rt_set *r = so;
-        for (int64_t i = 0; i < nargs; i++) r = set_intersection(r, args[i]);
-        return rt_val_set(r);
-    }
-    if (M("difference")) {
-        if (nargs == 0) return rt_val_set(set_copy(so));
-        rt_set *r = set_difference(so, args[0]);
-        for (int64_t i = 1; i < nargs; i++) set_difference_update_internal(r, args[i]);
-        return rt_val_set(r);
-    }
-    if (M("symmetric_difference")) { set_argc(so, name, nargs, 1); return rt_val_set(set_symmetric_difference(so, args[0])); }
-    if (M("issubset")) { set_argc(so, name, nargs, 1); return set_bool(set_issubset(so, args[0])); }
-    if (M("issuperset")) { set_argc(so, name, nargs, 1); return set_bool(set_issuperset(so, args[0])); }
-    if (M("isdisjoint")) { set_argc(so, name, nargs, 1); return set_bool(set_isdisjoint(so, args[0])); }
-    if (!so->frozen) {
-        if (M("add")) { set_argc(so, name, nargs, 1); rt_set_add(so, args[0]); return rt_val_none(); }
-        if (M("discard") || M("remove")) {
+    switch (name[0]) {
+    case '_':
+        if (M("__contains__")) { set_argc(so, name, nargs, 1); return set_bool(rt_set_has(so, args[0])); }
+        if (M("__len__")) { set_argc(so, name, nargs, 0); return rt_val_int(so->used); }
+        break;
+    case 'a':
+        if (!so->frozen && M("add")) { set_argc(so, name, nargs, 1); rt_set_add(so, args[0]); return rt_val_none(); }
+        break;
+    case 'c':
+        if (M("copy")) { set_argc(so, name, nargs, 0); return so->frozen ? recv : rt_val_set(set_copy(so)); }
+        if (!so->frozen && M("clear")) { set_argc(so, name, nargs, 0); set_clear_internal(so); return rt_val_none(); }
+        break;
+    case 'd':
+        if (M("difference")) {
+            if (nargs == 0) return rt_val_set(set_copy(so));
+            rt_set *r = set_difference(so, args[0]);
+            for (int64_t i = 1; i < nargs; i++) set_difference_update_internal(r, args[i]);
+            return rt_val_set(r);
+        }
+        if (!so->frozen && M("discard")) {
             set_argc(so, name, nargs, 1);
             rt_val key = set_lookup_key(args[0]);
-            bool found = set_discard_entry(so, key, set_key_hash(key));
-            if (!found && M("remove")) rt_fail_key(args[0]);
+            (void)set_discard_entry(so, key, set_key_hash(key));
             return rt_val_none();
         }
-        if (M("pop")) {
+        if (!so->frozen && M("difference_update")) {
+            for (int64_t i = 0; i < nargs; i++) set_difference_update_internal(so, args[i]);
+            return rt_val_none();
+        }
+        break;
+    case 'i':
+        if (M("intersection")) {
+            if (nargs == 0) return rt_val_set(set_copy(so));
+            rt_set *r = so;
+            for (int64_t i = 0; i < nargs; i++) r = set_intersection(r, args[i]);
+            return rt_val_set(r);
+        }
+        if (M("issubset")) { set_argc(so, name, nargs, 1); return set_bool(set_issubset(so, args[0])); }
+        if (M("issuperset")) { set_argc(so, name, nargs, 1); return set_bool(set_issuperset(so, args[0])); }
+        if (M("isdisjoint")) { set_argc(so, name, nargs, 1); return set_bool(set_isdisjoint(so, args[0])); }
+        if (!so->frozen && M("intersection_update")) {
+            if (nargs == 0) return rt_val_none();
+            rt_set *r = so;
+            for (int64_t i = 0; i < nargs; i++) r = set_intersection(r, args[i]);
+            if (r != so) set_swap_bodies(so, r);
+            return rt_val_none();
+        }
+        break;
+    case 'p':
+        if (!so->frozen && M("pop")) {
             set_argc(so, name, nargs, 0);
             if (so->used == 0) rt_fail_key(rt_val_str(RT_STR("pop from an empty set")));
             rt_set_entry *entry = so->table + (so->finger & so->mask);
@@ -650,24 +665,31 @@ rt_val rt_set_call_method(rt_val recv, const char *name, rt_val *args, int64_t n
             so->finger = entry - so->table + 1;
             return key;
         }
-        if (M("clear")) { set_argc(so, name, nargs, 0); set_clear_internal(so); return rt_val_none(); }
-        if (M("update")) {
+        break;
+    case 'r':
+        if (!so->frozen && M("remove")) {
+            set_argc(so, name, nargs, 1);
+            rt_val key = set_lookup_key(args[0]);
+            if (!set_discard_entry(so, key, set_key_hash(key))) rt_fail_key(args[0]);
+            return rt_val_none();
+        }
+        break;
+    case 's':
+        if (M("symmetric_difference")) { set_argc(so, name, nargs, 1); return rt_val_set(set_symmetric_difference(so, args[0])); }
+        if (!so->frozen && M("symmetric_difference_update")) { set_argc(so, name, nargs, 1); set_symdiff_update(so, args[0]); return rt_val_none(); }
+        break;
+    case 'u':
+        if (M("union")) {
+            rt_set *r = set_copy(so);
+            for (int64_t i = 0; i < nargs; i++) if (!(args[i].tag == RT_T_SET && args[i].v.st == so)) set_update_internal(r, args[i]);
+            return rt_val_set(r);
+        }
+        if (!so->frozen && M("update")) {
             for (int64_t i = 0; i < nargs; i++) set_update_internal(so, args[i]);
             return rt_val_none();
         }
-        if (M("intersection_update")) {
-            if (nargs == 0) return rt_val_none();
-            rt_set *r = so;
-            for (int64_t i = 0; i < nargs; i++) r = set_intersection(r, args[i]);
-            if (r != so) set_swap_bodies(so, r);
-            else if (nargs == 0) { /* unreachable */ }
-            return rt_val_none();
-        }
-        if (M("difference_update")) {
-            for (int64_t i = 0; i < nargs; i++) set_difference_update_internal(so, args[i]);
-            return rt_val_none();
-        }
-        if (M("symmetric_difference_update")) { set_argc(so, name, nargs, 1); set_symdiff_update(so, args[0]); return rt_val_none(); }
+        break;
+    default: break;
     }
 #undef M
     rt_attr_err_suffix_hook = sg_fallback_suffix;

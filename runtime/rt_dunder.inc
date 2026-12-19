@@ -29,19 +29,3 @@ static const char *const dunder_none[] = { "__bool__", NULL };
 static const char *const dunder_set_view[] = {                                /* dict_keys, dict_items */
     "__and__", "__contains__", "__iter__", "__len__", "__or__", "__rand__", "__reversed__", "__ror__", "__rsub__", "__rxor__", "__sub__", "__xor__", NULL };
 static const char *const dunder_values_view[] = { "__iter__", "__len__", "__reversed__", NULL };
-
-static bool builtin_dunder(rt_val v, const char *name)
-{
-    if (name_in(name, dunder_object)) return true;
-    switch (v.tag) {
-    case RT_T_INT: case RT_T_BOOL: return name_in(name, dunder_int);
-    case RT_T_FLOAT: return name_in(name, dunder_float);
-    case RT_T_STR: return name_in(name, dunder_str);
-    case RT_T_LIST: return name_in(name, dunder_list);
-    case RT_T_TUPLE: return name_in(name, dunder_tuple);
-    case RT_T_DICT: return name_in(name, dunder_dict);
-    case RT_T_NONE: return name_in(name, dunder_none);
-    case RT_T_VIEW: return name_in(name, v.v.w->kind == RT_VIEW_VALUES ? dunder_values_view : dunder_set_view);
-    default: return false;
-    }
-}
