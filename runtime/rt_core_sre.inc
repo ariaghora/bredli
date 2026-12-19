@@ -304,6 +304,11 @@ static void sre_input_init(sre_input *in, const rt_sre_pattern *pat, rt_val str_
 {
     in->cps = NULL;
     in->offs = NULL;
+    if (str_val.tag == RT_T_OBJ && rt_cls_ops) {
+        rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_STR);
+        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTES);
+        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTEARRAY);
+    }
     if (str_val.tag == RT_T_STR) {
         if (pat->is_bytes == 1)
             rt_fail("TypeError", "cannot use a bytes pattern on a string-like object");
@@ -356,6 +361,11 @@ static void sre_input_init(sre_input *in, const rt_sre_pattern *pat, rt_val str_
 
 static void sre_input_refresh_raw(sre_input *in, rt_val str_val)
 {
+    if (str_val.tag == RT_T_OBJ && rt_cls_ops) {
+        rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_STR);
+        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTES);
+        if (str_val.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&str_val, RT_T_BYTEARRAY);
+    }
     if (str_val.tag == RT_T_STR) {
         in->raw = (const unsigned char *)str_val.v.s->p;
         in->raw_len = str_val.v.s->len;
