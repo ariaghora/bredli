@@ -453,7 +453,7 @@ static rt_val thr_make_handle(rt_val *a, int64_t n)
     rt_thr_handle_obj *h = (rt_thr_handle_obj *)rt_obj_new(&thr_handle_class, sizeof *h);
     h->ident = rt_val_as_int(a[0]);
     h->done = 0;
-    ntab_put((ntab **)&h->hdr.extra, rt_name_c("ident"), rt_val_int(h->ident));
+    rt_obj_extra_put(&h->hdr, rt_name_c("ident"), rt_val_int(h->ident));
     return rt_val_obj(&h->hdr);
 }
 

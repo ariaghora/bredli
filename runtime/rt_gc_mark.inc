@@ -521,34 +521,33 @@ static void gc_scan_static_class(const gc_scan_ctx *ctx, const rt_class *c)
 
 static inline void gc_scan_aic_one(const gc_scan_ctx *ctx, const rt_attr_ic *ic, uint64_t ep)
 {
+    uint32_t ep32 = (uint32_t)ep;
     for (int k = 0; k < 4; k++) {
         const rt_attr_ic_ent *e = &ic->e[k];
-        if (e->epoch != ep) continue;
+        if ((uint32_t)(e->ep_shape >> 32) != ep32) continue;
         gc_mark_word_ctx(ctx, (uintptr_t)e->cls);
-        gc_mark_word_ctx(ctx, (uintptr_t)e->shape);
         gc_mark_val_ctx(ctx, e->val);
     }
 }
 
 static inline void gc_scan_cic_one(const gc_scan_ctx *ctx, const rt_call_ic *ic, uint64_t ep)
 {
+    uint32_t ep32 = (uint32_t)ep;
     for (int k = 0; k < 4; k++) {
         const rt_call_ic_ent *e = &ic->e[k];
-        if (e->epoch != ep) continue;
+        if ((uint32_t)(e->ep_shape >> 32) != ep32) continue;
         gc_mark_word_ctx(ctx, (uintptr_t)e->cls);
-        gc_mark_word_ctx(ctx, (uintptr_t)e->shape);
         gc_mark_word_ctx(ctx, (uintptr_t)e->fn);
     }
 }
 
 static inline void gc_scan_sic_one(const gc_scan_ctx *ctx, const rt_setattr_ic *ic, uint64_t ep)
 {
+    uint32_t ep32 = (uint32_t)ep;
     for (int k = 0; k < 4; k++) {
         const rt_setattr_ic_ent *e = &ic->e[k];
-        if (e->epoch != ep) continue;
+        if ((uint32_t)(e->ep_shape >> 32) != ep32) continue;
         gc_mark_word_ctx(ctx, (uintptr_t)e->cls);
-        gc_mark_word_ctx(ctx, (uintptr_t)e->shape);
-        gc_mark_word_ctx(ctx, (uintptr_t)e->next_shape);
     }
 }
 

@@ -302,11 +302,11 @@ static int getattribute_mutated = 0;
 static int getattr_mutated = 0;
 static int setattr_mutated = 0;
 
-void rt_mro_cache_invalidate(void) { mro_epoch++; }
+void rt_mro_cache_invalidate(void) { if ((uint32_t)(++mro_epoch) == 0u) mro_epoch++; }
 
 static void mro_cache_gc_clear(void)
 {
-    mro_epoch++;
+    if ((uint32_t)(++mro_epoch) == 0u) mro_epoch++;
     memset(mro_cache, 0, sizeof mro_cache);
 }
 

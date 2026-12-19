@@ -51,14 +51,20 @@ static inline rt_val call_ic_dispatch(rt_val recv, const rt_class *c, const rt_c
     }
 }
 
+static inline uint64_t ic_ep_shape(uint32_t ep, uint32_t sh_id)
+{
+    return ((uint64_t)ep << 32) | (uint64_t)sh_id;
+}
+
 rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
 {
-    uint64_t ep = rt_mro_epoch;
+    uint32_t ep = (uint32_t)rt_mro_epoch;
     if (rt_val_is_class(o)) {
         rt_class *c = rt_val_class_ptr(o);
+        uint64_t ckey = ic_ep_shape(ep, RT_SHAPE_ID_EMPTY);
         for (int k = 0; k < 4; k++) {
             const rt_attr_ic_ent *e = &ic->e[k];
-            if (e->cls == c && e->epoch == ep && e->kind == RT_AIC_CLS_VAL) return e->val;
+            if (e->cls == c && e->ep_shape == ckey && e->kind == RT_AIC_CLS_VAL) return e->val;
         }
         class_ready(c);
         rt_class *meta = cls_live ? cls_meta(c) : &rt_type_type;
@@ -77,11 +83,15 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                 }
             }
             if (ok) {
-                int slot = (int)(ic->next & 3);
-                for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
-                ic->e[slot].cls = c; ic->e[slot].shape = NULL; ic->e[slot].kind = RT_AIC_CLS_VAL; ic->e[slot].val = out;
-                ic->e[slot].offset = 0; ic->e[slot].present_offset = -1; ic->e[slot].epoch = rt_mro_epoch;
-                ic->next = (uint8_t)((slot + 1) & 3);
+                int slot = (int)(ic->e[0].next & 3u);
+                for (int k = 0; k < 4; k++) if ((uint32_t)(ic->e[k].ep_shape >> 32) != ep) { slot = k; break; }
+                ic->e[slot].cls = c;
+                ic->e[slot].ep_shape = ic_ep_shape((uint32_t)rt_mro_epoch, RT_SHAPE_ID_EMPTY);
+                ic->e[slot].kind = RT_AIC_CLS_VAL;
+                ic->e[slot].val = out;
+                ic->e[slot].offset = 0;
+                ic->e[slot].present_offset = -1;
+                ic->e[0].next = (uint8_t)((slot + 1) & 3);
                 return out;
             }
         }
@@ -92,35 +102,66 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
     rt_class *c = ob->cls;
     rt_shape_bag *bag = (rt_shape_bag *)ob->extra;
     rt_shape *sh = bag ? bag->shape : NULL;
-    for (int k = 0; k < 4; k++) {
+    uint32_t sh_id = sh ? sh->id : RT_SHAPE_ID_EMPTY;
+    uint64_t key = ic_ep_shape(ep, sh_id);
+    /* Monomorphic fast path (slot 0) */
+    {
+        const rt_attr_ic_ent *e0 = &ic->e[0];
+        if (e0->cls == c) {
+            if (e0->ep_shape == key) {
+                uint8_t k0 = e0->kind;
+                if (k0 == RT_AIC_SHAPE_SLOT) return bag->slots[e0->offset];
+                if (k0 == RT_AIC_CLASS_VAL) return e0->val;
+                if (k0 == RT_AIC_BOUND) return rt_bound_new(o, e0->val);
+                if (k0 == RT_AIC_DICT_MODE) {
+                    rt_val out;
+                    if (dict_lookup_name(shape_bag_dict(bag), name, &out)) return out;
+                    return rt_val_getattr(o, name);
+                }
+                if (k0 == RT_AIC_FIELD) {
+                    if (e0->present_offset < 0 || *((const uint8_t *)ob + e0->present_offset) != 0)
+                        return *(const rt_val *)((const char *)ob + e0->offset);
+                    return rt_val_getattr(o, name);
+                }
+            } else if ((uint32_t)(e0->ep_shape >> 32) == ep) {
+                uint8_t k0 = e0->kind;
+                if (k0 == RT_AIC_PROPERTY) return rt_val_func_ptr(e0->val)->fn(&o, 1);
+                if (k0 == RT_AIC_PROPERTY_ENV) {
+                    const rt_func *fn = rt_val_func_ptr(e0->val);
+                    rt_val av[2] = { fn->env, o };
+                    return fn->fn(av, 2);
+                }
+                if (k0 == RT_AIC_PROPERTY_CALL) return call_func(rt_val_func_ptr(e0->val), &o, 1);
+            }
+        }
+    }
+    for (int k = 1; k < 4; k++) {
         const rt_attr_ic_ent *e = &ic->e[k];
-        if (e->cls != c || e->epoch != ep) continue;
-        switch (e->kind) {
-        case RT_AIC_SHAPE_SLOT:
-            if (e->shape != sh) continue;
-            return bag->slots[e->offset];
-        case RT_AIC_CLASS_VAL:
-            if (e->shape != sh) continue;
-            return e->val;
-        case RT_AIC_BOUND:
-            if (e->shape != sh) continue;
-            return rt_bound_new(o, e->val);
-        case RT_AIC_FIELD: {
-            if (e->shape != sh) continue;
-            if (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0)
-                return *(const rt_val *)((const char *)ob + e->offset);
-            return rt_val_getattr(o, name);
-        }
-        case RT_AIC_PROPERTY:
-            return rt_val_func_ptr(e->val)->fn(&o, 1);
-        case RT_AIC_PROPERTY_ENV: {
-            const rt_func *fn = rt_val_func_ptr(e->val);
-            rt_val av[2] = { fn->env, o };
-            return fn->fn(av, 2);
-        }
-        case RT_AIC_PROPERTY_CALL:
-            return call_func(rt_val_func_ptr(e->val), &o, 1);
-        default: break;
+        if (e->cls != c) continue;
+        if (e->ep_shape == key) {
+            switch (e->kind) {
+            case RT_AIC_SHAPE_SLOT: return bag->slots[e->offset];
+            case RT_AIC_CLASS_VAL: return e->val;
+            case RT_AIC_BOUND: return rt_bound_new(o, e->val);
+            case RT_AIC_DICT_MODE: {
+                rt_val out;
+                if (dict_lookup_name(shape_bag_dict(bag), name, &out)) return out;
+                return rt_val_getattr(o, name);
+            }
+            case RT_AIC_FIELD:
+                if (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0)
+                    return *(const rt_val *)((const char *)ob + e->offset);
+                return rt_val_getattr(o, name);
+            default: break;
+            }
+        } else if ((uint32_t)(e->ep_shape >> 32) == ep) {
+            if (e->kind == RT_AIC_PROPERTY) return rt_val_func_ptr(e->val)->fn(&o, 1);
+            if (e->kind == RT_AIC_PROPERTY_ENV) {
+                const rt_func *fn = rt_val_func_ptr(e->val);
+                rt_val av[2] = { fn->env, o };
+                return fn->fn(av, 2);
+            }
+            if (e->kind == RT_AIC_PROPERTY_CALL) return call_func(rt_val_func_ptr(e->val), &o, 1);
         }
     }
     /* IC miss: populate if safe for (c, name) */
@@ -131,16 +172,18 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
             uint8_t mres;
             rt_val mval;
             obj_mro_lookup(c, name, &mres, &mval);
-            int slot = (int)(ic->next & 3);
-            for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
+            int slot = (int)(ic->e[0].next & 3u);
+            for (int k = 0; k < 4; k++) if ((uint32_t)(ic->e[k].ep_shape >> 32) != ep) { slot = k; break; }
             rt_attr_ic_ent *ne = &ic->e[slot];
+            uint32_t cur_ep = (uint32_t)rt_mro_epoch;
             if (mres == MRO_RES_DATA_DESCR) {
                 uint8_t pkind = RT_AIC_EMPTY;
                 const rt_func *fget = descr_live ? descr_prop_fget_info(mval, &pkind) : NULL;
                 if (fget && !cls_has_getattr(c)) {
-                    ne->cls = c; ne->shape = NULL; ne->kind = pkind; ne->val = rt_val_func((rt_func *)fget);
-                    ne->offset = 0; ne->present_offset = -1; ne->epoch = rt_mro_epoch;
-                    ic->next = (uint8_t)((slot + 1) & 3);
+                    ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, RT_SHAPE_ID_EMPTY);
+                    ne->kind = pkind; ne->val = rt_val_func((rt_func *)fget);
+                    ne->offset = 0; ne->present_offset = -1;
+                    ic->e[0].next = (uint8_t)((slot + 1) & 3);
                     if (pkind == RT_AIC_PROPERTY) return fget->fn(&o, 1);
                     if (pkind == RT_AIC_PROPERTY_ENV) {
                         rt_val av[2] = { fget->env, o };
@@ -148,36 +191,48 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                     }
                     return call_func(fget, &o, 1);
                 }
-            } else if (!sh || !sh->is_dict_mode) {
+            } else if (sh_id == RT_SHAPE_ID_DICT) {
+                rt_val out;
+                if (dict_lookup_name(shape_bag_dict(bag), name, &out)) {
+                    ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, RT_SHAPE_ID_DICT);
+                    ne->kind = RT_AIC_DICT_MODE; ne->val = rt_val_none();
+                    ne->offset = 0; ne->present_offset = -1;
+                    ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    return out;
+                }
+            } else {
                 if (sh) {
                     int32_t sidx = rt_shape_find(sh, name);
                     if (sidx >= 0) {
-                        ne->cls = c; ne->shape = sh; ne->kind = RT_AIC_SHAPE_SLOT;
-                        ne->val = rt_val_none(); ne->offset = sidx; ne->present_offset = -1;
-                        ne->epoch = rt_mro_epoch;
-                        ic->next = (uint8_t)((slot + 1) & 3);
+                        ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, sh_id);
+                        ne->kind = RT_AIC_SHAPE_SLOT;
+                        ne->val = rt_val_none(); ne->offset = (int16_t)sidx; ne->present_offset = -1;
+                        ic->e[0].next = (uint8_t)((slot + 1) & 3);
                         return bag->slots[sidx];
                     }
                 }
                 const rt_field *f = mro_find_field(c, name);
                 if (f) {
-                    ne->cls = c; ne->shape = sh; ne->kind = RT_AIC_FIELD; ne->offset = f->offset; ne->present_offset = f->present_offset;
-                    ne->val = rt_val_none(); ne->epoch = rt_mro_epoch;
-                    ic->next = (uint8_t)((slot + 1) & 3);
+                    if (f->offset <= INT16_MAX && f->present_offset <= INT16_MAX) {
+                        ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, sh_id);
+                        ne->kind = RT_AIC_FIELD; ne->offset = (int16_t)f->offset; ne->present_offset = (int16_t)f->present_offset;
+                        ne->val = rt_val_none();
+                        ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    }
                     if (f->present_offset < 0 || *((const uint8_t *)ob + f->present_offset) != 0)
                         return *(const rt_val *)((const char *)ob + f->offset);
                 } else if (mres == MRO_RES_MISS) {
                     /* absent from both shape and MRO: fall through to __getattr__ / AttributeError */
                 } else if (rt_val_is_func(mval)) {
-                    ne->cls = c; ne->shape = sh; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
+                    ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, sh_id);
+                    ne->val = mval; ne->offset = 0; ne->present_offset = -1;
                     ne->kind = (rt_val_func_ptr(mval)->has_env & RT_FUNC_NOBIND) ? RT_AIC_CLASS_VAL : RT_AIC_BOUND;
-                    ne->epoch = rt_mro_epoch;
-                    ic->next = (uint8_t)((slot + 1) & 3);
+                    ic->e[0].next = (uint8_t)((slot + 1) & 3);
                     return (ne->kind == RT_AIC_CLASS_VAL) ? mval : rt_bound_new(o, mval);
                 } else if (!rt_val_is_obj(mval) || (!(descr_live && descr_kind(mval) != 0) && !(cls_live && mro_method(rt_val_obj_ptr(mval)->cls, rt_wk(RT_WK_GET), &dummy)))) {
-                    ne->cls = c; ne->shape = sh; ne->kind = RT_AIC_CLASS_VAL; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
-                    ne->epoch = rt_mro_epoch;
-                    ic->next = (uint8_t)((slot + 1) & 3);
+                    ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, sh_id);
+                    ne->kind = RT_AIC_CLASS_VAL; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
+                    ic->e[0].next = (uint8_t)((slot + 1) & 3);
                     return mval;
                 }
             }
@@ -191,31 +246,33 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
     if (!rt_val_is_obj(o)) { rt_val_setattr(o, name, v); return; }
     rt_obj *ob = rt_val_obj_ptr(o);
     rt_class *c = ob->cls;
-    uint64_t ep = rt_mro_epoch;
+    uint32_t ep = (uint32_t)rt_mro_epoch;
     rt_shape_bag *bag = (rt_shape_bag *)ob->extra;
     rt_shape *sh = bag ? bag->shape : NULL;
+    uint32_t sh_id = sh ? sh->id : RT_SHAPE_ID_EMPTY;
+    uint64_t key = ic_ep_shape(ep, sh_id);
     for (int k = 0; k < 4; k++) {
         const rt_setattr_ic_ent *e = &ic->e[k];
-        if (e->cls != c || e->epoch != ep) continue;
-        if (e->kind == RT_SIC_SHAPE_SET) {
-            if (e->shape != sh) continue;
-            bag->slots[e->offset] = v;
-            rt_gc_wb_val(bag, v);
-            return;
-        }
-        if (e->kind == RT_SIC_SHAPE_ADD) {
-            if (e->shape != sh) continue;
-            int32_t idx = e->offset;
-            if (bag && (int64_t)idx < bag->cap) {
-                bag->slots[idx] = v;
-                bag->shape = e->next_shape;
+        if (e->cls != c) continue;
+        if (e->ep_shape == key) {
+            if (e->kind == RT_SIC_SHAPE_SET) {
+                bag->slots[e->offset] = v;
                 rt_gc_wb_val(bag, v);
                 return;
             }
-            rt_shape_bag_grow_put(ob, bag, e->next_shape, idx, v);
-            return;
+            if (e->kind == RT_SIC_SHAPE_ADD) {
+                int32_t idx = e->offset;
+                if (bag && (int64_t)idx < bag->cap) {
+                    bag->slots[idx] = v;
+                    bag->shape = e->next_shape;
+                    rt_gc_wb_val(bag, v);
+                    return;
+                }
+                rt_shape_bag_grow_put(ob, bag, e->next_shape, idx, v);
+                return;
+            }
         }
-        if (e->kind == RT_SIC_FIELD) {
+        if (e->kind == RT_SIC_FIELD && (uint32_t)(e->ep_shape >> 32) == ep) {
             *(rt_val *)((char *)ob + e->offset) = v;
             if (e->present_offset >= 0) *((uint8_t *)ob + e->present_offset) = 1;
             rt_gc_wb_val(ob, v);
@@ -241,27 +298,34 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
             }
             if (!has_data_desc) {
                 rt_field *f = rt_class_field(c, name);
-                int slot = (int)(ic->next & 3);
-                for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
+                int slot = (int)(ic->e[0].next & 3u);
+                for (int k = 0; k < 4; k++) if ((uint32_t)(ic->e[k].ep_shape >> 32) != ep) { slot = k; break; }
+                uint32_t cur_ep = (uint32_t)rt_mro_epoch;
                 if (f) {
-                    ic->e[slot].cls = c; ic->e[slot].shape = NULL; ic->e[slot].next_shape = NULL;
-                    ic->e[slot].kind = RT_SIC_FIELD;
-                    ic->e[slot].offset = f->offset; ic->e[slot].present_offset = f->present_offset;
-                    ic->e[slot].epoch = rt_mro_epoch;
-                    ic->next = (uint8_t)((slot + 1) & 3);
+                    if (f->offset <= INT16_MAX && f->present_offset <= INT16_MAX) {
+                        ic->e[slot].cls = c;
+                        ic->e[slot].ep_shape = ic_ep_shape(cur_ep, RT_SHAPE_ID_EMPTY);
+                        ic->e[slot].next_shape = NULL;
+                        ic->e[slot].kind = RT_SIC_FIELD;
+                        ic->e[slot].offset = (int16_t)f->offset;
+                        ic->e[slot].present_offset = (int16_t)f->present_offset;
+                        ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    }
                     *field_ref(ob, f) = v;
                     field_set_present(ob, f, 1);
                     rt_gc_wb_val(ob, v);
                     return;
                 } else if (!(rt_cls_ops && rt_cls_ops->slots_deny(c, name))) {
-                    if (!sh || !sh->is_dict_mode) {
+                    if (sh_id != RT_SHAPE_ID_DICT) {
                         int32_t sidx = sh ? rt_shape_find(sh, name) : -1;
                         if (sidx >= 0) {
-                            ic->e[slot].cls = c; ic->e[slot].shape = sh; ic->e[slot].next_shape = NULL;
+                            ic->e[slot].cls = c;
+                            ic->e[slot].ep_shape = ic_ep_shape(cur_ep, sh_id);
+                            ic->e[slot].next_shape = NULL;
                             ic->e[slot].kind = RT_SIC_SHAPE_SET;
-                            ic->e[slot].offset = sidx; ic->e[slot].present_offset = -1;
-                            ic->e[slot].epoch = rt_mro_epoch;
-                            ic->next = (uint8_t)((slot + 1) & 3);
+                            ic->e[slot].offset = (int16_t)sidx;
+                            ic->e[slot].present_offset = -1;
+                            ic->e[0].next = (uint8_t)((slot + 1) & 3);
                             bag->slots[sidx] = v;
                             rt_gc_wb_val(bag, v);
                             return;
@@ -269,11 +333,13 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
                         rt_shape *next_sh = rt_shape_transition(sh ? sh : &rt_shape_root, name);
                         if (next_sh) {
                             int32_t nidx = next_sh->slot_idx;
-                            ic->e[slot].cls = c; ic->e[slot].shape = sh; ic->e[slot].next_shape = next_sh;
+                            ic->e[slot].cls = c;
+                            ic->e[slot].ep_shape = ic_ep_shape(cur_ep, sh_id);
+                            ic->e[slot].next_shape = next_sh;
                             ic->e[slot].kind = RT_SIC_SHAPE_ADD;
-                            ic->e[slot].offset = nidx; ic->e[slot].present_offset = -1;
-                            ic->e[slot].epoch = rt_mro_epoch;
-                            ic->next = (uint8_t)((slot + 1) & 3);
+                            ic->e[slot].offset = (int16_t)nidx;
+                            ic->e[slot].present_offset = -1;
+                            ic->e[0].next = (uint8_t)((slot + 1) & 3);
                             if (bag && (int64_t)nidx < bag->cap) {
                                 bag->slots[nidx] = v;
                                 bag->shape = next_sh;
@@ -295,12 +361,13 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
 
 rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64_t nargs, rt_call_ic *ic)
 {
-    uint64_t ep = rt_mro_epoch;
+    uint32_t ep = (uint32_t)rt_mro_epoch;
     if (rt_val_is_class(recv)) {
         rt_class *c = rt_val_class_ptr(recv);
+        uint64_t ckey = ic_ep_shape(ep, RT_SHAPE_ID_EMPTY);
         for (int k = 0; k < 4; k++) {
             const rt_call_ic_ent *e = &ic->e[k];
-            if (e->cls != c || e->epoch != ep) continue;
+            if (e->cls != c || e->ep_shape != ckey) continue;
             if (e->kind == RT_CIC_CLS_NOBIND) return call_func(e->fn, args, nargs);
             if (e->kind == RT_CIC_CLS_CLASSMETHOD) {
                 if (nargs == 0) return call_func(e->fn, &recv, 1);
@@ -324,11 +391,14 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
                 else if ((wf = descr_wrap_func(mval, 3)) != NULL) { kind = RT_CIC_CLS_NOBIND; fn = wf; }
             }
             if (kind != RT_CIC_EMPTY) {
-                int slot = (int)(ic->next & 3);
-                for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
-                ic->e[slot].cls = c; ic->e[slot].shape = NULL; ic->e[slot].fn = fn; ic->e[slot].slot_idx = 0;
-                ic->e[slot].kind = kind; ic->e[slot].epoch = rt_mro_epoch;
-                ic->next = (uint8_t)((slot + 1) & 3);
+                int slot = (int)(ic->e[0].next & 3u);
+                for (int k = 0; k < 4; k++) if ((uint32_t)(ic->e[k].ep_shape >> 32) != ep) { slot = k; break; }
+                ic->e[slot].cls = c;
+                ic->e[slot].ep_shape = ic_ep_shape((uint32_t)rt_mro_epoch, RT_SHAPE_ID_EMPTY);
+                ic->e[slot].fn = fn;
+                ic->e[slot].slot_idx = 0;
+                ic->e[slot].kind = kind;
+                ic->e[0].next = (uint8_t)((slot + 1) & 3);
                 if (kind == RT_CIC_CLS_NOBIND) return call_func(fn, args, nargs);
                 if (nargs == 0) return call_func(fn, &recv, 1);
                 rt_val sbuf[16];
@@ -345,14 +415,24 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
     rt_class *c = ob->cls;
     rt_shape_bag *bag = (rt_shape_bag *)ob->extra;
     rt_shape *sh = bag ? bag->shape : NULL;
-    for (int k = 0; k < 4; k++) {
+    uint32_t sh_id = sh ? sh->id : RT_SHAPE_ID_EMPTY;
+    uint64_t key = ic_ep_shape(ep, sh_id);
+    /* Monomorphic fast path (slot 0) */
+    {
+        const rt_call_ic_ent *e0 = &ic->e[0];
+        if (e0->cls == c && e0->ep_shape == key && e0->kind < RT_CIC_CLS_NOBIND) {
+            if (e0->kind == RT_CIC_SHAPE_SLOT) return rt_val_call(bag->slots[e0->slot_idx], args, nargs);
+            return call_ic_dispatch(recv, c, e0, args, nargs);
+        }
+    }
+    for (int k = 1; k < 4; k++) {
         const rt_call_ic_ent *e = &ic->e[k];
-        if (e->cls != c || e->shape != sh || e->epoch != ep || e->kind >= RT_CIC_CLS_NOBIND) continue;
+        if (e->cls != c || e->ep_shape != key || e->kind >= RT_CIC_CLS_NOBIND) continue;
         if (e->kind == RT_CIC_SHAPE_SLOT) return rt_val_call(bag->slots[e->slot_idx], args, nargs);
         return call_ic_dispatch(recv, c, e, args, nargs);
     }
     /* IC miss: populate if safe for (c, nm) */
-    if (c != &rt_super_cls && nm->wk != RT_WK_CLASS && nm->wk != RT_WK_DICT && (!sh || !sh->is_dict_mode)) {
+    if (c != &rt_super_cls && nm->wk != RT_WK_CLASS && nm->wk != RT_WK_DICT && sh_id != RT_SHAPE_ID_DICT) {
         class_ready(c);
         if (!cls_has_getattribute(c)) {
             uint8_t mres;
@@ -362,15 +442,14 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
                 if (sh) {
                     int32_t sidx = rt_shape_find(sh, nm);
                     if (sidx >= 0) {
-                        int slot = (int)(ic->next & 3);
-                        for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
+                        int slot = (int)(ic->e[0].next & 3u);
+                        for (int k = 0; k < 4; k++) if ((uint32_t)(ic->e[k].ep_shape >> 32) != ep) { slot = k; break; }
                         ic->e[slot].cls = c;
-                        ic->e[slot].shape = sh;
+                        ic->e[slot].ep_shape = ic_ep_shape((uint32_t)rt_mro_epoch, sh_id);
                         ic->e[slot].fn = NULL;
-                        ic->e[slot].slot_idx = sidx;
+                        ic->e[slot].slot_idx = (int16_t)sidx;
                         ic->e[slot].kind = RT_CIC_SHAPE_SLOT;
-                        ic->e[slot].epoch = rt_mro_epoch;
-                        ic->next = (uint8_t)((slot + 1) & 3);
+                        ic->e[0].next = (uint8_t)((slot + 1) & 3);
                         return rt_val_call(bag->slots[sidx], args, nargs);
                     }
                 }
@@ -388,15 +467,14 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
                         else if ((wf = descr_wrap_func(mval, 3)) != NULL) { kind = RT_CIC_NOBIND; fn = wf; }
                     }
                     if (kind != RT_CIC_EMPTY) {
-                        int slot = (int)(ic->next & 3);
-                        for (int k = 0; k < 4; k++) if (ic->e[k].epoch != ep) { slot = k; break; }
+                        int slot = (int)(ic->e[0].next & 3u);
+                        for (int k = 0; k < 4; k++) if ((uint32_t)(ic->e[k].ep_shape >> 32) != ep) { slot = k; break; }
                         ic->e[slot].cls = c;
-                        ic->e[slot].shape = sh;
+                        ic->e[slot].ep_shape = ic_ep_shape((uint32_t)rt_mro_epoch, sh_id);
                         ic->e[slot].fn = fn;
                         ic->e[slot].slot_idx = 0;
                         ic->e[slot].kind = kind;
-                        ic->e[slot].epoch = rt_mro_epoch;
-                        ic->next = (uint8_t)((slot + 1) & 3);
+                        ic->e[0].next = (uint8_t)((slot + 1) & 3);
                         return call_ic_dispatch(recv, c, &ic->e[slot], args, nargs);
                     }
                 }

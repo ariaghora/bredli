@@ -1302,35 +1302,36 @@ enum {
     RT_AIC_BOUND = 5,          /* class method rt_func*; guarded by (cls, shape, epoch), else bind */
     RT_AIC_CLS_VAL = 6,        /* attribute on RT_T_CLASS receiver (non-descriptor or staticmethod) */
     RT_AIC_PROPERTY_ENV = 7,   /* exact builtin property with direct 1-param closure fget (has_env & 1) & no __getattr__ */
-    RT_AIC_PROPERTY_CALL = 8   /* exact builtin property with general rt_func fget & no __getattr__ */
+    RT_AIC_PROPERTY_CALL = 8,  /* exact builtin property with general rt_func fget & no __getattr__ */
+    RT_AIC_DICT_MODE = 9       /* dict-mode instance/module: direct dict_lookup_name on bag->slots[0] */
 };
 typedef struct {
-    uint64_t epoch;
     const rt_class *cls;
-    rt_shape *shape;
+    uint64_t ep_shape;         /* ((uint64_t)epoch32 << 32) | shape_id */
     rt_val val;
-    int32_t offset;
-    int32_t present_offset;
+    int16_t offset;
+    int16_t present_offset;
     uint8_t kind;
+    uint8_t next;              /* 2-bit round-robin cursor stored in e[0].next */
+    uint16_t _pad;
 } rt_attr_ic_ent;
 typedef struct {
     rt_attr_ic_ent e[4];
-    uint8_t next;
 } rt_attr_ic;
 
 enum { RT_SIC_EMPTY = 0, RT_SIC_FIELD = 1, RT_SIC_SHAPE_SET = 2, RT_SIC_SHAPE_ADD = 3 };
 typedef struct {
-    uint64_t epoch;
     const rt_class *cls;
-    rt_shape *shape;
+    uint64_t ep_shape;         /* ((uint64_t)epoch32 << 32) | shape_id */
     rt_shape *next_shape;
-    int32_t offset;
-    int32_t present_offset;
+    int16_t offset;
+    int16_t present_offset;
     uint8_t kind;
+    uint8_t next;              /* 2-bit round-robin cursor stored in e[0].next */
+    uint16_t _pad;
 } rt_setattr_ic_ent;
 typedef struct {
     rt_setattr_ic_ent e[4];
-    uint8_t next;
 } rt_setattr_ic;
 
 enum {
@@ -1344,16 +1345,16 @@ enum {
     RT_CIC_CLS_CLASSMETHOD = 7
 };
 typedef struct {
-    uint64_t epoch;
     const rt_class *cls;
-    rt_shape *shape;
+    uint64_t ep_shape;         /* ((uint64_t)epoch32 << 32) | shape_id */
     const rt_func *fn;
-    int32_t slot_idx;
+    int16_t slot_idx;
     uint8_t kind;
+    uint8_t next;              /* 2-bit round-robin cursor stored in e[0].next */
+    uint32_t _pad;
 } rt_call_ic_ent;
 typedef struct {
     rt_call_ic_ent e[4];
-    uint8_t next;
 } rt_call_ic;
 
 rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic);

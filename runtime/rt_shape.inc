@@ -21,6 +21,8 @@
 #define RT_SHAPE_ROOT_MAX_BRANCH  1024u
 #define RT_SHAPE_MAX_TOTAL        65536u
 #define RT_SHAPE_ARENA_CHUNK      256u
+#define RT_SHAPE_ID_EMPTY         0u
+#define RT_SHAPE_ID_DICT          1u
 
 typedef struct {
     const rt_name *name;
@@ -33,15 +35,16 @@ typedef struct {
 } rt_shape_idx_ent;
 
 struct rt_shape {
-    rt_shape *parent;
-    const rt_name *name;
-    int32_t slot_idx;
+    uint32_t id;               /* 0 = empty, 1 = dict-mode sentinel, >= 2 = immutable shape */
     uint32_t nslots;
+    int32_t slot_idx;
     uint8_t is_dict_mode;
     uint8_t has_idx;
     uint16_t edge_len;
     uint16_t edge_cap;
     uint16_t idx_cap;
+    rt_shape *parent;
+    const rt_name *name;
     const rt_name *child0_name;
     rt_shape *child0;
     rt_shape_edge *edges;
@@ -54,11 +57,15 @@ typedef struct rt_shape_bag {
     rt_val slots[];          /* exact match for rt_tuple.items[] at offset 16 */
 } rt_shape_bag;
 
+_Static_assert(sizeof(rt_obj) == 16, "rt_obj must stay 16 bytes");
+_Static_assert(sizeof(rt_attr_ic) == 128, "rt_attr_ic must fit in 2 cache lines (128 bytes)");
+_Static_assert(sizeof(rt_setattr_ic) == 128, "rt_setattr_ic must fit in 2 cache lines (128 bytes)");
+_Static_assert(sizeof(rt_call_ic) == 128, "rt_call_ic must fit in 2 cache lines (128 bytes)");
 _Static_assert(offsetof(rt_shape_bag, cap) == offsetof(rt_tuple, len), "rt_shape_bag.cap must match rt_tuple.len");
 _Static_assert(offsetof(rt_shape_bag, slots) == offsetof(rt_tuple, items), "rt_shape_bag.slots must match rt_tuple.items");
 
-static rt_shape rt_shape_root      = { NULL, NULL, -1, 0u, 0u, 0u, 0u, 0u, 0u, NULL, NULL, NULL, NULL };
-static rt_shape rt_shape_dict_mode = { NULL, NULL, -1, 0u, 1u, 0u, 0u, 0u, 0u, NULL, NULL, NULL, NULL };
+static rt_shape rt_shape_root      = { RT_SHAPE_ID_EMPTY, 0u, -1, 0u, 0u, 0u, 0u, 0u, NULL, NULL, NULL, NULL, NULL, NULL };
+static rt_shape rt_shape_dict_mode = { RT_SHAPE_ID_DICT,  0u, -1, 1u, 0u, 0u, 0u, 0u, NULL, NULL, NULL, NULL, NULL, NULL };
 
 static rt_shape *shape_arena_cur;
 static uint32_t shape_arena_used;
@@ -74,6 +81,7 @@ static rt_shape *shape_alloc_node(rt_shape *parent, const rt_name *name)
         shape_arena_used = 0u;
     }
     rt_shape *s = &shape_arena_cur[shape_arena_used++];
+    s->id = 2u + shape_total_count;
     shape_total_count++;
     s->parent = parent;
     s->name = name;
