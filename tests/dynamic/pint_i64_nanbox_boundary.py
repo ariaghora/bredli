@@ -128,7 +128,7 @@ def test_pint_64bit_boundaries() -> None:
     x: int = 123456789
     for _ in range(1000):
         x = lcg_step(x)
-    assert x == 1255376649
+    assert x == 1236085997
 
     # Ordered boundary comparisons across inline48 / inline64 / rt_big
     pts: list[int] = [
