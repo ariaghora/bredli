@@ -56,11 +56,15 @@ def test_int_boundaries() -> None:
         assert type(a) is int
         assert isinstance(a, int)
         assert not isinstance(a, bool)
-        assert int(str(a)) == a
-        assert int(repr(a)) == a
-        assert int(hex(a), 16) == a
-        assert int(oct(a), 8) == a
-        assert int(bin(a), 2) == a
+        assert str(a) == repr(a)
+        s_obj: object = str(a)
+        assert int(s_obj) == a  # type: ignore[call-overload]
+        h_obj: object = hex(a)
+        o_obj: object = oct(a)
+        b_obj: object = bin(a)
+        assert int(h_obj, 16) == a  # type: ignore[call-overload]
+        assert int(o_obj, 8) == a  # type: ignore[call-overload]
+        assert int(b_obj, 2) == a  # type: ignore[call-overload]
         for j, b in enumerate(edges):
             assert (a == b) == (i == j)
             assert (a != b) == (i != j)
