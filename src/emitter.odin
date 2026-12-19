@@ -378,6 +378,11 @@ emf_prepare :: proc() {
 			append(list, u32(sid))
 		}
 	}
+	for inst in ck_insts {
+		if strings.has_prefix(inst.cname, "py_") {
+			em_sym_names[inst.cname[3:]] = {}
+		}
+	}
 }
 
 // A C string literal with every byte but printable ASCII (and `"`, `\`, `?`) as a 3-digit octal escape.
@@ -1476,9 +1481,10 @@ em_flag_name :: proc(symbol: u32) -> string {
 	for {
 		candidate := fmt.tprintf("%s%s", name, suffix)
 		if candidate not_in em_sym_names {
-			res := strings.clone(fmt.tprintf("py_%s", candidate), vmem.arena_allocator(&c_arena))
-			em_flag_names[sym_name] = res
-			return res
+			owned := strings.clone(fmt.tprintf("py_%s", candidate), vmem.arena_allocator(&c_arena))
+			em_sym_names[owned[3:]] = {}
+			em_flag_names[sym_name] = owned
+			return owned
 		}
 		suffix = fmt.tprintf("%s_", suffix)
 	}
@@ -4649,10 +4655,13 @@ emc_prepare :: proc() {
 		return
 	}
 	taken := make(map[string]bool, 64, context.temp_allocator)
-	for s in symbols {
+	for s, sid in symbols {
 		if s.kind == .Global {
 			taken[fmt.tprintf("py_%s", intern_get(s.name))] = true
 			taken[fmt.tprintf("py_%s_set", intern_get(s.name))] = true
+			if s.needs_set_flag {
+				taken[em_flag_name(u32(sid))] = true
+			}
 		}
 	}
 	for inst in ck_insts {
