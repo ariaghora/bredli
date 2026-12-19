@@ -227,6 +227,7 @@ void rt_gc_mark_ptr(uintptr_t addr);
 void rt_gc_imm_begin(void);
 void rt_gc_imm_end(void);
 void rt_gc_enable_static_class_dirty_tracking(void);
+void rt_gc_wb_ntab_slot(const void *tp);
 
 /* ---------- rt_unicode.c ---------- */
 int rt_uni_case_upper(uint32_t cp, uint32_t out[3]);

@@ -251,7 +251,7 @@ void ntab_put(ntab **tp, const rt_name *n, rt_val v)
     if (!t) {
         t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
         *tp = t;
-        rt_gc_wb(tp);
+        rt_gc_wb_ntab_slot(tp);
     }
     if (t->dict) { dict_set_name(t->dict, n, v); return; }
     ntab_ent *e = ntab_find(t, n);

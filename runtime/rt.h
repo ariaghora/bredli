@@ -1511,6 +1511,7 @@ rt_val rt_obj_call_slot(rt_obj *o, rt_slot *s, rt_val *args, int64_t nargs);   /
 
 /* ---------- module-level names: globals()[name] ---------- */
 void rt_globals_register(const char *name, rt_val *slot, uint8_t *bound);
+void rt_globals_register_mod(const char *name, rt_val *slot, uint8_t *bound, rt_gc_mod_roots *mod);
 void rt_globals_register_class(const char *name, rt_class *c);      /* at the class statement: globals()['C'] is the class */   /* addressable name; bound == NULL: bound from now on; else *bound says whether the name is assigned */
 rt_val rt_globals_get(rt_str name);                                      /* NameError: name 'x' is not defined */
 void rt_globals_set(rt_str name, rt_val v);                              /* assigns (and binds) a registered name; an unknown name creates a new global */

@@ -721,6 +721,20 @@ void rt_gc_imm_begin(void) { gc_imm_depth++; }
 void rt_gc_imm_end(void) { if (gc_imm_depth > 0) gc_imm_depth--; }
 void rt_gc_enable_static_class_dirty_tracking(void) { gc_static_class_dirty_mode = 1; }
 
+void rt_gc_wb_ntab_slot(const void *tp)
+{
+    if (gc_addr_in_heap((uintptr_t)tp)) {
+        rt_gc_wb(tp);
+        return;
+    }
+    for (size_t i = 0; i < gc_nstatic_classes; i++) {
+        if ((const void *)&gc_static_classes[i]->extra == tp) {
+            rt_gc_class_dirty_slow(gc_static_classes[i]);
+            return;
+        }
+    }
+}
+
 void rt_gc_mod_dirty_slow(rt_gc_mod_roots *m)
 {
     if (!m || m->dirty) return;

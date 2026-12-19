@@ -208,5 +208,6 @@ em_fill_name_defaults :: proc(tm: Func_Template) {
 		}
 		v := em_lower(def)
 		em_ln(inst.cname, fmt.tprintf("__dflt[%d] = ", k - first), em_box(v, nodes[def].type), ";")
+		em_emit_mod_dirty(split_tag_owner(inst.cname), fmt.tprintf("%s__dflt[%d]", inst.cname, k - first), TY_VALUE)
 	}
 }

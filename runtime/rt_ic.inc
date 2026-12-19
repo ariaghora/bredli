@@ -92,6 +92,7 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                 ic->e[slot].offset = 0;
                 ic->e[slot].present_offset = -1;
                 ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                rt_gc_aic_dirty(ic);
                 return out;
             }
         }
@@ -184,6 +185,7 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                     ne->kind = pkind; ne->val = rt_val_func((rt_func *)fget);
                     ne->offset = 0; ne->present_offset = -1;
                     ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    rt_gc_aic_dirty(ic);
                     if (pkind == RT_AIC_PROPERTY) return fget->fn(&o, 1);
                     if (pkind == RT_AIC_PROPERTY_ENV) {
                         rt_val av[2] = { fget->env, o };
@@ -198,6 +200,7 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                     ne->kind = RT_AIC_DICT_MODE; ne->val = rt_val_none();
                     ne->offset = 0; ne->present_offset = -1;
                     ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    rt_gc_aic_dirty(ic);
                     return out;
                 }
             } else {
@@ -208,6 +211,7 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                         ne->kind = RT_AIC_SHAPE_SLOT;
                         ne->val = rt_val_none(); ne->offset = (int16_t)sidx; ne->present_offset = -1;
                         ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                        rt_gc_aic_dirty(ic);
                         return bag->slots[sidx];
                     }
                 }
@@ -218,6 +222,7 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                         ne->kind = RT_AIC_FIELD; ne->offset = (int16_t)f->offset; ne->present_offset = (int16_t)f->present_offset;
                         ne->val = rt_val_none();
                         ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                        rt_gc_aic_dirty(ic);
                     }
                     if (f->present_offset < 0 || *((const uint8_t *)ob + f->present_offset) != 0)
                         return *(const rt_val *)((const char *)ob + f->offset);
@@ -228,11 +233,13 @@ rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
                     ne->val = mval; ne->offset = 0; ne->present_offset = -1;
                     ne->kind = (rt_val_func_ptr(mval)->has_env & RT_FUNC_NOBIND) ? RT_AIC_CLASS_VAL : RT_AIC_BOUND;
                     ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    rt_gc_aic_dirty(ic);
                     return (ne->kind == RT_AIC_CLASS_VAL) ? mval : rt_bound_new(o, mval);
                 } else if (!rt_val_is_obj(mval) || (!(descr_live && descr_kind(mval) != 0) && !(cls_live && mro_method(rt_val_obj_ptr(mval)->cls, rt_wk(RT_WK_GET), &dummy)))) {
                     ne->cls = c; ne->ep_shape = ic_ep_shape(cur_ep, sh_id);
                     ne->kind = RT_AIC_CLASS_VAL; ne->val = mval; ne->offset = 0; ne->present_offset = -1;
                     ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                    rt_gc_aic_dirty(ic);
                     return mval;
                 }
             }
@@ -273,9 +280,10 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
             }
         }
         if (e->kind == RT_SIC_FIELD && (uint32_t)(e->ep_shape >> 32) == ep) {
-            *(rt_val *)((char *)ob + e->offset) = v;
+            rt_val *fp = (rt_val *)((char *)ob + e->offset);
+            *fp = v;
             if (e->present_offset >= 0) *((uint8_t *)ob + e->present_offset) = 1;
-            rt_gc_wb_val(ob, v);
+            rt_gc_wb_val(fp, v);
             return;
         }
     }
@@ -310,10 +318,12 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
                         ic->e[slot].offset = (int16_t)f->offset;
                         ic->e[slot].present_offset = (int16_t)f->present_offset;
                         ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                        rt_gc_sic_dirty(ic);
                     }
-                    *field_ref(ob, f) = v;
+                    rt_val *fp = field_ref(ob, f);
+                    *fp = v;
                     field_set_present(ob, f, 1);
-                    rt_gc_wb_val(ob, v);
+                    rt_gc_wb_val(fp, v);
                     return;
                 } else if (!(rt_cls_ops && rt_cls_ops->slots_deny(c, name))) {
                     if (sh_id != RT_SHAPE_ID_DICT) {
@@ -326,6 +336,7 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
                             ic->e[slot].offset = (int16_t)sidx;
                             ic->e[slot].present_offset = -1;
                             ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                            rt_gc_sic_dirty(ic);
                             bag->slots[sidx] = v;
                             rt_gc_wb_val(bag, v);
                             return;
@@ -340,6 +351,7 @@ void rt_val_setattr_ic(rt_val o, const rt_name *name, rt_val v, rt_setattr_ic *i
                             ic->e[slot].offset = (int16_t)nidx;
                             ic->e[slot].present_offset = -1;
                             ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                            rt_gc_sic_dirty(ic);
                             if (bag && (int64_t)nidx < bag->cap) {
                                 bag->slots[nidx] = v;
                                 bag->shape = next_sh;
@@ -399,6 +411,7 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
                 ic->e[slot].slot_idx = 0;
                 ic->e[slot].kind = kind;
                 ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                rt_gc_cic_dirty(ic);
                 if (kind == RT_CIC_CLS_NOBIND) return call_func(fn, args, nargs);
                 if (nargs == 0) return call_func(fn, &recv, 1);
                 rt_val sbuf[16];
@@ -450,6 +463,7 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
                         ic->e[slot].slot_idx = (int16_t)sidx;
                         ic->e[slot].kind = RT_CIC_SHAPE_SLOT;
                         ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                        rt_gc_cic_dirty(ic);
                         return rt_val_call(bag->slots[sidx], args, nargs);
                     }
                 }
@@ -475,6 +489,7 @@ rt_val rt_val_call_method_ic(rt_val recv, const rt_name *nm, rt_val *args, int64
                         ic->e[slot].slot_idx = 0;
                         ic->e[slot].kind = kind;
                         ic->e[0].next = (uint8_t)((slot + 1) & 3);
+                        rt_gc_cic_dirty(ic);
                         return call_ic_dispatch(recv, c, &ic->e[slot], args, nargs);
                     }
                 }
@@ -498,7 +513,7 @@ rt_val obj_call_method(rt_val recv, const char *name, rt_val *args, int64_t narg
 
 /* ---------- globals() ---------- */
 
-typedef struct { const rt_name *name; rt_val *slot; uint8_t *bound; uint8_t is_class; } gent;
+typedef struct { const rt_name *name; rt_val *slot; uint8_t *bound; rt_gc_mod_roots *mod; uint8_t is_class; } gent;
 static gent *g_tab;
 static int64_t g_cap, g_used;
 
@@ -520,8 +535,7 @@ static gent *g_add(const rt_name *n, rt_val *slot, uint8_t *bound)
     if (!e) {
         if ((g_used + 1) * 3 > g_cap * 2) {
             int64_t ncap = g_cap ? g_cap * 2 : 64;
-            gent *nt = rt_alloc((size_t)ncap * sizeof *nt);
-            memset(nt, 0, (size_t)ncap * sizeof *nt);
+            gent *nt = rt_alloc_kind((size_t)ncap * sizeof *nt, RT_GCK_IMMUTABLE);
             for (int64_t k = 0; k < g_cap; k++) {
                 if (!g_tab[k].name) continue;
                 uint64_t mask = (uint64_t)ncap - 1, j = ntab_hash(g_tab[k].name) & mask;
@@ -539,6 +553,7 @@ static gent *g_add(const rt_name *n, rt_val *slot, uint8_t *bound)
     }
     e->slot = slot;
     e->bound = bound;
+    rt_gc_wb(e);
     return e;
 }
 
@@ -546,10 +561,16 @@ static bool g_is_bound(const gent *g) { return g && (!g->bound || *g->bound); }
 
 void rt_globals_register(const char *name, rt_val *slot, uint8_t *bound) { g_add(rt_name_c(name), slot, bound); }
 
+void rt_globals_register_mod(const char *name, rt_val *slot, uint8_t *bound, rt_gc_mod_roots *mod)
+{
+    gent *e = g_add(rt_name_c(name), slot, bound);
+    e->mod = mod;
+}
+
 /* A class is a global from its class statement on. globals()['C'] reads it; replacing it is not supported (the program's own uses of C are static). */
 void rt_globals_register_class(const char *name, rt_class *c)
 {
-    rt_val *slot = rt_alloc(sizeof *slot);
+    rt_val *slot = rt_alloc_kind(sizeof *slot, RT_GCK_VALS);
     *slot = rt_val_class(c);
     g_add(rt_name_c(name), slot, NULL)->is_class = 1;
 }
@@ -588,6 +609,7 @@ static void obj_roots_init(void)
     rt_gc_add_root(&fattrs, sizeof fattrs);
     rt_gc_add_root(&g_tab, sizeof g_tab);
     rt_gc_add_root(&g_extra, sizeof g_extra);
+    rt_gc_enable_static_class_dirty_tracking();
     rt_gc_add_sweep_hook(mro_cache_gc_clear);
     rt_attr_err_suffix_hook = sg_fallback_suffix;
     rt_wk_init();
@@ -646,11 +668,13 @@ void rt_globals_set(rt_str name, rt_val v)
     gent *g = g_find(n);
     if (g && g->is_class) rt_fail("NotImplementedError", "replacing a class through globals() is not supported");
     if (!g) {
-        rt_val *slot = rt_alloc(sizeof *slot);
+        rt_val *slot = rt_alloc_kind(sizeof *slot, RT_GCK_VALS);
         g = g_add(n, slot, NULL);
     }
     *g->slot = v;
     if (g->bound) *g->bound = 1;
+    if (g->mod) rt_gc_mod_dirty_val(g->mod, v);
+    else rt_gc_wb_val(g->slot, v);
 }
 
 rt_bool rt_globals_has(rt_str name) { return g_is_bound(g_find(rt_name_intern(name))); }
@@ -667,7 +691,8 @@ void rt_globals_del(rt_str name)
     gent *g = g_find(rt_name_intern(name));
     if (!g_is_bound(g)) globals_key_error(rt_val_str(name));
     if (!g->bound) {
-        g->bound = rt_alloc(1);
+        g->bound = rt_alloc_atomic(1);
+        rt_gc_wb(g);
     }
     *g->bound = 0;
 }

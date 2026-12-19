@@ -41,8 +41,22 @@ em_cic_count: int // per-callsite method-call inline cache count (canopy_cic[])
 em_sbox_map: map[string]int // C literal body (inside RT_STR(...)) -> index in canopy_sbox[]
 em_sbox_order: [dynamic]string // deterministic emission order of canopy_sbox[] literals
 em_native_mods: map[string]bool // native core modules referenced by this program; main() registers only these
+em_mod_roots_owners: map[int]struct{} // module owners whose canopy_m<T>_roots is defined
 em_progress_done: int
 em_progress_total: int
+
+em_emit_mod_dirty :: proc(owner: int, val_expr := "", val_type := TY_INVALID) {
+	em_mod_roots_owners[owner] = {}
+	tag := ld_tag(owner)
+	if val_expr != "" && val_type != TY_INVALID {
+		ct := em_c_type(val_type)
+		if ct == "rt_val" || ct == "rt_pint" || ct == "rt_num" {
+			em_ln(fmt.tprintf("rt_gc_mod_dirty_val(&canopy_m%d_roots, %s);", tag, val_expr))
+			return
+		}
+	}
+	em_ln(fmt.tprintf("rt_gc_mod_dirty(&canopy_m%d_roots);", tag))
+}
 
 em_use_native_mod :: proc(name: string) {
 	em_native_mods[name] = true
@@ -77,6 +91,7 @@ emit_c :: proc() -> string {
 	clear(&em_sbox_map)
 	clear(&em_sbox_order)
 	clear(&em_native_mods)
+	clear(&em_mod_roots_owners)
 	clear(&em_dflt_links)
 	stmts := list_get(nodes[module_root].a)
 	emf_index_tmpls()
@@ -200,6 +215,12 @@ emit_c :: proc() -> string {
 	for name in gc_root_calls {
 		em_ln(name, "();")
 	}
+	if em_aic_count > 0 || em_cic_count > 0 || em_sic_count > 0 {
+		aic_arg := "canopy_aic" if em_aic_count > 0 else "NULL"
+		cic_arg := "canopy_cic" if em_cic_count > 0 else "NULL"
+		sic_arg := "canopy_sic" if em_sic_count > 0 else "NULL"
+		em_ln(fmt.tprintf("rt_gc_register_ic_tables(%s, %d, %s, %d, %s, %d, &rt_mro_epoch);", aic_arg, em_aic_count, cic_arg, em_cic_count, sic_arg, em_sic_count))
+	}
 	if len(em_cached_order) > 0 {
 		em_ln(fmt.tprintf("static const rt_str canopy_nm_strs[%d] = {{", len(em_cached_order)))
 		em_ind += 1
@@ -234,8 +255,18 @@ emit_c :: proc() -> string {
 	em_ln("return 0;")
 	em_ind = 0
 	em_ln("}")
-	if len(em_cast_used) > 0 || len(em_cached_order) > 0 || em_aic_count > 0 || em_sic_count > 0 || em_cic_count > 0 || len(em_sbox_order) > 0 {
+	if len(em_cast_used) > 0 || len(em_cached_order) > 0 || em_aic_count > 0 || em_sic_count > 0 || em_cic_count > 0 || len(em_sbox_order) > 0 || len(em_mod_roots_owners) > 0 {
 		defs := strings.builder_make(context.temp_allocator)
+		if len(em_mod_roots_owners) > 0 {
+			mowners := make([dynamic]int, context.temp_allocator)
+			for o in em_mod_roots_owners {
+				append(&mowners, o)
+			}
+			slice_sort_ints(mowners[:])
+			for o in mowners {
+				fmt.sbprintf(&defs, "rt_gc_mod_roots canopy_m%d_roots;\n", ld_tag(o))
+			}
+		}
 		if len(em_cached_order) > 0 {
 			fmt.sbprintf(&defs, "const rt_name *canopy_nm[%d];\n", len(em_cached_order))
 		}
@@ -277,13 +308,14 @@ emit_c :: proc() -> string {
 // that can hold a GC heap pointer (module globals, function records, default arrays, and class tables).
 // Keeping each module's roots in its own function preserves split-module builds and object cache reuse.
 em_gc_emit_roots :: proc() -> []string {
-	by_owner := make(map[int][dynamic]string, allocator = context.temp_allocator)
-	add :: proc(by_owner: ^map[int][dynamic]string, owner: int, line: string) {
-		if owner not_in by_owner^ {
-			by_owner[owner] = make([dynamic]string, context.temp_allocator)
+	ents_by_owner := make(map[int][dynamic]string, allocator = context.temp_allocator)
+	cls_by_owner := make(map[int][dynamic]string, allocator = context.temp_allocator)
+	add_ent :: proc(m: ^map[int][dynamic]string, owner: int, entry: string) {
+		if owner not_in m^ {
+			m[owner] = make([dynamic]string, context.temp_allocator)
 		}
-		list := &by_owner[owner]
-		append(list, line)
+		list := &m[owner]
+		append(list, entry)
 	}
 	for gsym in symbols {
 		if gsym.kind != .Global {
@@ -294,7 +326,7 @@ em_gc_emit_roots :: proc() -> []string {
 			continue
 		}
 		vname := fmt.tprintf("py_%s", intern_get(gsym.name))
-		add(&by_owner, split_tag_owner(vname), fmt.tprintf("rt_gc_add_root(&%s, sizeof %s);", vname, vname))
+		add_ent(&ents_by_owner, split_tag_owner(vname), fmt.tprintf("    {{ &%s, sizeof %s }},", vname, vname))
 	}
 	for tm in ck_tmpls {
 		if !emf_needs_record(tm) {
@@ -302,9 +334,9 @@ em_gc_emit_roots :: proc() -> []string {
 		}
 		inst := ck_insts[tm.dyn_inst]
 		owner := split_tag_owner(inst.cname)
-		add(&by_owner, owner, fmt.tprintf("rt_gc_add_root(&%s__fn, sizeof %s__fn);", inst.cname, inst.cname))
+		add_ent(&ents_by_owner, owner, fmt.tprintf("    {{ &%s__fn, sizeof %s__fn }},", inst.cname, inst.cname))
 		if emf_param_defaults(inst.node) > 0 {
-			add(&by_owner, owner, fmt.tprintf("rt_gc_add_root(%s__dflt, sizeof %s__dflt);", inst.cname, inst.cname))
+			add_ent(&ents_by_owner, owner, fmt.tprintf("    {{ %s__dflt, sizeof %s__dflt }},", inst.cname, inst.cname))
 		}
 	}
 	for cid in 0 ..< len(classes) {
@@ -312,48 +344,56 @@ em_gc_emit_roots :: proc() -> []string {
 		cls := emc_cls(u32(cid))
 		dname := fmt.tprintf("cls_%s_desc", cls)
 		cowner := split_tag_owner(dname)
-		add(&by_owner, cowner, fmt.tprintf("rt_gc_add_root(&%s, sizeof %s);", dname, dname))
-		if len(ci.fields) > 0 {
-			add(&by_owner, cowner, fmt.tprintf("rt_gc_add_root(cls_%s_fields, %d * sizeof(rt_field));", cls, len(ci.fields)))
-		}
-		nslots := 0
-		for m in ci.methods {
-			if cmethods[m].needs_slot {
-				nslots += 1
-			}
-		}
-		if nslots > 0 {
-			add(&by_owner, cowner, fmt.tprintf("rt_gc_add_root(cls_%s_slots, %d * sizeof(rt_slot));", cls, nslots))
-		}
-		if len(ci.cattrs) > 0 {
-			add(&by_owner, cowner, fmt.tprintf("rt_gc_add_root(cls_%s_cattrs, %d * sizeof(rt_cattr));", cls, len(ci.cattrs)))
-		}
+		add_ent(&cls_by_owner, cowner, dname)
 		for m in ci.methods {
 			if !cmethods[m].needs_slot {
 				continue
 			}
 			cn := emc_cnames[m]
 			mowner := split_tag_owner(cn)
-			add(&by_owner, mowner, fmt.tprintf("rt_gc_add_root(&%s__fn, sizeof %s__fn);", cn, cn))
+			add_ent(&ents_by_owner, mowner, fmt.tprintf("    {{ &%s__fn, sizeof %s__fn }},", cn, cn))
 			if emf_param_defaults(cmethods[m].node) > 0 {
-				add(&by_owner, mowner, fmt.tprintf("rt_gc_add_root(%s__dflt, sizeof %s__dflt);", cn, cn))
+				add_ent(&ents_by_owner, mowner, fmt.tprintf("    {{ %s__dflt, sizeof %s__dflt }},", cn, cn))
 			}
 		}
 	}
+	owner_set := make(map[int]struct{}, context.temp_allocator)
+	for o in ents_by_owner {
+		owner_set[o] = {}
+		em_mod_roots_owners[o] = {}
+	}
+	for o in cls_by_owner {
+		owner_set[o] = {}
+	}
 	owners := make([dynamic]int, context.temp_allocator)
-	for o in by_owner {
+	for o in owner_set {
 		append(&owners, o)
 	}
 	slice_sort_ints(owners[:])
 	calls := make([dynamic]string, context.temp_allocator)
 	for o in owners {
-		name := fmt.tprintf("canopy_m%d_gc_roots", ld_tag(o))
+		tag := ld_tag(o)
+		ents := ents_by_owner[o]
+		if len(ents) > 0 {
+			em_ind = 0
+			em_ln(fmt.tprintf("static const rt_gc_root_ent canopy_m%d_root_ents[] = {{", tag))
+			for e in ents {
+				em_ln(e)
+			}
+			em_ln("};")
+		}
+		name := fmt.tprintf("canopy_m%d_gc_roots", tag)
 		append(&calls, name)
 		em_ind = 0
 		em_ln("static void ", name, "(void) {")
 		em_ind = 1
-		for line in by_owner[o] {
-			em_ln(line)
+		if len(ents) > 0 {
+			em_ln(fmt.tprintf("canopy_m%d_roots.ents = canopy_m%d_root_ents;", tag, tag))
+			em_ln(fmt.tprintf("canopy_m%d_roots.nents = %d;", tag, len(ents)))
+			em_ln(fmt.tprintf("rt_gc_register_mod_roots(&canopy_m%d_roots);", tag))
+		}
+		for dname in cls_by_owner[o] {
+			em_ln("rt_gc_register_class(&", dname, ");")
 		}
 		em_ind = 0
 		em_ln("}")
@@ -659,6 +699,7 @@ emf_init :: proc() {
 		if cf := em_func_co_flags(nodes[inst.node].flags); cf != 0 {
 			em_ln(inst.cname, fmt.tprintf("__fn->co_flags = %d;", cf))
 		}
+		em_emit_mod_dirty(split_tag_owner(inst.cname))
 	}
 	free_all(context.temp_allocator)
 }
@@ -685,6 +726,7 @@ emf_def_stmt :: proc(s: u32) {
 	if symbols[slot].needs_set_flag {
 		em_ln(em_flag_name(slot), " = true;")
 	}
+	em_emit_mod_dirty(split_tag_owner(fmt.tprintf("py_%s", intern_get(symbols[slot].name))))
 }
 
 // Module-level names that `globals()[...]` can address are registered with their address (type Value only).
@@ -694,12 +736,14 @@ emf_globals_register :: proc() {
 			continue
 		}
 		name := intern_get(gsym.name)
-		em_init_switch(split_tag_owner(name))
+		owner := split_tag_owner(name)
+		em_init_switch(owner)
+		em_mod_roots_owners[owner] = {}
 		bound := "NULL"
 		if gsym.needs_set_flag {
 			bound = fmt.tprintf("(uint8_t *)&%s", em_flag_name(u32(gid)))
 		}
-		em_ln("rt_globals_register(", emf_c_lit(name), ", &py_", name, ", ", bound, ");")
+		em_ln("rt_globals_register_mod(", emf_c_lit(name), ", &py_", name, ", ", bound, fmt.tprintf(", &canopy_m%d_roots);", ld_tag(owner)))
 	}
 }
 
@@ -1572,18 +1616,27 @@ em_flag_name :: proc(symbol: u32) -> string {
 em_store :: proc(target: u32, v: string, vt: Type_Id) {
 	tn := nodes[target]
 	name := em_name(tn)
-	val := em_coerce(v, vt, em_name_type(target), tn.pos)
+	nt := em_name_type(target)
+	val := em_coerce(v, vt, nt, tn.pos)
 	if val != name { // `x = x` would trip -Wself-assign
 		em_ln(name, " = ", val, ";")
 	}
 	if tn.b != 0 && symbols[tn.b].needs_set_flag {
 		em_ln(em_flag_name(tn.b), " = true;")
 	}
+	if tn.b != 0 && symbols[tn.b].kind == .Global {
+		#partial switch types[nt].kind {
+		case .None, .Bool, .Float:
+		case:
+			em_emit_mod_dirty(split_tag_owner(name), name, nt)
+		}
+	}
 	if tn.b != 0 {
 		if links, ok := em_dflt_links[tn.b]; ok {
-			boxed := em_box(name, em_name_type(target))
+			boxed := em_box(name, nt)
 			for lk in links {
 				em_ln(lk.cname, fmt.tprintf("__dflt[%d] = ", lk.slot), boxed, ";")
+				em_emit_mod_dirty(split_tag_owner(lk.cname), fmt.tprintf("%s__dflt[%d]", lk.cname, lk.slot), TY_VALUE)
 			}
 		}
 	}
@@ -4503,7 +4556,16 @@ em_aug_assign :: proc(n: Node) {
 		em_unbound_check(tn)
 	}
 	v := em_lower(n.b)
-	em_aug_update(n, em_name(tn), em_name_type(n.a), v, nodes[n.b].type)
+	name := em_name(tn)
+	nt := em_name_type(n.a)
+	em_aug_update(n, name, nt, v, nodes[n.b].type)
+	if tn.b != 0 && symbols[tn.b].kind == .Global {
+		#partial switch types[nt].kind {
+		case .None, .Bool, .Float:
+		case:
+			em_emit_mod_dirty(split_tag_owner(name), name, nt)
+		}
+	}
 }
 
 // The plain operator of `cur op= v`, stored back into cur. When an operand is a Value, the TypeError of an unsupported pair says `op=`, as
@@ -5139,6 +5201,7 @@ emc_class_stmt :: proc(n: Node) {
 		if cf := em_func_co_flags(nodes[cm.node].flags); cf != 0 {
 			em_ln(cn, fmt.tprintf("__fn->co_flags = %d;", cf))
 		}
+		em_emit_mod_dirty(split_tag_owner(cn))
 		em_ln(fmt.tprintf("funcs[%d] = rt_val_func(", k), cn, "__fn);")
 	}
 	em_ln("rt_class_define(&cls_", cls, "_desc, names, funcs, ", fmt.tprintf("%d", len(slot_methods)), ");")
