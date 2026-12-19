@@ -16,7 +16,7 @@ static uint64_t name_hash(const char *p, int64_t n)
 static void name_grow(void)
 {
     int64_t ncap = name_cap ? name_cap * 2 : 128;
-    const rt_name **nt = rt_alloc((size_t)ncap * sizeof *nt);
+    const rt_name **nt = rt_alloc_kind((size_t)ncap * sizeof *nt, RT_GCK_PTRS);
     for (int64_t i = 0; i < name_cap; i++) {
         const rt_name *n = name_tab[i];
         if (!n) continue;
@@ -55,6 +55,7 @@ const rt_name *rt_name_intern(rt_str s)
     n->wk = RT_WK_NONE;
     n->bm = 0;
     name_tab[j] = n;
+    rt_gc_wb(&name_tab[j]);
     return n;
 }
 
@@ -321,7 +322,7 @@ static void class_compute_mro(rt_class *c)
 {
     int32_t nb = c->nbases, total = 1;
     for (int32_t i = 0; i < nb; i++) total += c->bases[i]->nmro;
-    rt_class **out = rt_alloc_kind((size_t)(total + 1) * sizeof *out, RT_GCK_IMMUTABLE);
+    rt_class **out = rt_alloc_kind((size_t)(total + 1) * sizeof *out, RT_GCK_PTRS);
     int32_t n = 0;
     out[n++] = c;
     if (nb == 1) {
@@ -1004,8 +1005,7 @@ static ntab **func_attrs(const rt_func *f, bool create)
     if (!create) return NULL;
     if ((nfattrs + 1) * 2 > cfattrs) {
         int64_t ncap = cfattrs ? cfattrs * 2 : 32;
-        fattr *nf = rt_alloc((size_t)ncap * sizeof *nf);
-        memset(nf, 0, (size_t)ncap * sizeof *nf);
+        fattr *nf = rt_alloc_kind((size_t)ncap * sizeof *nf, RT_GCK_PTRS);
         uint64_t nmask = (uint64_t)(ncap - 1);
         for (int64_t k = 0; k < cfattrs; k++) {
             if (!fattrs[k].f) continue;

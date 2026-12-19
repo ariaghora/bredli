@@ -520,7 +520,8 @@ enum {
     RT_GCK_OBJ_PLAIN    = 11,
     RT_GCK_FUNC         = 12,
     RT_GCK_IMMUTABLE    = 13,  /* conservatively scanned when young/major; skipped in minor unless card-dirtied */
-    RT_GCK_BYTES        = 14
+    RT_GCK_BYTES        = 14,
+    RT_GCK_PTRS         = 15   /* exact array of raw GC pointers (name_tab, fattrs, MRO) */
 };
 void *rt_alloc(size_t n);                                               /* GC-managed, 16 byte aligned, zeroed, scannable for pointers */
 void *rt_alloc_uninit(size_t n);                                        /* GC-managed, 16 byte aligned, scannable, caller initializes every word before next GC */
