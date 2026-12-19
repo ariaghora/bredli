@@ -41,7 +41,7 @@ static rt_slot nm_slots[] = {
     { "__repr__", { RT_T_FUNC, { .fn = &nm_f_repr } }, 1, 0, NULL },
 };
 
-rt_class rt_native_module_class = { .name = "module", .slots = nm_slots, .nslots = 2, .size = sizeof(rt_obj), .ready = RT_CLS_BUILTIN };
+rt_class rt_native_module_class = { .name = "module", .slots = nm_slots, .nslots = 2, .size = sizeof(rt_obj), .ready = RT_CLS_BUILTIN | RT_CLS_MODULE };
 
 static rt_dict *sys_modules_dict;
 

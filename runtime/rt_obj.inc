@@ -336,6 +336,9 @@ void class_ready(rt_class *c)
     for (int32_t k = 0; k < c->nmro; k++) {
         if (c->mro[k]->nfields > 0) { c->ready |= RT_CLS_HAS_FIELDS; break; }
     }
+    for (int32_t k = 0; k < c->nmro; k++) {
+        if (c->mro[k]->ready & RT_CLS_MODULE) { c->ready |= RT_CLS_MODULE; break; }
+    }
     if (!(c->ready & RT_CLS_HAS_DEL)) {
         const rt_name *dn = rt_wk(RT_WK_DEL);
         for (int32_t k = 0; k < c->nmro; k++) {
@@ -1408,6 +1411,23 @@ static bool attr_lookup_impl(rt_val recv, const rt_name *n, rt_val *out, bool ra
                 rt_val exc = rt_try_caught(&t);
                 if (rt_exc_match(exc, &rt_exc_AttributeError)) return false;
                 rt_raise_val(exc);
+            }
+            if (!raw && n->wk != RT_WK_GETATTR && (recv.v.o->cls->ready & RT_CLS_MODULE)) {
+                rt_val mga;
+                if (rt_obj_extra_get(recv.v.o, rt_wk(RT_WK_GETATTR), &mga)) {
+                    rt_val arg = rt_val_str(n->s);
+                    rt_try t;
+                    rt_try_push(&t);
+                    if (RT_SETJMP(t.jb) == 0) {
+                        rt_val r = rt_val_call(mga, &arg, 1);
+                        rt_try_pop(&t);
+                        if (!probe) *out = r;
+                        return true;
+                    }
+                    rt_val exc = rt_try_caught(&t);
+                    if (rt_exc_match(exc, &rt_exc_AttributeError)) return false;
+                    rt_raise_val(exc);
+                }
             }
             return false;
         }
