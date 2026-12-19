@@ -71,11 +71,11 @@ class Box:
 
 
 b = Box(1)
-d_id1: dict = b.__dict__
-d_id2: dict = b.__dict__
-print("3_dict_ident:", d_id1 is d_id2, id(d_id1) == id(d_id2), d_id1)
+d_id1 = b.__dict__
+d_id2 = b.__dict__
+print("3_dict_ident:", id(d_id1) == id(d_id2), d_id1)
 d_id1["extra"] = 42
-print("3_dict_to_attr:", b.extra)
+print("3_dict_to_attr:", b.extra, d_id2["extra"])
 b.v = 99
 print("3_attr_to_dict:", d_id1["v"], sorted(d_id1.items()))
 d_id1.clear()
