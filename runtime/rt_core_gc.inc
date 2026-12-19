@@ -6,10 +6,16 @@
 static int gc_py_enabled = 1;
 static int64_t gc_py_t0 = 2000, gc_py_t1 = 10, gc_py_t2 = 10;
 
-static rt_val gc_mod_collect(rt_val *a, int64_t n)
+static void gc_collect_check_args(rt_val *a, int64_t n)
 {
     if (n > 1) rt_fail_fmt("TypeError", "collect expected at most 1 argument, got %lld", (long long)n);
     if (n == 1) (void)tm_int_arg(a[0]);
+}
+static void (*volatile gc_collect_check_args_fp)(rt_val *, int64_t) = gc_collect_check_args;
+
+static rt_val gc_mod_collect(rt_val *a, int64_t n)
+{
+    if (n != 0) gc_collect_check_args_fp(a, n);
     rt_gc_collect();
     return rt_val_int(0);
 }

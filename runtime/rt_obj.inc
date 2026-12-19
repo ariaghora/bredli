@@ -907,7 +907,7 @@ rt_val class_construct_plain(rt_class *c, rt_val *args, int64_t nargs)
     return self;
 }
 
-rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs)
+static rt_val rt_val_call_slow(rt_val f, rt_val *args, int64_t nargs)
 {
     switch (f.tag) {
     case RT_T_FUNC: return call_func(f.v.fn, args, nargs);
@@ -923,6 +923,19 @@ rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs)
     }
     default: rt_fail_fmt("TypeError", "'%s' object is not callable", tag_name(f));
     }
+}
+static rt_val (*volatile rt_val_call_slow_fp)(rt_val, rt_val *, int64_t) = rt_val_call_slow;
+
+rt_val rt_val_call(rt_val f, rt_val *args, int64_t nargs)
+{
+    if (f.tag == RT_T_FUNC) {
+        const rt_func *fn = f.v.fn;
+        if (!fn->sig && !(fn->has_env & 1) && !(fn->co_flags & 0x100)
+            && (fn->nparams < 0 || nargs == fn->nparams)) {
+            return fn->fn(args, nargs);
+        }
+    }
+    return rt_val_call_slow_fp(f, args, nargs);
 }
 
 /* o.name(*args) for a special method (`__str__`, `__len__`, ...) found on the class, not on the instance (CPython's implicit special lookup) */
