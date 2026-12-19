@@ -35,7 +35,7 @@ NATIVE_MODULES := [?]Native_Module {
 		name = "posix",
 		exports = []string{
 			"environ", "putenv", "unsetenv", "cpu_count", "urandom", "strerror", "register_at_fork", "stat", "lstat", "fstat", "getcwd", "getcwdb",
-			"getuid", "getpid", "getppid", "readlink", "mkdir", "rmdir", "rename", "fspath", "scandir", "fork", "execv", "execve", "waitpid", "waitstatus_to_exitcode",
+			"getuid", "geteuid", "getgid", "getegid", "getpid", "getppid", "isatty", "readlink", "mkdir", "rmdir", "rename", "fspath", "scandir", "fork", "execv", "execve", "waitpid", "waitstatus_to_exitcode",
 			"WIFSTOPPED", "error", "stat_result", "DirEntry", "O_RDONLY", "O_NONBLOCK",
 			"WSTOPSIG", "WNOHANG", "pipe", "dup", "kill", "set_blocking",
 			"get_blocking", "get_inheritable", "set_inheritable", "setsid", "openpty",
