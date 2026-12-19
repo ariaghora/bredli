@@ -419,6 +419,7 @@ static void nm_build_sys(rt_obj *m)
     nm_set(m, "path_hooks", rt_val_list(rt_list_new()));
     nm_set(m, "path_importer_cache", rt_val_dict(rt_dict_new()));
     nm_set(m, "dont_write_bytecode", rt_val_bool(0));
+    /* Canopy AOT binaries compile .py source on demand rather than writing CPython .pyc files. */
     nm_set(m, "pycache_prefix", rt_val_none());
     nm_set(m, "_stdlib_dir", rt_val_none());
     nm_set(m, "_xoptions", rt_val_dict(rt_dict_new()));

@@ -1902,6 +1902,12 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 		if intern_get(name_id) == "importlib._bootstrap" {
 			ld_expand_importlib_bootstrap(module_root)
 		}
+		if intern_get(name_id) == "importlib._bootstrap_external" {
+			ld_expand_importlib_bootstrap_external(module_root)
+		}
+		if intern_get(name_id) == "importlib" {
+			ld_expand_importlib_init(module_root)
+		}
 	}
 	ld_modules[idx].root = module_root
 	ld_modules[idx].node_end = u32(len(nodes))
@@ -2263,6 +2269,42 @@ ld_expand_importlib_bootstrap :: proc(root: u32) {
 		}
 		append(&out, s)
 	}
+	nodes[root].a = list_add(out[:])
+}
+
+ld_expand_importlib_bootstrap_external :: proc(root: u32) {
+	stmts := list_get(nodes[root].a)
+	for s in stmts {
+		nd := nodes[s]
+		if nd.kind == .Func_Def && intern_get(nd.a) == "_classify_pyc" {
+			pos := nd.pos
+			err := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("ImportError")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern("pyc bytecode not supported")})})})
+			r := node_add(Node{kind = .Raise, pos = pos, a = err})
+			body := list_get(nd.c)
+			nbody := make([dynamic]u32, 0, len(body) + 1, context.temp_allocator)
+			append(&nbody, r)
+			for bs in body {
+				append(&nbody, bs)
+			}
+			nodes[s].c = list_add(nbody[:])
+			break
+		}
+	}
+}
+
+ld_expand_importlib_init :: proc(root: u32) {
+	stmts := list_get(nodes[root].a)
+	out := make([dynamic]u32, 0, len(stmts) + 1, context.temp_allocator)
+	for s in stmts {
+		append(&out, s)
+	}
+	pos := nodes[root].pos
+	ph := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), b = intern("path_hooks")})
+	cond := node_add(Node{kind = .Unary, pos = pos, op = .Not, a = ph})
+	setup_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap")}), b = intern("_setup")}), b = list_add([]u32{node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), node_add(Node{kind = .Name, pos = pos, a = intern("_imp")})})})
+	inst_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap_external")}), b = intern("_install")}), b = list_add([]u32{node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap")})})})
+	if_stmt := node_add(Node{kind = .If, pos = pos, a = cond, b = list_add([]u32{node_add(Node{kind = .Expr_Stmt, pos = pos, a = setup_call}), node_add(Node{kind = .Expr_Stmt, pos = pos, a = inst_call})})})
+	append(&out, if_stmt)
 	nodes[root].a = list_add(out[:])
 }
 
@@ -4538,6 +4580,12 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 			})})
 			append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa_path}))
 		}
+		sa_pkg := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("setattr")}), b = list_add([]u32{
+			node_add(Node{kind = .Name, pos = pos, a = m_name}),
+			node_add(Node{kind = .Str_Lit, pos = pos, a = intern("__package__")}),
+			node_add(Node{kind = .Str_Lit, pos = pos, a = intern(rec.pkg)}),
+		})})
+		append(&if_body, node_add(Node{kind = .Expr_Stmt, pos = pos, a = sa_pkg}))
 		for nat in rec.native_stars {
 			ntext := intern_get(nat)
 			alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))
@@ -4618,6 +4666,12 @@ rw_module_attr :: proc(n: u32, target: int) {
 		return
 	}
 	if nd.b == intern("__dict__") {
+		mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mod")})
+		rw_module_value(mod_call, target)
+		nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = nd.b}
+		return
+	}
+	if nd.b == intern("__path__") && ld_modules[target].is_package {
 		mod_call := node_add(Node{kind = .Name, pos = nd.pos, a = intern("__canopy_mod")})
 		rw_module_value(mod_call, target)
 		nodes[n] = Node{kind = .Attribute, pos = nd.pos, a = mod_call, b = nd.b}
@@ -6083,7 +6137,15 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 
 
 ld_mark_eval_mod_objs :: proc() {
-	has_dyn_imp := ld_refs[intern("__import__")]
+	has_dyn_imp := ld_refs[intern("__import__")] || ld_refs[intern("import_module")]
+	if !has_dyn_imp {
+		for mi in 1 ..< len(ld_modules) {
+			if ld_modules[mi].name_text == "importlib" {
+				has_dyn_imp = true
+				break
+			}
+		}
+	}
 	if !ld_refs[intern("eval")] && !ld_refs[intern("exec")] && !has_dyn_imp {
 		return
 	}
