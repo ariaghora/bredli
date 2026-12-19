@@ -77,8 +77,10 @@ static rt_val codecs_ci_decode(rt_val *a, int64_t n)
     return codecs_decode_one(a[0].v.s->p, a + 1, n - 1);
 }
 
-static rt_func cf_ci_encode = { .fn = codecs_ci_encode, .name = "encode", .nparams = -1 };
-static rt_func cf_ci_decode = { .fn = codecs_ci_decode, .name = "decode", .nparams = -1 };
+static const char *const codecs_ci_pnames[] = { "self", "input", "errors" };
+static rt_val codecs_ci_defaults[1] = { { RT_T_NONE, { 0 } } };
+static rt_func cf_ci_encode = { .fn = codecs_ci_encode, .name = "encode", .nparams = 3, .ndefaults = 1, .defaults = codecs_ci_defaults, .pnames = codecs_ci_pnames };
+static rt_func cf_ci_decode = { .fn = codecs_ci_decode, .name = "decode", .nparams = 3, .ndefaults = 1, .defaults = codecs_ci_defaults, .pnames = codecs_ci_pnames };
 
 static rt_class *const codecs_info_bases[1] = { &rt_type_tuple };
 static rt_class codecs_info_class;
@@ -289,8 +291,10 @@ static rt_func cf_lookup = { .fn = codecs_lookup, .name = "lookup", .nparams = -
 static rt_func cf_reg_err = { .fn = codecs_register_error, .name = "register_error", .nparams = -1 };
 static rt_func cf_unreg_err = { .fn = codecs_unregister_error, .name = "_unregister_error", .nparams = -1 };
 static rt_func cf_lookup_err = { .fn = codecs_lookup_error, .name = "lookup_error", .nparams = -1 };
-static rt_func cf_encode = { .fn = codecs_encode, .name = "encode", .nparams = -1 };
-static rt_func cf_decode = { .fn = codecs_decode, .name = "decode", .nparams = -1 };
+static const char *const codecs_encdec_pnames[] = { "obj", "encoding", "errors" };
+static rt_val codecs_encdec_defaults[2] = { { RT_T_NONE, { 0 } }, { RT_T_NONE, { 0 } } };
+static rt_func cf_encode = { .fn = codecs_encode, .name = "encode", .nparams = 3, .ndefaults = 2, .defaults = codecs_encdec_defaults, .pnames = codecs_encdec_pnames };
+static rt_func cf_decode = { .fn = codecs_decode, .name = "decode", .nparams = 3, .ndefaults = 2, .defaults = codecs_encdec_defaults, .pnames = codecs_encdec_pnames };
 static rt_func cf_notimpl = { .fn = codecs_notimpl, .name = "_codecs_helper", .nparams = -1 };
 
 static void nm_build__codecs(rt_obj *m)

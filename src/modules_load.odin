@@ -5708,13 +5708,17 @@ ld_emit_sync_items :: proc(mi: int, pos: u32, items: []Ld_Sync_Item, out: ^[dyna
 			val = node_add(Node{kind = .Name, pos = pos, a = item.mangled})
 		} else if item.native != 0 {
 			ntext := intern_get(item.native)
-			alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))
-			key := fmt.tprintf("%s|0|%d|false", ntext, alias_nm)
-			if !ld_native_done[key] {
-				ld_native_done[strings.clone(key)] = true
-				append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{item.native, alias_nm})}))
+			if ntext == "sys" {
+				val = node_add(Node{kind = .Name, pos = pos, a = ld_ensure_sys_natmod()})
+			} else {
+				alias_nm := intern(strings.concatenate({"__canopy_natmod_", ntext}))
+				key := fmt.tprintf("%s|0|%d|false", ntext, alias_nm)
+				if !ld_native_done[key] {
+					ld_native_done[strings.clone(key)] = true
+					append(&ld_native_pre, node_add(Node{kind = .Import, pos = 0, a = list_add([]u32{item.native, alias_nm})}))
+				}
+				val = node_add(Node{kind = .Name, pos = pos, a = alias_nm})
 			}
-			val = node_add(Node{kind = .Name, pos = pos, a = alias_nm})
 		} else if item.mod_idx > 0 {
 			val = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_mod")})
 			rw_module_value(val, item.mod_idx)

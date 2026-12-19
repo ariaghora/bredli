@@ -1287,6 +1287,7 @@ void rt_dict_update_kw(rt_val d, rt_val *args, int64_t nargs, const char *const 
 static const char *const bm_kw_split[] = { "sep", "maxsplit", NULL };
 static const char *const bm_kw_keepends[] = { "keepends", NULL };
 static const char *const bm_kw_tabsize[] = { "tabsize", NULL };
+static const char *const bm_kw_encdec[] = { "encoding", "errors", NULL };
 /* The call of a builtin method with keywords: the names CPython accepts for list.sort, dict.update, str.format, str.split / rsplit,
  * splitlines and expandtabs (the tables of typed_methods.odin), turned into positions. false: not one of these methods. */
 static bool bm_call_kw(rt_val recv, const char *name, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
@@ -1308,14 +1309,23 @@ static bool bm_call_kw(rt_val recv, const char *name, rt_val *args, int64_t narg
         *out = rt_val_none();
         return true;
     }
-    if (recv.tag != RT_T_STR) return false;
-    if (IS("format")) {
-        *out = rt_val_str(rt_str_fmt_method(*recv.v.s, args, nargs, kn, kv, nkw));
-        return true;
+    if (recv.tag == RT_T_STR) {
+        if (IS("format")) {
+            *out = rt_val_str(rt_str_fmt_method(*recv.v.s, args, nargs, kn, kv, nkw));
+            return true;
+        }
+        if (IS("encode")) params = bm_kw_encdec;
+        else if (IS("split") || IS("rsplit")) params = bm_kw_split;
+        else if (IS("splitlines")) params = bm_kw_keepends;
+        else if (IS("expandtabs")) params = bm_kw_tabsize;
+    } else if (recv.tag == RT_T_BYTES || recv.tag == RT_T_BYTEARRAY) {
+        if (IS("decode")) params = bm_kw_encdec;
+        else if (IS("split") || IS("rsplit")) params = bm_kw_split;
+        else if (IS("splitlines")) params = bm_kw_keepends;
+        else if (IS("expandtabs")) params = bm_kw_tabsize;
+    } else {
+        return false;
     }
-    if (IS("split") || IS("rsplit")) params = bm_kw_split;
-    else if (IS("splitlines")) params = bm_kw_keepends;
-    else if (IS("expandtabs")) params = bm_kw_tabsize;
     if (!params) return false;
     int64_t np = 0;
     while (params[np]) np++;
@@ -1336,7 +1346,7 @@ static bool bm_call_kw(rt_val recv, const char *name, rt_val *args, int64_t narg
 /* A call with keywords through the function value of a bound builtin method (`self.data.sort(*args, **kwds)`): true when handled. */
 bool bm_bound_call_kw(rt_val recv, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw, rt_val *out)
 {
-    if (fn.tag != RT_T_FUNC || (recv.tag != RT_T_LIST && recv.tag != RT_T_STR && recv.tag != RT_T_DICT)) return false;
+    if (fn.tag != RT_T_FUNC || (recv.tag != RT_T_LIST && recv.tag != RT_T_STR && recv.tag != RT_T_DICT && recv.tag != RT_T_BYTES && recv.tag != RT_T_BYTEARRAY)) return false;
     const rt_func *f = fn.v.fn;
     if (!f->name || bm_find(f->name) != f) return false;
     return bm_call_kw(recv, f->name, args, nargs, kn, kv, nkw, out);
