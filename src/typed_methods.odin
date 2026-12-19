@@ -362,7 +362,7 @@ em_typed_method_call :: proc(n: Node, recv: string, recv_t: Type_Id, atoms: []st
 	if rk == .Str {
 		call = fmt.tprintf("rt_str_call_method_nm(%s, %s, %s, %d)", recv, emc_name(callee.b), arr, len(boxed))
 	} else {
-		call = fmt.tprintf("rt_val_call_method_nm(%s, %s, %s, %d)", em_box(recv, recv_t), emc_name(callee.b), arr, len(boxed))
+		call = fmt.tprintf("rt_val_call_method_ic(%s, %s, %s, %d, %s)", em_box(recv, recv_t), emc_name(callee.b), arr, len(boxed), em_alloc_cic())
 	}
 	r := em_temp(TY_VALUE, call)
 	return em_coerce_atom(r, TY_VALUE, n.type, n.pos)

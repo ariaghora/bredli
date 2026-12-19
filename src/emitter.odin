@@ -35,6 +35,11 @@ em_need_check_num: bool
 em_cast_used: [dynamic]u32 // the classes whose cls_<C>_cast helper the code calls: emit_c defines exactly those (an unused static function is a -Wunused-function error under clang)
 em_cached_names: map[u32]int // interned attr name id -> index in canopy_nm[]
 em_cached_order: [dynamic]u32 // deterministic emission order of cached attr name slots
+em_aic_count: int // per-callsite attribute-load inline cache count (canopy_aic[])
+em_sic_count: int // per-callsite attribute-store inline cache count (canopy_sic[])
+em_cic_count: int // per-callsite method-call inline cache count (canopy_cic[])
+em_sbox_map: map[string]int // C literal body (inside RT_STR(...)) -> index in canopy_sbox[]
+em_sbox_order: [dynamic]string // deterministic emission order of canopy_sbox[] literals
 em_native_mods: map[string]bool // native core modules referenced by this program; main() registers only these
 em_progress_done: int
 em_progress_total: int
@@ -65,6 +70,11 @@ emit_c :: proc() -> string {
 	clear(&em_cast_used)
 	clear(&em_cached_names)
 	clear(&em_cached_order)
+	em_aic_count = 0
+	em_sic_count = 0
+	em_cic_count = 0
+	clear(&em_sbox_map)
+	clear(&em_sbox_order)
 	clear(&em_native_mods)
 	clear(&em_dflt_links)
 	stmts := list_get(nodes[module_root].a)
@@ -223,10 +233,26 @@ emit_c :: proc() -> string {
 	em_ln("return 0;")
 	em_ind = 0
 	em_ln("}")
-	if len(em_cast_used) > 0 || len(em_cached_order) > 0 {
+	if len(em_cast_used) > 0 || len(em_cached_order) > 0 || em_aic_count > 0 || em_sic_count > 0 || em_cic_count > 0 || len(em_sbox_order) > 0 {
 		defs := strings.builder_make(context.temp_allocator)
 		if len(em_cached_order) > 0 {
 			fmt.sbprintf(&defs, "const rt_name *canopy_nm[%d];\n", len(em_cached_order))
+		}
+		if em_aic_count > 0 {
+			fmt.sbprintf(&defs, "rt_attr_ic canopy_aic[%d];\n", em_aic_count)
+		}
+		if em_sic_count > 0 {
+			fmt.sbprintf(&defs, "rt_setattr_ic canopy_sic[%d];\n", em_sic_count)
+		}
+		if em_cic_count > 0 {
+			fmt.sbprintf(&defs, "rt_call_ic canopy_cic[%d];\n", em_cic_count)
+		}
+		if len(em_sbox_order) > 0 {
+			fmt.sbprintf(&defs, "rt_str_box canopy_sbox[%d] = {\n", len(em_sbox_order))
+			for lit in em_sbox_order {
+				fmt.sbprintf(&defs, "    {{ {{ %s, (int64_t)(sizeof(%s) - 1) }}, -1 }},\n", lit, lit)
+			}
+			strings.write_string(&defs, "};\n")
 		}
 		for cid in em_cast_used {
 			strings.write_string(&defs, emc_cast_def(cid))
@@ -1389,6 +1415,12 @@ em_box :: proc(v: string, t: Type_Id) -> string {
 	case .Bool:
 		return fmt.tprintf("rt_val_bool(%s)", v)
 	case .Str:
+		if strings.has_prefix(v, "RT_STR(\"") && strings.has_suffix(v, "\")") {
+			lit := v[7:len(v) - 1]
+			if !strings.contains(lit, "RT_STR(") {
+				return em_sbox_lit(lit)
+			}
+		}
 		return fmt.tprintf("rt_val_str(%s)", v)
 	case .None:
 		return "rt_val_none()"
@@ -3732,7 +3764,7 @@ em_method_call :: proc(n: Node) -> string {
 	recv := em_lower(callee.a)
 	recv_t := nodes[callee.a].type
 	if Method(n.d) == .Value_Method && n.e == 1 && n.c != 0 {
-		return emc_call_kw(n, fmt.tprintf("rt_val_getattr(%s, %s)", em_box(recv, recv_t), emc_name(callee.b)))
+		return emc_call_kw(n, fmt.tprintf("rt_val_getattr_ic(%s, %s, %s)", em_box(recv, recv_t), emc_name(callee.b), em_alloc_aic()))
 	}
 	args := list_get(n.b)
 	atoms := make([]string, len(args), context.temp_allocator)
@@ -3786,7 +3818,7 @@ em_method_call :: proc(n: Node) -> string {
 	if len(args) > 0 {
 		arr = em_array(boxed)
 	}
-	r := em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method_nm(%s, %s, %s, %d)", em_box(recv, recv_t), emc_name(callee.b), arr, len(args)))
+	r := em_temp(TY_VALUE, fmt.tprintf("rt_val_call_method_ic(%s, %s, %s, %d, %s)", em_box(recv, recv_t), emc_name(callee.b), arr, len(args), em_alloc_cic()))
 	return em_coerce_atom(r, TY_VALUE, n.type, n.pos)
 }
 
@@ -5077,6 +5109,34 @@ emc_name :: proc(id: u32) -> string {
 	return fmt.tprintf("canopy_nm[%d]", idx)
 }
 
+em_alloc_aic :: proc() -> string {
+	idx := em_aic_count
+	em_aic_count += 1
+	return fmt.tprintf("&canopy_aic[%d]", idx)
+}
+
+em_alloc_sic :: proc() -> string {
+	idx := em_sic_count
+	em_sic_count += 1
+	return fmt.tprintf("&canopy_sic[%d]", idx)
+}
+
+em_alloc_cic :: proc() -> string {
+	idx := em_cic_count
+	em_cic_count += 1
+	return fmt.tprintf("&canopy_cic[%d]", idx)
+}
+
+em_sbox_lit :: proc(lit: string) -> string {
+	idx, ok := em_sbox_map[lit]
+	if !ok {
+		idx = len(em_sbox_order)
+		em_sbox_map[lit] = idx
+		append(&em_sbox_order, lit)
+	}
+	return fmt.tprintf("rt_val_str_box(&canopy_sbox[%d])", idx)
+}
+
 emc_read_field :: proc(obj: string, cid: u32, f: Class_Field) -> string {
 	cls := emc_cls(cid)
 	fname := intern_get(f.name)
@@ -5221,7 +5281,7 @@ emc_attr_load_from :: proc(tn: Node, obj: string) -> string {
 			fn := "rt_complex_real" if intern_get(tn.b) == "real" else "rt_complex_imag"
 			return em_temp(TY_FLOAT, fmt.tprintf("%s(%s)", fn, obj))
 		}
-		v := em_temp(TY_VALUE, fmt.tprintf("rt_val_getattr(%s, %s)", em_box(obj, ot), emc_name(tn.b)))
+		v := em_temp(TY_VALUE, fmt.tprintf("rt_val_getattr_ic(%s, %s, %s)", em_box(obj, ot), emc_name(tn.b), em_alloc_aic()))
 		if tn.type != TY_VALUE && tn.type != TY_INVALID && types[tn.type].kind != .Value {
 			return em_coerce_atom(v, TY_VALUE, tn.type, tn.pos)
 		}
@@ -5260,7 +5320,7 @@ emc_attr_store_to :: proc(tn: Node, obj: string, v: string, vt: Type_Id) {
 		cid := types[nodes[tn.a].type].a
 		emc_write_field(obj, classes[cid].fields[tn.e], bv)
 	case ATTR_DYNAMIC:
-		em_ln("rt_val_setattr(", em_box(obj, nodes[tn.a].type), ", ", emc_name(tn.b), ", ", bv, ");")
+		em_ln("rt_val_setattr_ic(", em_box(obj, nodes[tn.a].type), ", ", emc_name(tn.b), ", ", bv, ", ", em_alloc_sic(), ");")
 	case ATTR_CLASS_ATTR:
 		cn := fmt.tprintf("cls_%s_cattrs[%d]", emc_cls(tn.c), tn.e)
 		em_ln(cn, ".value = ", bv, ";")

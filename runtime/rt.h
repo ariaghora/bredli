@@ -520,6 +520,7 @@ static inline rt_val rt_val_int(rt_int i) { rt_val v; v.tag = RT_T_INT; v.v.i = 
 static inline rt_val rt_val_float(rt_float f) { rt_val v; v.tag = RT_T_FLOAT; v.v.f = f; return v; }
 static inline rt_val rt_val_bool(rt_bool b) { rt_val v; v.tag = RT_T_BOOL; v.v.i = b ? 1 : 0; return v; }
 rt_val rt_val_str(rt_str s);                                             /* BOXES a str (the conversion str(x) is rt_val_to_str) */
+static inline rt_val rt_val_str_box(const rt_str_box *b) { rt_val v; v.tag = RT_T_STR; v.v.s = &b->s; return v; }
 static inline rt_val rt_val_list(rt_list *l) { rt_val v; v.tag = RT_T_LIST; v.v.l = l; return v; }
 static inline rt_val rt_val_dict(rt_dict *d) { rt_val v; v.tag = RT_T_DICT; v.v.d = d; return v; }
 static inline rt_val rt_val_tuple(rt_tuple *t) { rt_val v; v.tag = RT_T_TUPLE; v.v.t = t; return v; }
