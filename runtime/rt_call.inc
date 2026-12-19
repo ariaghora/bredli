@@ -929,8 +929,10 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         }
         rt_field *f = rt_class_field(ob->cls, name);
         if (f) {
-            *field_ref(ob, f) = v;
+            rt_val *fp = field_ref(ob, f);
+            *fp = v;
             field_set_present(ob, f, 1);
+            rt_gc_wb_val(fp, v);
             if (descr_live && descr_kind(o) != 0) rt_mro_cache_invalidate();
             return;
         }
@@ -958,6 +960,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
         rt_slot *s = rt_class_slot(c, name);
         if (s) {
             s->fn = v; s->set = 1;
+            rt_gc_class_wb(c);
             rt_mro_cache_invalidate();
             if (name->wk == RT_WK_DEL) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
             if (name->wk == RT_WK_GETATTRIBUTE) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; getattribute_mutated = 1; }
@@ -966,25 +969,26 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             return;
         }
         rt_cattr *a = rt_class_cattr(c, name);
-        if (a) { a->value = v; a->present = 1; rt_mro_cache_invalidate(); return; }
+        if (a) { a->value = v; a->present = 1; rt_gc_class_wb(c); rt_mro_cache_invalidate(); return; }
         if ((name->wk == RT_WK_NAME || name->wk == RT_WK_QUALNAME) && !rt_val_is_str(v)) {
             const char *vt = tag_name(v);            /* a local, not a nested call in the variadic call: TinyCC 0.9.27 (AArch64) crashes on that shape */
             rt_fail_fmt("TypeError", "can only assign string to %s.%s, not '%s'", c->name, name->s.p, vt);
         }
-        if (name->wk == RT_WK_NAME) { c->name = rt_name_intern(*rt_val_str_ptr(v))->s.p; rt_mro_cache_invalidate(); return; }
-        if (name->wk == RT_WK_QUALNAME) { c->qual = rt_name_intern(*rt_val_str_ptr(v))->s.p; rt_mro_cache_invalidate(); return; }
+        if (name->wk == RT_WK_NAME) { c->name = rt_name_intern(*rt_val_str_ptr(v))->s.p; rt_gc_class_wb(c); rt_mro_cache_invalidate(); return; }
+        if (name->wk == RT_WK_QUALNAME) { c->qual = rt_name_intern(*rt_val_str_ptr(v))->s.p; rt_gc_class_wb(c); rt_mro_cache_invalidate(); return; }
         if (name->wk == RT_WK_DICT) rt_fail("AttributeError", "attribute '__dict__' of 'type' objects is not writable");
         if (name->wk == RT_WK_CLASS) {
             if (!rt_val_is_class(v)) rt_fail_fmt("TypeError", "__class__ must be set to a class, not '%s' object", tag_name(v));
             if (!cls_is_meta(rt_val_class_ptr(v))) rt_fail("TypeError", "__class__ assignment only supported for mutable types or ModuleType subclasses");
             c->meta = rt_val_class_ptr(v) == &rt_type_type ? NULL : rt_val_class_ptr(v);
+            rt_gc_class_wb(c);
             rt_mro_cache_invalidate();
             return;
         }
         if (name->wk == RT_WK_BASES) {
             if (!rt_val_is_tuple(v)) rt_fail_fmt("TypeError", "can only assign tuple to %s.__bases__, not %s", c->name, tag_name(v));
             int32_t nb = (int32_t)rt_val_tuple_ptr(v)->len;
-            rt_class **bs = nb > 0 ? rt_alloc((size_t)nb * sizeof *bs) : NULL;
+            rt_class **bs = nb > 0 ? rt_alloc_kind((size_t)nb * sizeof *bs, RT_GCK_PTRS) : NULL;
             int32_t out_nb = 0;
             for (int32_t i = 0; i < nb; i++) {
                 rt_val b = rt_val_tuple_ptr(v)->items[i];
@@ -1002,6 +1006,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             return;
         }
         ntab_put((ntab **)&c->extra, name, v);
+        rt_gc_class_wb(c);
         rt_mro_cache_invalidate();
         if (name->wk == RT_WK_DEL) { c->ready |= RT_CLS_HAS_DEL; rt_gc_mark_subclasses_del(c); }
         if (name->wk == RT_WK_GETATTRIBUTE) { c->ready |= RT_CLS_HAS_GETATTRIBUTE; getattribute_mutated = 1; }

@@ -97,7 +97,7 @@ static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char
     const int64_t total = nnamed + (sg->varargs ? 1 : 0) + (sg->varkw ? 1 : 0);
     const char *name = fn->name ? fn->name : "?";
     if (nkw > 0 && !fn->pnames) rt_fail_fmt("TypeError", "%s() takes no keyword arguments", name);
-    rt_val *full = (sbuf && total <= scap) ? sbuf : rt_alloc((size_t)(total > 0 ? total : 1) * sizeof(rt_val));
+    rt_val *full = (sbuf && total <= scap) ? sbuf : rt_alloc_kind((size_t)(total > 0 ? total : 1) * sizeof(rt_val), RT_GCK_VALS);
     bool set_buf[32];
     bool *set = nnamed <= 32 ? set_buf : rt_alloc_atomic((size_t)nnamed);
     if (nnamed > 0) memset(set, 0, (size_t)nnamed);
@@ -108,11 +108,11 @@ static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char
     int64_t slot = nnamed;
     if (sg->varargs) {
         int64_t extra = npos > np ? npos - np : 0;
-        rt_tuple *t = rt_tuple_new(extra);
-        for (int64_t i = 0; i < extra; i++) t->items[i] = pos[np + i];
+        rt_tuple *t = rt_tuple_from(extra, pos + np);
         full[slot++] = rt_val_tuple(t);
     }
     if (kwd) full[slot] = rt_val_dict(kwd);
+    if (full != sbuf) rt_gc_wb_range(full, (size_t)total * sizeof(rt_val));
     for (int64_t j = 0; j < nkw; j++) {
         int64_t idx = -1;
         for (int64_t i = sg->nposonly; i < nnamed; i++) if (strcmp(fn->pnames[i], kn[j]) == 0) { idx = i; break; }

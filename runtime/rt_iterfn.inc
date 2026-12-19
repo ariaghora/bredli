@@ -140,8 +140,8 @@ static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)
     }
     case RT_IT_ZIP: {
         if (it->n == 0) { it->kind = RT_IT_DONE; return false; }
-        rt_tuple *t = fill ? NULL : rt_tuple_new(it->n);
-        rt_val *dst = fill ? fill : t->items;
+        rt_val sbuf[16];
+        rt_val *dst = fill ? fill : (it->n <= 16 ? sbuf : rt_alloc_kind((size_t)it->n * sizeof(rt_val), RT_GCK_VALS));
         for (int64_t k = 0; k < it->n; k++) {
             if (!rt_iter_next(&it->sub[k], &dst[k])) {
                 it->kind = RT_IT_DONE;
@@ -154,8 +154,9 @@ static rt_bool iter_next_ext(rt_iter *it, rt_val *out, rt_val *fill)
                 }
                 return false;
             }
+            if (!fill && dst != sbuf) rt_gc_wb_val(&dst[k], dst[k]);
         }
-        if (t) *out = rt_val_tuple(t);
+        if (!fill) *out = rt_val_tuple(rt_tuple_from(it->n, dst));
         return true;
     }
     case RT_IT_REV_LIST:

@@ -5170,6 +5170,7 @@ emc_write_field :: proc(obj: string, f: Class_Field, boxed: string) {
 	if f.flag {
 		em_ln(obj, "->has_", fname, " = 1;")
 	}
+	em_ln("rt_gc_wb_val(&", obj, "->f_", fname, ", ", obj, "->f_", fname, ");")
 }
 
 // `del o.f`: AttributeError when the field is absent, else clear its present flag.
@@ -5183,6 +5184,7 @@ emc_del_field :: proc(obj: string, cid: u32, f: Class_Field, pos: u32) {
 	em_ln("rt_attr_fail_obj(&cls_", emc_cls(cid), "_desc, ", emf_c_lit(fname), ");")
 	em_ind -= 1
 	em_ln("}")
+	em_ln(obj, "->f_", fname, " = rt_val_none();")
 	em_ln(obj, "->has_", fname, " = 0;")
 }
 
@@ -5327,6 +5329,7 @@ emc_attr_store_to :: proc(tn: Node, obj: string, v: string, vt: Type_Id) {
 		cn := fmt.tprintf("cls_%s_cattrs[%d]", emc_cls(tn.c), tn.e)
 		em_ln(cn, ".value = ", bv, ";")
 		em_ln(cn, ".present = 1;")
+		em_ln("rt_gc_class_wb(&cls_", emc_cls(tn.c), "_desc);")
 		em_ln("rt_mro_cache_invalidate();")
 	case ATTR_NATIVE:
 		mod_name := intern_get(tn.c)
@@ -5351,6 +5354,7 @@ emc_attr_store_to :: proc(tn: Node, obj: string, v: string, vt: Type_Id) {
 		cn := fmt.tprintf("cls_%s_slots[%d]", emc_cls(tn.c), slot)
 		em_ln(cn, ".fn = ", bv, ";")
 		em_ln(cn, ".set = 1;")
+		em_ln("rt_gc_class_wb(&cls_", emc_cls(tn.c), "_desc);")
 		em_ln("rt_mro_cache_invalidate();")
 	case:
 		em_internal(tn.pos, "an attribute store the emitter does not know")

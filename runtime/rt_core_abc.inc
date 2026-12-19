@@ -14,7 +14,7 @@ typedef struct {
     int64_t negative_version;
 } abc_data;
 
-static rt_class abc_data_class = { .name = "_abc_data", .size = sizeof(abc_data) };
+static rt_class abc_data_class = { .name = "_abc_data", .size = sizeof(abc_data), .ready = RT_CLS_GC_EXACT | RT_CLS_GC_VALS(3) };
 static int64_t abc_counter;                  /* abc_invalidation_counter */
 
 static const rt_name *abc_nm(const char *s) { return rt_name_c(s); }
@@ -95,6 +95,7 @@ static rt_val abc_f_init(rt_val *a, int64_t n)
     d->cache = rt_set_empty(0);
     d->negative = rt_set_empty(0);
     d->negative_version = abc_counter;
+    rt_gc_wb(d);
     rt_val_setattr(a[0], abc_nm("_abc_impl"), rt_val_obj(o));
     if (rt_val_is_class(a[0]) && ntab_find((const ntab *)rt_val_class_ptr(a[0])->extra, abc_nm("__abc_tpflags__"))) rt_val_delattr(a[0], abc_nm("__abc_tpflags__"));
     return rt_val_none();
@@ -205,6 +206,7 @@ static rt_val abc_f_reset_registry(rt_val *a, int64_t n)
     abc_argc("_reset_registry", n, 1);
     abc_data *d = abc_get_impl(a[0]);
     d->registry = rt_set_empty(0);
+    rt_gc_wb(d);
     return rt_val_none();
 }
 
@@ -214,6 +216,7 @@ static rt_val abc_f_reset_caches(rt_val *a, int64_t n)
     abc_data *d = abc_get_impl(a[0]);
     d->cache = rt_set_empty(0);
     d->negative = rt_set_empty(0);
+    rt_gc_wb(d);
     return rt_val_none();
 }
 

@@ -496,6 +496,8 @@ static void thr_init_classes(void)
     thr_classes_ready = 1;
     lock_acq_defaults[0] = rt_val_bool(1);
     lock_acq_defaults[1] = rt_val_float(-1.0);
+    thr_lock_class.ready |= RT_CLS_GC_EXACT;
+    thr_rlock_class.ready |= RT_CLS_GC_EXACT;
     rt_class_init(&thr_lock_class);
     rt_class_init(&thr_rlock_class);
     rt_class_init(&rt_nc_thread_local);
@@ -505,6 +507,7 @@ static void thr_init_classes(void)
     ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_fields"), rt_val_int(4));
     ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_sequence_fields"), rt_val_int(4));
     ntab_put((ntab **)&thr_ehargs_class.extra, rt_name_c("n_unnamed_fields"), rt_val_int(0));
+    rt_gc_class_wb(&thr_ehargs_class);
 }
 
 static void nm_build_thread(rt_obj *m)

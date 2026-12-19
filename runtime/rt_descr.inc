@@ -23,12 +23,12 @@ static rt_field classmethod_fields[] = { RT_FIELD("__func__", offsetof(rt_fnwrap
 static rt_field staticmethod_fields[] = { RT_FIELD("__func__", offsetof(rt_fnwrap, fn), -1) };
 
 rt_class rt_type_property = { .name = "property", .fields = property_fields, .nfields = 3, .slots = property_slots, .nslots = 7,
-                                     .size = sizeof(rt_property), .construct = property_make };
+                                     .size = sizeof(rt_property), .construct = property_make, .ready = RT_CLS_GC_EXACT | RT_CLS_GC_VALS(4) };
 rt_class rt_type_classmethod = { .name = "classmethod", .fields = classmethod_fields, .nfields = 1, .slots = classmethod_slots, .nslots = 2,
-                                        .size = sizeof(rt_fnwrap),
+                                        .size = sizeof(rt_fnwrap), .ready = RT_CLS_GC_EXACT | RT_CLS_GC_VALS(1),
                                         .construct = classmethod_make };
 rt_class rt_type_staticmethod = { .name = "staticmethod", .fields = staticmethod_fields, .nfields = 1, .slots = staticmethod_slots, .nslots = 2,
-                                         .size = sizeof(rt_fnwrap),
+                                         .size = sizeof(rt_fnwrap), .ready = RT_CLS_GC_EXACT | RT_CLS_GC_VALS(1),
                                          .construct = staticmethod_make };
 
 int descr_kind(rt_val v)      /* 0: not a descriptor, 1 property, 2 classmethod, 3 staticmethod; an instance of a subclass of one of them is the same kind */

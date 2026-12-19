@@ -95,6 +95,7 @@ static rt_val cls_type_get_annotations(rt_val *a, int64_t n)
     }
     rt_val d = rt_val_dict(rt_dict_new());
     ntab_put((ntab **)&c->extra, an, d);
+    rt_gc_class_wb(c);
     rt_mro_cache_invalidate();
     return d;
 }
@@ -240,12 +241,11 @@ static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, cons
         n_sn = rt_name_c("__set_name__");
     }
     rt_cls_enable();
-    rt_class *c = rt_alloc(sizeof *c);
-    memset(c, 0, sizeof *c);
+    rt_class *c = rt_alloc_kind(sizeof *c, RT_GCK_IMMUTABLE);
     c->name = rt_name_intern(*rt_val_str_ptr(name))->s.p;
     int32_t nb = (int32_t)rt_val_tuple_ptr(bases)->len;
     if (nb > 0) {
-        rt_class **bs = rt_alloc((size_t)nb * sizeof *bs);
+        rt_class **bs = rt_alloc_kind((size_t)nb * sizeof *bs, RT_GCK_PTRS);
         int32_t out_nb = 0;
         bool saw_object = false;
         int payload_kind = 0;
@@ -280,6 +280,7 @@ static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, cons
     nt->dict->proxy = 1;
     rt_gc_wb(nt);
     c->extra = nt;
+    rt_gc_wb(c);
     for (int64_t i = 0; i < d->nent; i++) {
         const rt_dict_entry *e = &d->ent[i];
         if (rt_val_is_dummy(e->key)) continue;
@@ -294,6 +295,7 @@ static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, cons
         ntab_put((ntab **)&c->extra, key, v);
     }
     if (meta != &rt_type_type) c->meta = meta;
+    rt_gc_wb(c);
     cls_fill_namespace(c, bases);
     class_ready(c);
     rt_val cv = rt_val_class(c);

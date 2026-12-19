@@ -453,6 +453,38 @@ void class_ready(rt_class *c)
             if (m->extra && ntab_find((const ntab *)m->extra, sa)) { c->ready |= RT_CLS_HAS_SETATTR; break; }
         }
     }
+    if (!(c->ready & RT_CLS_GC_EXACT) && c->size > sizeof(rt_obj)) {
+        if (c->nfields > 0) {
+            bool ok = true;
+            for (int32_t i = 0; i < c->nfields; i++) {
+                if (c->fields[i].offset != (int32_t)(sizeof(rt_obj) + (size_t)i * sizeof(rt_val))) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && sizeof(rt_obj) + (size_t)c->nfields * sizeof(rt_val) <= c->size) {
+                c->ready |= RT_CLS_GC_EXACT;
+            }
+        } else if (c->nmro > 1) {
+            bool all_exact = true;
+            bool found = false;
+            uint32_t max_nv = 0;
+            for (int32_t k = 1; k < c->nmro; k++) {
+                rt_class *m = c->mro[k];
+                if (m->size <= sizeof(rt_obj)) continue;
+                found = true;
+                if (!(m->ready & RT_CLS_GC_EXACT)) { all_exact = false; break; }
+                uint32_t mnv = (uint32_t)((m->ready >> RT_CLS_GC_VALS_SHIFT) & RT_CLS_GC_VALS_MASK);
+                if (mnv == 0 && m->nfields > 0) mnv = (uint32_t)m->nfields;
+                if (mnv > max_nv) max_nv = mnv;
+            }
+            if (found && all_exact && max_nv <= RT_CLS_GC_VALS_MASK &&
+                sizeof(rt_obj) + (size_t)max_nv * sizeof(rt_val) <= c->size) {
+                c->ready |= RT_CLS_GC_EXACT | RT_CLS_GC_VALS(max_nv);
+            }
+        }
+    }
+    rt_gc_class_wb(c);
 }
 #define class_ready(c) rt_class_ready_inline(c)
 
@@ -482,7 +514,9 @@ rt_obj *rt_obj_new(rt_class *c, size_t size)
     if (!obj_roots_done) obj_roots_init();
     class_ready(c);
     if (size < sizeof(rt_obj)) size = sizeof(rt_obj);
-    rt_obj *o = size == sizeof(rt_obj) ? rt_alloc_kind(size, RT_GCK_OBJ_PLAIN) : rt_alloc(size);
+    rt_obj *o = (size == sizeof(rt_obj) || ((c->ready & RT_CLS_GC_EXACT) && size == c->size))
+        ? rt_alloc_kind(size, RT_GCK_OBJ_PLAIN)
+        : rt_alloc(size);
     o->cls = c;
     if (c->ready & RT_CLS_HAS_DEL) {
         rt_gc_set_finalizer_runner(rt_obj_run_finalizer);
@@ -512,6 +546,7 @@ void rt_class_define(rt_class *c, const char *const *method_names, rt_val *funcs
             c->ready |= RT_CLS_HAS_SETATTR;
         }
     }
+    rt_gc_class_wb(c);
     rt_mro_cache_invalidate();
 }
 

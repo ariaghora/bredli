@@ -59,12 +59,12 @@ rt_val rt_f3_divmod(rt_val *a, int64_t n)
         if (rt_obj_binop_nm(rt_wk(RT_WK_DIVMOD), rt_wk(RT_WK_RDIVMOD), x, y, &out)) return out;
     } else if ((f3_int(x) || rt_val_is_float(x)) && (f3_int(y) || rt_val_is_float(y))) {
         if (f3_zero(y)) rt_fail("ZeroDivisionError", "division by zero");
-        rt_tuple *t = rt_tuple_new(2);
+        rt_val qr[2];
         if (f3_int(x) && f3_int(y)) {
             rt_val q, r;
             rt_big_divmod(f3_int_val(x), f3_int_val(y), &q, &r);
-            t->items[0] = q;
-            t->items[1] = r;
+            qr[0] = q;
+            qr[1] = r;
         } else {
             double vx = f3_float_of(x), wx = f3_float_of(y);                   /* CPython's float_divmod */
             double mod = fmod(vx, wx), div = (vx - mod) / wx, fl;
@@ -79,10 +79,10 @@ rt_val rt_f3_divmod(rt_val *a, int64_t n)
             } else {
                 fl = copysign(0.0, vx / wx);
             }
-            t->items[0] = rt_val_float(fl);
-            t->items[1] = rt_val_float(mod);
+            qr[0] = rt_val_float(fl);
+            qr[1] = rt_val_float(mod);
         }
-        return rt_val_tuple(t);
+        return rt_val_tuple(rt_tuple_from(2, qr));
     }
     rt_fail_fmt("TypeError", "unsupported operand type(s) for divmod(): '%s' and '%s'", tag_name(x), tag_name(y));
 }
