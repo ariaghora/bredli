@@ -177,8 +177,144 @@ ld_has_name :: proc(list: []u32, name: u32) -> bool {
 	return false
 }
 
+ld_reach_ready: bool
+
+ld_reach_n:     int
+
+ld_reach_words: int
+
+ld_reach_bits:  []u64
+
+ld_cycle_flags: []bool
+
+Ld_Reach_Ctx :: struct {
+	n:              int,
+	words:          int,
+	adj:            [][]int,
+	back_importers: [][]int,
+	bits:           []u64,
+	cycle_flags:    []bool,
+}
+
+ld_reach_worker :: proc(worker_id: int, start: int, end: int, user_data: rawptr) {
+	_ = worker_id
+	ctx := (^Ld_Reach_Ctx)(user_data)
+	queue := make([dynamic]int, 0, 64, context.temp_allocator)
+	for src in start ..< end {
+		row := ctx.bits[src * ctx.words:(src + 1) * ctx.words]
+		clear(&queue)
+		row[src >> 6] |= u64(1) << u64(src & 63)
+		append(&queue, src)
+		head := 0
+		for head < len(queue) {
+			u := queue[head]
+			head += 1
+			for t in ctx.adj[u] {
+				w := t >> 6
+				bit := u64(1) << u64(t & 63)
+				if (row[w] & bit) == 0 {
+					row[w] |= bit
+					append(&queue, t)
+				}
+			}
+		}
+		in_cyc := false
+		for u in ctx.back_importers[src] {
+			if (row[u >> 6] & (u64(1) << u64(u & 63))) != 0 {
+				in_cyc = true
+				break
+			}
+		}
+		ctx.cycle_flags[src] = in_cyc
+	}
+}
+
+// Precompute module-level import reachability and import-cycle membership in parallel once `ld_fixpoint` ends.
+ld_build_reach_cache :: proc() {
+	n := len(ld_modules)
+	if n <= 1 {
+		ld_reach_ready = false
+		return
+	}
+	words := (n + 63) / 64
+	adj_dyn := make([][dynamic]int, n, context.temp_allocator)
+	back_dyn := make([][dynamic]int, n, context.temp_allocator)
+	seen_edge := make(map[u64]struct{}, n * 4, context.temp_allocator)
+
+	for u in 0 ..< n {
+		for stmt in ld_modules[u].sites {
+			site := ld_sites[stmt]
+			for t in site.chain {
+				if t >= 0 && t < n && !ld_is_ancestor(t, u) {
+					key := u64(u) << 32 | u64(t)
+					if key not_in seen_edge {
+						seen_edge[key] = {}
+						append(&adj_dyn[u], t)
+					}
+					if t != u {
+						bkey := u64(t) << 32 | u64(u) | (u64(1) << 63)
+						if bkey not_in seen_edge {
+							seen_edge[bkey] = {}
+							append(&back_dyn[t], u)
+						}
+					}
+				}
+			}
+			for b in site.binds {
+				if b.target >= 0 && b.target < n && b.target != u {
+					bkey := u64(b.target) << 32 | u64(u) | (u64(1) << 63)
+					if bkey not_in seen_edge {
+						seen_edge[bkey] = {}
+						append(&back_dyn[b.target], u)
+					}
+				}
+			}
+		}
+	}
+	for _, site in ld_sites {
+		if site.func != 0 && site.mi >= 0 && site.mi < n {
+			for b in site.binds {
+				if b.target >= 0 && b.target < n && b.target != site.mi {
+					bkey := u64(b.target) << 32 | u64(site.mi) | (u64(1) << 63)
+					if bkey not_in seen_edge {
+						seen_edge[bkey] = {}
+						append(&back_dyn[b.target], site.mi)
+					}
+				}
+			}
+		}
+	}
+
+	adj := make([][]int, n, context.temp_allocator)
+	back := make([][]int, n, context.temp_allocator)
+	for i in 0 ..< n {
+		adj[i] = adj_dyn[i][:]
+		back[i] = back_dyn[i][:]
+	}
+
+	ld_reach_n = n
+	ld_reach_words = words
+	ld_reach_bits = make([]u64, n * words)
+	ld_cycle_flags = make([]bool, n)
+
+	ctx := Ld_Reach_Ctx {
+		n              = n,
+		words          = words,
+		adj            = adj,
+		back_importers = back,
+		bits           = ld_reach_bits,
+		cycle_flags    = ld_cycle_flags,
+	}
+	par_for(n, 16, 8, .Stage, &ctx, ld_reach_worker)
+	par_reset_stage()
+	ld_reach_ready = true
+}
+
 // Does module `mi` reach any module `u != mi` that imports from `mi` (including child modules importing from ancestor package `mi`)?
 ld_in_cycle :: proc(mi: int) -> bool {
+	if ld_reach_ready && mi >= 0 && mi < ld_reach_n {
+		return ld_cycle_flags[mi]
+	}
 	seen := make(map[int]bool, 8, context.temp_allocator)
 	ld_reaches(mi, -1, &seen)
 	for u in seen {
@@ -265,6 +401,9 @@ ld_call_node :: proc(pos: u32, name: u32) -> u32 {
 
 // Is `target` among the modules that `from` imports, directly or through the modules they import (module level imports only)?
 ld_reaches :: proc(from: int, target: int, seen: ^map[int]bool) -> bool {
+	if ld_reach_ready && target >= 0 && from >= 0 && from < ld_reach_n && target < ld_reach_n {
+		return (ld_reach_bits[from * ld_reach_words + (target >> 6)] & (u64(1) << u64(target & 63))) != 0
+	}
 	if from == target {
 		return true
 	}

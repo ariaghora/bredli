@@ -2579,6 +2579,9 @@ ld_load_guarded :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int
 		for k in drop_sites {
 			delete_key(&ld_sites, k)
 		}
+		if len(drop_sites) > 0 {
+			ld_sites_gen += 1
+		}
 		drop_gmods := make([dynamic]int, 0, 4, context.temp_allocator)
 		for k in ld_globals_mods {
 			if k >= saved_mods {
@@ -2629,6 +2632,37 @@ ld_ref_key :: proc(mi: int, name: u32) -> u64 {
 	return u64(mi) << 32 | u64(name)
 }
 
+Ld_Imp_Edge :: struct {
+	site_mi: int,
+	kind:    Ld_Bind_Kind,
+	attr:    u32,
+	name:    u32,
+}
+
+ld_sites_gen:           int
+ld_importers_gen:       int
+ld_importers_by_target: map[int][dynamic]Ld_Imp_Edge
+
+ld_ensure_importers :: proc() {
+	if ld_importers_gen == ld_sites_gen {
+		return
+	}
+	clear(&ld_importers_by_target)
+	for _, site in ld_sites {
+		for b in site.binds {
+			if b.kind != .Attr && b.kind != .Star {
+				continue
+			}
+			if b.target not_in ld_importers_by_target {
+				ld_importers_by_target[b.target] = make([dynamic]Ld_Imp_Edge, 0, 4)
+			}
+			edges := &ld_importers_by_target[b.target]
+			append(edges, Ld_Imp_Edge{site_mi = site.mi, kind = b.kind, attr = b.attr, name = b.name})
+		}
+	}
+	ld_importers_gen = ld_sites_gen
+}
+
 // Is the global `name` of module `mi` read as a plain name inside `mi`, or imported by name (`from mi import name`, `from mi import *`) into a
 // module that reads it? A plain name is qualified by its module: an unrelated global of the same name in another module (`coroutine` in
 // _collections_abc and types.coroutine) reaches nothing.
@@ -2639,15 +2673,15 @@ ld_mod_ref :: proc(mi: int, name: u32, depth: int) -> bool {
 	if depth >= 6 {
 		return false
 	}
-	for _, site in ld_sites {
-		for b in site.binds {
-			if b.target != mi {
-				continue
-			}
-			if b.kind == .Attr && b.attr == name && ld_mod_ref(site.mi, b.name, depth + 1) {
+	if depth == 0 {
+		ld_ensure_importers()
+	}
+	if edges, ok := ld_importers_by_target[mi]; ok {
+		for e in edges {
+			if e.kind == .Attr && e.attr == name && ld_mod_ref(e.site_mi, e.name, depth + 1) {
 				return true
 			}
-			if b.kind == .Star && ld_mod_ref(site.mi, name, depth + 1) {
+			if e.kind == .Star && ld_mod_ref(e.site_mi, name, depth + 1) {
 				return true
 			}
 		}
@@ -3523,6 +3557,7 @@ ld_resolve_site :: proc(ctx: Ld_Ctx, stmt: u32) {
 		return
 	}
 	ld_sites[stmt] = site
+	ld_sites_gen += 1
 	if ctx.func == 0 {
 		append(&ld_modules[ctx.mi].sites, stmt)
 	}
@@ -4468,9 +4503,85 @@ rw_mentions_name :: proc(ref: u32, name: u32) -> bool {
 	return false
 }
 
-// A class body function (p_rt_class) ends with `return {"name": __canopy_cbN_name, ...}`, one entry for every name its body binds somewhere. A branch
-// that the loader decided away (os.py: `if _exists("_clearenv"): def clear(self): ...`) binds nothing, so its entries are left out, as CPython's
-// class namespace has no such name.
+// Collect every Name id mentioned anywhere in `n` (matching `ck_mentions` + `rw_mentions_name` in one linear pass).
+rw_collect_mentioned_node :: proc(n: u32, seen: ^map[u32]struct{}) {
+	if n == 0 {
+		return
+	}
+	nd := nodes[n]
+	#partial switch nd.kind {
+	case .Name:
+		seen[nd.a] = {}
+	case .Func_Def, .Class_Def:
+		seen[nd.a] = {}
+	case .Return, .Unary, .Attribute, .Expr_Stmt:
+		rw_collect_mentioned_node(nd.a, seen)
+	case .Binary, .Bool_Op, .Subscript, .Aug_Assign, .Assert, .Walrus, .Raise:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_node(nd.b, seen)
+	case .If_Exp, .Slice:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_node(nd.b, seen)
+		rw_collect_mentioned_node(nd.c, seen)
+	case .Ann_Assign:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_node(nd.c, seen)
+	case .Lambda:
+		rw_collect_mentioned_node(nd.b, seen)
+	case .Compare:
+		rw_collect_mentioned_node(nd.a, seen)
+		ops := list_get(nd.b)
+		for i := 1; i < len(ops); i += 2 {
+			rw_collect_mentioned_node(ops[i], seen)
+		}
+	case .Call:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_list(nd.b, seen)
+		keywords := list_get(nd.c)
+		for i := 1; i < len(keywords); i += 2 {
+			rw_collect_mentioned_node(keywords[i], seen)
+		}
+	case .List_Display, .Tuple_Display, .Dict_Display, .Del:
+		rw_collect_mentioned_list(nd.a, seen)
+	case .Assign:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_node(nd.b, seen)
+		rw_collect_mentioned_list(nd.c, seen)
+	case .If:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_list(nd.b, seen)
+		rw_collect_mentioned_list(nd.c, seen)
+	case .While:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_list(nd.b, seen)
+	case .For:
+		rw_collect_mentioned_node(nd.a, seen)
+		rw_collect_mentioned_node(nd.b, seen)
+		rw_collect_mentioned_list(nd.c, seen)
+	case .Try:
+		for blk in ck_try_blocks(nd) {
+			rw_collect_mentioned_list(blk, seen)
+		}
+		for h in list_get(nd.b) {
+			rw_collect_mentioned_node(nodes[h].a, seen)
+		}
+	case .List_Comp, .Gen_Exp:
+		rw_collect_mentioned_node(nd.a, seen)
+		for clause in list_get(nd.b) {
+			cn := nodes[clause]
+			rw_collect_mentioned_node(cn.a, seen)
+			rw_collect_mentioned_node(cn.b, seen)
+			rw_collect_mentioned_list(cn.c, seen)
+		}
+	}
+}
+
+rw_collect_mentioned_list :: proc(ref: u32, seen: ^map[u32]struct{}) {
+	for item in list_get(ref) {
+		rw_collect_mentioned_node(item, seen)
+	}
+}
+
 rw_prune_class_dict :: proc(fn: u32) {
 	stmts := list_get(nodes[fn].c)
 	if len(stmts) == 0 || nodes[stmts[len(stmts) - 1]].kind != .Return {
@@ -4484,12 +4595,26 @@ rw_prune_class_dict :: proc(fn: u32) {
 	if len(head) < 2 || nodes[head[0]].kind != .Str_Lit || intern_get(nodes[head[0]].a) != "__module__" {
 		return
 	}
-	body := list_add(stmts[:len(stmts) - 1])
 	items := list_get(nodes[ret.a].a)
+	has_cb := false
+	for i := 0; i + 1 < len(items); i += 2 {
+		v := nodes[items[i + 1]]
+		if v.kind == .Name && strings.contains(intern_get(v.a), "__canopy_cb") {
+			has_cb = true
+			break
+		}
+	}
+	if !has_cb {
+		return
+	}
+	mentioned := make(map[u32]struct{}, len(items), context.temp_allocator)
+	for s in stmts[:len(stmts) - 1] {
+		rw_collect_mentioned_node(s, &mentioned)
+	}
 	kept := make([dynamic]u32, 0, len(items), context.temp_allocator)
 	for i := 0; i + 1 < len(items); i += 2 {
 		v := nodes[items[i + 1]]
-		if v.kind == .Name && strings.contains(intern_get(v.a), "__canopy_cb") && !rw_mentions_name(body, v.a) {
+		if v.kind == .Name && strings.contains(intern_get(v.a), "__canopy_cb") && v.a not_in mentioned {
 			continue
 		}
 		append(&kept, items[i], items[i + 1])
@@ -4553,6 +4678,17 @@ rw_module_value :: proc(n: u32, target: int) {
 
 // Emit `__canopy_modobj_<t> = None` and `def __canopy_getmod_<t>(): ...` for every pure-Python module used as a value.
 ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
+	top_func_state := make(map[u64]u8, len(ld_funcs), context.temp_allocator)
+	for f in ld_funcs {
+		if f.cls == 0 {
+			k := ld_ref_key(f.mi, f.name)
+			v := top_func_state[k] | 1
+			if f.scanned {
+				v |= 2
+			}
+			top_func_state[k] = v
+		}
+	}
 	for target in ld_mod_obj_targets {
 		rec := ld_modules[target]
 		pos := rec.base
@@ -4616,18 +4752,8 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 				continue
 			}
 			if ld_allows_c_fallback(target) && exp.kind == .Func {
-				in_funcs := false
-				is_scanned := false
-				for f in ld_funcs {
-					if f.mi == target && f.cls == 0 && f.name == nm {
-						in_funcs = true
-						if f.scanned {
-							is_scanned = true
-							break
-						}
-					}
-				}
-				if in_funcs && !is_scanned {
+				st := top_func_state[ld_ref_key(target, nm)]
+				if (st & 1) != 0 && (st & 2) == 0 {
 					continue
 				}
 			}
@@ -6064,6 +6190,10 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	clear(&ld_mod_obj_fn)
 	clear(&ld_display_names)
 	clear(&ld_sites)
+	ld_sites_gen += 1
+	ld_importers_gen = -1
+	clear(&ld_importers_by_target)
+	ld_reach_ready = false
 	clear(&ld_funcs)
 	clear(&ld_func_index)
 	clear(&ld_refs)
@@ -6102,6 +6232,7 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 	if len(ld_modules) > 1 {
 		ld_finalize_sources()
 	}
+	ld_build_reach_cache()
 	for mi in 0 ..< len(ld_modules) {
 		ld_collect_defs_module(mi)
 	}
