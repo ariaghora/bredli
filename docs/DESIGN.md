@@ -1741,6 +1741,7 @@ Tests: `tests/dynamic/mro_cache_invalidation.py` and `tests/dynamic/zipimport_pk
 
 ### Modular core runtime split & 8-byte NaN-boxed `rt_val` (Wave 1)
 
+<!-- dowel:claim key=wave1-modular-split-and-nanbox-rt-val kind=derived_fact supports=entity-ac6a5c4ac1fa9d4a,entity-c1c891aec29e4d10,entity-60cac84b27b6b82b,entity-c766fa749a46fa7d,entity-b0b13fef8c108279,entity-34c7aa4d79a1b0a4,entity-2a2cb164174d1e50 -->
 Core runtime `.inc` files are split into focused single-responsibility modules with zero link or binary-size overhead, and `rt_val` is represented as an 8-byte NaN-boxed value in plain portable ISO C11:
 
 * **Modular core runtime split (`runtime/rt_gc.c`, `runtime/rt_obj.c`, `src/cache.odin`):** `rt_gc.inc` is split into `rt_gc_alloc.inc` (BiBOP page layout, 3-pool allocator, large objects, write barriers), `rt_gc_mark.inc` (page-local FIFO marking, 15 exact `RT_GCK_*` tracers, conservative stack/root scanning), and `rt_gc_sweep.inc` (minor/major collection, sweep, weak hooks, `__del__` finalizers, `rt_gc_stats`). `rt_obj.inc` is split into `rt_name_cls.inc` (interned names, `rt_wk`, classes, MRO, descriptors/metaclasses), `rt_inst.inc` (instances, `ntab`/extra attrs, attribute lookup/store, globals), `rt_call.inc` (functions, closures, bound methods, call dispatch), and `rt_ic.inc` (4-way inline caches `rt_val_getattr_ic` / `rt_val_setattr_ic` / `rt_val_call_method_ic`).
