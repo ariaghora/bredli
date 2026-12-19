@@ -1989,70 +1989,87 @@ ld_declare_lib_func_globals :: proc(root: u32) {
 		}
 	}
 	collect_top(nodes[root].a, &top_def)
+	top_funcs := make(map[u32]bool, 16, context.temp_allocator)
+	for s in stmts {
+		if nodes[s].kind == .Func_Def {
+			top_funcs[nodes[s].a] = true
+		}
+	}
 	needed := make([dynamic]u32, 0, 8, context.temp_allocator)
 	seen := make(map[u32]bool, 8, context.temp_allocator)
-	scan_target :: proc(t: u32, top_def: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32) {
+	lift_funcs := make(map[u32]bool, 4, context.temp_allocator)
+	scan_target :: proc(t: u32, top_def: ^map[u32]bool, top_funcs: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32, lift_funcs: ^map[u32]bool) {
 		if t == 0 {
 			return
 		}
 		nd := nodes[t]
 		#partial switch nd.kind {
 		case .Name:
-			if .Global_Target in nd.flags && !top_def[nd.a] && !seen[nd.a] {
-				seen[nd.a] = true
-				append(needed, nd.a)
+			if .Global_Target in nd.flags {
+				if top_funcs[nd.a] {
+					lift_funcs[nd.a] = true
+				} else if !top_def[nd.a] && !seen[nd.a] {
+					seen[nd.a] = true
+					append(needed, nd.a)
+				}
 			}
 		case .Starred:
-			scan_target(nd.a, top_def, seen, needed)
+			scan_target(nd.a, top_def, top_funcs, seen, needed, lift_funcs)
 		case .Tuple_Display, .List_Display:
 			for item in list_get(nd.a) {
-				scan_target(item, top_def, seen, needed)
+				scan_target(item, top_def, top_funcs, seen, needed, lift_funcs)
 			}
 		}
 	}
-	scan_block :: proc(block: u32, top_def: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32) {
+	scan_block :: proc(block: u32, top_def: ^map[u32]bool, top_funcs: ^map[u32]bool, seen: ^map[u32]bool, needed: ^[dynamic]u32, lift_funcs: ^map[u32]bool) {
 		for s in list_get(block) {
 			nd := nodes[s]
 			#partial switch nd.kind {
 			case .Assign:
-				scan_target(nd.a, top_def, seen, needed)
+				scan_target(nd.a, top_def, top_funcs, seen, needed, lift_funcs)
 				for t in list_get(nd.c) {
-					scan_target(t, top_def, seen, needed)
+					scan_target(t, top_def, top_funcs, seen, needed, lift_funcs)
 				}
 			case .Ann_Assign, .Aug_Assign:
-				scan_target(nd.a, top_def, seen, needed)
+				scan_target(nd.a, top_def, top_funcs, seen, needed, lift_funcs)
 			case .Func_Def:
-				scan_block(nd.c, top_def, seen, needed)
+				scan_block(nd.c, top_def, top_funcs, seen, needed, lift_funcs)
 			case .Class_Def:
-				scan_block(nd.c, top_def, seen, needed)
+				scan_block(nd.c, top_def, top_funcs, seen, needed, lift_funcs)
 			case .If:
-				scan_block(nd.b, top_def, seen, needed)
-				scan_block(nd.c, top_def, seen, needed)
+				scan_block(nd.b, top_def, top_funcs, seen, needed, lift_funcs)
+				scan_block(nd.c, top_def, top_funcs, seen, needed, lift_funcs)
 			case .While:
-				scan_block(nd.b, top_def, seen, needed)
+				scan_block(nd.b, top_def, top_funcs, seen, needed, lift_funcs)
 			case .For:
-				scan_target(nd.a, top_def, seen, needed)
-				scan_block(nd.c, top_def, seen, needed)
-				scan_block(nd.d, top_def, seen, needed)
+				scan_target(nd.a, top_def, top_funcs, seen, needed, lift_funcs)
+				scan_block(nd.c, top_def, top_funcs, seen, needed, lift_funcs)
+				scan_block(nd.d, top_def, top_funcs, seen, needed, lift_funcs)
 			case .Try:
 				for blk in ck_try_blocks(nd) {
-					scan_block(blk, top_def, seen, needed)
+					scan_block(blk, top_def, top_funcs, seen, needed, lift_funcs)
 				}
 			}
 		}
 	}
-	scan_block(nodes[root].a, &top_def, &seen, &needed)
-	if len(needed) == 0 {
+	scan_block(nodes[root].a, &top_def, &top_funcs, &seen, &needed, &lift_funcs)
+	if len(needed) == 0 && len(lift_funcs) == 0 {
 		return
 	}
 	pos := nodes[root].pos
-	out := make([dynamic]u32, 0, len(stmts) + len(needed), context.temp_allocator)
+	out := make([dynamic]u32, 0, len(stmts) + len(needed) + len(lift_funcs), context.temp_allocator)
 	for nm in needed {
 		lhs := node_add(Node{kind = .Name, pos = pos, a = nm})
 		ann := node_add(Node{kind = .Name, pos = pos, a = intern("object")})
 		append(&out, node_add(Node{kind = .Ann_Assign, pos = pos, a = lhs, b = ann}))
 	}
 	for s in stmts {
+		if nodes[s].kind == .Func_Def && lift_funcs[nodes[s].a] {
+			assign := p_lift_def(s)
+			append(&out, s)
+			append(&out, assign)
+			continue
+		}
 		append(&out, s)
 	}
 	nodes[root].a = list_add(out[:])

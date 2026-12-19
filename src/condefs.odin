@@ -33,12 +33,9 @@ p_in_module_block :: proc() -> bool {
 	return !p_in_func && !p_in_class && p_depth != 0
 }
 
-// The parsed def goes to `out`: as it is, or lifted when it is inside a block of the module.
-p_emit_def :: proc(out: ^[dynamic]u32, def: u32) {
-	if !p_in_module_block() {
-		append(out, def)
-		return
-	}
+// Lift a module-level `def name(...)` into a hidden function plus `name = __canopy_closure(hidden, (), defaults, "name")`,
+// so `name` is an ordinary mutable module variable.
+p_lift_def :: proc(def: u32) -> u32 {
 	nd := nodes[def]
 	text := display_name(nd.a)
 	lifted := intern(fmt.tprintf("__canopy_cdef%d_%s", p_cdef_counter, text))
@@ -61,6 +58,16 @@ p_emit_def :: proc(out: ^[dynamic]u32, def: u32) {
 	plist := list_add(newparams[:])
 	nodes[def].a = lifted
 	nodes[def].b = plist
+	return assign
+}
+
+// The parsed def goes to `out`: as it is, or lifted when it is inside a block of the module.
+p_emit_def :: proc(out: ^[dynamic]u32, def: u32) {
+	if !p_in_module_block() {
+		append(out, def)
+		return
+	}
+	assign := p_lift_def(def)
 	append(&p_modhoist, def)
 	append(out, assign)
 }
