@@ -556,19 +556,7 @@ static void gc_drain_marks(void)
     }
 }
 
-/* Invoked through a volatile function pointer so -O2 cannot inline it or elide stack scanning. */
-static void gc_scan_stack_trampoline(uintptr_t base)
-{
-    volatile uintptr_t top_probe = 0;
-    uintptr_t top = (uintptr_t)&top_probe;
-    uintptr_t lo = top < base ? top : base;
-    uintptr_t hi = top < base ? base : top;
-    lo = (lo + sizeof(uintptr_t) - 1u) & ~(sizeof(uintptr_t) - 1u);
-    hi = hi & ~(sizeof(uintptr_t) - 1u);
-    if (hi > lo) gc_scan_range((const void *)lo, (size_t)(hi - lo));
-}
 
-static void (*volatile gc_scan_stack_fn)(uintptr_t) = gc_scan_stack_trampoline;
 
 static void gc_mark_runtime_roots(void)
 {
@@ -681,7 +669,7 @@ static void gc_drain_finalizers(void)
     gc_in_finalizer = 0;
 }
 
-static void gc_collect_internal(int scan_stack, int run_finalizers)
+static void gc_collect_body(int scan_stack, int run_finalizers, const void *regs_ptr, size_t regs_size)
 {
     if (gc_collecting) return;
     gc_collecting = 1;
@@ -690,12 +678,17 @@ static void gc_collect_internal(int scan_stack, int run_finalizers)
     gc_mark_overflow = 0;
     gc_mstack_len = 0;
 
-    /* Phase 1: mark from stack/registers and static/runtime roots */
-    if (scan_stack && rt_gc_stack_base) {
-        jmp_buf regs;
-        memset(&regs, 0, sizeof regs);
-        if (setjmp(regs) != 0) { gc_collecting = 0; return; }
-        gc_scan_stack_fn(rt_gc_stack_base);
+    /* Phase 1: mark from saved registers, caller stack (above regs), and static/runtime roots */
+    if (scan_stack && rt_gc_stack_base && regs_ptr) {
+        gc_scan_range(regs_ptr, regs_size);
+        uintptr_t base = rt_gc_stack_base;
+        uintptr_t rlo = (uintptr_t)regs_ptr;
+        uintptr_t rhi = rlo + regs_size;
+        uintptr_t lo = rlo < base ? rhi : base;
+        uintptr_t hi = rlo < base ? base : rlo;
+        lo = (lo + sizeof(uintptr_t) - 1u) & ~(sizeof(uintptr_t) - 1u);
+        hi = hi & ~(sizeof(uintptr_t) - 1u);
+        if (hi > lo) gc_scan_range((const void *)lo, (size_t)(hi - lo));
     }
     gc_mark_runtime_roots();
     gc_drain_marks();
@@ -799,6 +792,27 @@ static void gc_collect_internal(int scan_stack, int run_finalizers)
     /* Phase 5: run queued finalizers outside the collecting lock */
     if (run_finalizers) gc_drain_finalizers();
 }
+
+static void (*volatile gc_collect_body_fn)(int, int, const void *, size_t) = gc_collect_body;
+
+/* Invoked through a volatile function pointer so -O2 cannot inline it into callers.
+ * Its tiny frame captures all live callee-saved registers into `regs`, and `gc_collect_body`
+ * scans `regs` plus only the caller stack above `regs` — never dead scratch slots inside
+ * `gc_collect_body` itself. */
+static void gc_collect_entry(int scan_stack, int run_finalizers)
+{
+    if (gc_collecting) return;
+    if (scan_stack && rt_gc_stack_base) {
+        jmp_buf regs;
+        memset(&regs, 0, sizeof regs);
+        if (setjmp(regs) != 0) return;
+        gc_collect_body_fn(1, run_finalizers, &regs, sizeof regs);
+    } else {
+        gc_collect_body_fn(0, run_finalizers, NULL, 0);
+    }
+}
+
+static void (*volatile gc_collect_internal)(int, int) = gc_collect_entry;
 
 void rt_gc_collect(void)
 {
