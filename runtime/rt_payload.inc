@@ -239,8 +239,7 @@ static rt_val pl_meth_thunk(rt_val *a, int64_t n)
 
 static rt_val pl_method_func(const rt_name *n)
 {
-    rt_func *f = rt_alloc(sizeof *f);
-    memset(f, 0, sizeof *f);
+    rt_func *f = rt_alloc_kind(sizeof *f, RT_GCK_FUNC);
     f->fn = pl_meth_thunk;
     f->name = n->s.p;
     f->nparams = -1;

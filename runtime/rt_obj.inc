@@ -593,7 +593,7 @@ static void field_set_present(rt_obj *o, const rt_field *f, uint8_t flag) { if (
 rt_func *rt_func_new_pn(rt_val (*fn)(rt_val *args, int64_t nargs), const char *name, int64_t nparams, int64_t ndefaults, rt_val *defaults,
                         const char *const *pnames)
 {
-    rt_func *f = rt_alloc(sizeof *f);
+    rt_func *f = rt_alloc_kind(sizeof *f, RT_GCK_FUNC);
     f->fn = fn;
     f->name = name;
     f->nparams = nparams;

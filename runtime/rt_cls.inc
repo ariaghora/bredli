@@ -275,10 +275,10 @@ static rt_val cls_new(rt_class *meta, rt_val name, rt_val bases, rt_val ns, cons
         }
     }
     rt_dict *d = ns.v.d;
-    ntab *nt = rt_alloc(sizeof *nt);                     /* the namespace of the class is a dict: C.__dict__ is that dict, read only (rt_dict.proxy) */
-    memset(nt, 0, sizeof *nt);
+    ntab *nt = rt_alloc_kind(sizeof *nt, RT_GCK_NTAB);   /* the namespace of the class is a dict: C.__dict__ is that dict, read only (rt_dict.proxy) */
     nt->dict = rt_dict_new();
     nt->dict->proxy = 1;
+    rt_gc_wb(nt);
     c->extra = nt;
     for (int64_t i = 0; i < d->nent; i++) {
         const rt_dict_entry *e = &d->ent[i];
