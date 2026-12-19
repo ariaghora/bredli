@@ -46,7 +46,7 @@ print("cached_prop:", ch.computed, ch.computed)
 
 
 class CallableBox:
-    def __call__(self, a: int, b: str = "ok") -> str:
+    def __call__(self, a, b="ok"):
         return f"{a}:{b}"
 
 

@@ -361,6 +361,7 @@ bool mro_method(rt_class *c, const rt_name *n, rt_val *fn);
 rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs);
 rt_val rt_call_special_kw(rt_val o, rt_class *c, rt_val fn, rt_val *args, int64_t nargs, const char *const *kn, rt_val *kv, int64_t nkw);
 extern rt_class rt_type_getset_descriptor, rt_type_member_descriptor;
+extern rt_func func_fn_get;
 rt_val class_construct(rt_class *c, rt_val *args, int64_t nargs);
 rt_val class_construct_plain(rt_class *c, rt_val *args, int64_t nargs);
 bool obj_dunder(rt_val o, const char *name, rt_val *args, int64_t nargs, rt_val *out);

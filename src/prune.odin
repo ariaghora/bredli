@@ -1411,6 +1411,17 @@ pr_scan_call :: proc(st: ^Prune_State, nd: Node) {
 		pr_mark_global_attr(st, st.close_id)
 	case .Eval, .Exec:
 		pr_mark_all_reflection(st)
+	case .Misc_Fn:
+		if nodes[nd.a].kind == .Name && intern_get(nodes[nd.a].a) == "dir" {
+			args := list_get(nd.b)
+			if len(args) == 1 {
+				if cid, ok := pr_node_static_cls_cid(args[0]); ok {
+					pr_mark_cls_all_slots(st, cid)
+				} else if pr_may_be_user_obj(nodes[args[0]].type) {
+					pr_mark_all_reflection(st)
+				}
+			}
+		}
 	}
 	// 11. All other builtins (len, isinstance, sorted, closure, etc.)
 	pr_scan_call_args_typed(st, nd, nil, 0)

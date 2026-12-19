@@ -636,6 +636,9 @@ rt_val cls_dict_snapshot(rt_class *c)
                  rt_val_func(rt_func_new(cls_type_get_dict, "type.__dict__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__dict__"), dd);
     }
+    if (c == &rt_type_function && !ntab_find(t, cls_nm("__get__"))) {
+        rt_dict_set(d, cstr_val("__get__"), rt_val_func(&func_fn_get));
+    }
     if (!ntab_find(t, n_doc)) rt_dict_set(d, rt_val_str(n_doc->s), rt_val_none());
     return dv;
 }
@@ -710,6 +713,7 @@ static bool cls_super_fallback(rt_val self, const rt_name *n, rt_val *args, int6
         case RT_WK_DELATTR: if (nargs == 1) { rt_raw_delattr(self, ond_attr_name(args[0])); *out = rt_val_none(); return true; } return false;
         case RT_WK_GETATTRIBUTE: if (nargs == 1) { *out = rt_raw_getattr(self, ond_attr_name(args[0])); return true; } return false;
         case RT_WK_INIT: *out = rt_val_none(); return true;
+        case RT_WK_DIR: if (nargs == 0) { *out = rt_dir_default(self); return true; } return false;
         case RT_WK_EQ: if (nargs == 1) { *out = rt_val_is(self, args[0]) ? rt_val_bool(1) : rt_not_implemented(); return true; } return false;
         case RT_WK_HASH:
             if (nargs == 0) {

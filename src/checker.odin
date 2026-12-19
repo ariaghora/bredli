@@ -1336,6 +1336,7 @@ CK_NEW_BUILTINS := [?]struct {
 	{"__canopy_mkmod", .Mod_New},
 	{"__canopy_set_names", .Cls_Set_Names},
 	{"__canopy_mod_set", .Mod_Set},
+	{"__canopy_import", .Dunder_Import},
 	{"aiter", .Aiter},
 	{"anext", .Anext},
 }

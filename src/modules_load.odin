@@ -2295,7 +2295,7 @@ ld_expand_importlib_init :: proc(root: u32) {
 			res_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap")}), b = intern("_resolve_name")}), b = list_add([]u32{name_tail, node_add(Node{kind = .Name, pos = pos, a = intern("package")}), node_add(Node{kind = .Name, pos = pos, a = intern("level")})})})
 			abs_expr := node_add(Node{kind = .If_Exp, pos = pos, a = lvl_gt0, b = res_call, c = node_add(Node{kind = .Name, pos = pos, a = intern("name")})})
 			fl_tup := node_add(Node{kind = .Tuple_Display, pos = pos, a = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern("_")})})})
-			imp_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__import__")}), b = list_add([]u32{abs_expr, node_add(Node{kind = .None_Lit, pos = pos}), node_add(Node{kind = .None_Lit, pos = pos}), fl_tup, node_add(Node{kind = .Int_Lit, pos = pos, a = 0})})})
+			imp_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__canopy_import")}), b = list_add([]u32{abs_expr, node_add(Node{kind = .None_Lit, pos = pos}), node_add(Node{kind = .None_Lit, pos = pos}), fl_tup, node_add(Node{kind = .Int_Lit, pos = pos, a = 0})})})
 			inner_handler := node_add(Node{kind = .Except_Handler, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("ModuleNotFoundError")}), c = list_add([]u32{node_add(Node{kind = .Pass, pos = pos})})})
 			inner_try := node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{node_add(Node{kind = .Return, pos = pos, a = imp_call})}), b = list_add([]u32{inner_handler})})
 			if_fb := node_add(Node{kind = .If, pos = pos, a = no_hooks, b = list_add([]u32{inner_try})})
@@ -4612,6 +4612,9 @@ ld_emit_mod_objs :: proc(out: ^[dynamic]u32) {
 			if !found || exp.mangled == 0 {
 				continue
 			}
+			if ld_in_lib(rec.path) && !ld_mod_ref(target, nm, 0) && !ld_attr_refs[nm] {
+				continue
+			}
 			if ld_allows_c_fallback(target) && exp.kind == .Func {
 				in_funcs := false
 				is_scanned := false
@@ -6138,14 +6141,6 @@ load_user_modules_and_flatten :: proc(input_path: string, extra_paths: []string 
 
 ld_mark_eval_mod_objs :: proc() {
 	has_dyn_imp := ld_refs[intern("__import__")] || ld_refs[intern("import_module")]
-	if !has_dyn_imp {
-		for mi in 1 ..< len(ld_modules) {
-			if ld_modules[mi].name_text == "importlib" {
-				has_dyn_imp = true
-				break
-			}
-		}
-	}
 	if !ld_refs[intern("eval")] && !ld_refs[intern("exec")] && !has_dyn_imp {
 		return
 	}

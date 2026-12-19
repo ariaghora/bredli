@@ -1125,7 +1125,7 @@ static rt_val func_dunder_get(rt_val *a, int64_t n)
     if (a[1].tag == RT_T_NONE) return a[0];
     return rt_bound_new(a[1], a[0]);
 }
-static rt_func func_fn_get = { .fn = func_dunder_get, .name = "function.__get__", .nparams = -1 };
+rt_func func_fn_get = { .fn = func_dunder_get, .name = "function.__get__", .nparams = -1 };
 
 static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
 {
