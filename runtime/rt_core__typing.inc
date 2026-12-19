@@ -1733,7 +1733,8 @@ static void typ_init_classes(void)
         static const char *const fref_slot_names[] = {
             "__forward_is_argument__", "__forward_is_class__", "__forward_module__", "__weakref__",
             "__arg__", "__globals__", "__extra_names__", "__code__", "__ast_node__", "__cell__",
-            "__owner__", "__stringifier_dict__", "__resolved_str_cache__",
+            "__owner__", "__stringifier_dict__", "__resolved_str_cache__", "__forward_arg__",
+            "__forward_evaluated__", "__forward_value__",
         };
         rt_tuple *st = rt_tuple_new((int64_t)(sizeof fref_slot_names / sizeof fref_slot_names[0]));
         for (size_t i = 0; i < sizeof fref_slot_names / sizeof fref_slot_names[0]; i++)
