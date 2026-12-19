@@ -5061,7 +5061,13 @@ ck_identity_object_name :: proc(n: u32) -> bool {
 		if rtc_targets[nd.a] {
 			return true
 		}
-		found := ck_lookup(nd.a, nd.pos)
+		found, ok := ck_lookup_opt(nd.a, ld_pos_is_lib_or_tp(nd.pos))
+		if !ok {
+			if ld_pos_is_lib_or_tp(nd.pos) {
+				return false
+			}
+			found = ck_lookup(nd.a, nd.pos)
+		}
 		return symbols[found].kind == .Func || symbols[found].kind == .Class
 	case .Call:
 		// type(x), or a call of a class: a class object, or an instance
@@ -6568,7 +6574,13 @@ ck_name_class :: proc(n: u32) -> (cid: int, sym: u32) {
 	if nd.kind != .Name {
 		return -1, 0
 	}
-	found := ck_lookup(nd.a, nd.pos)
+	found, ok := ck_lookup_opt(nd.a, ld_pos_is_lib_or_tp(nd.pos))
+	if !ok {
+		if ld_pos_is_lib_or_tp(nd.pos) {
+			return -1, 0
+		}
+		found = ck_lookup(nd.a, nd.pos)
+	}
 	if symbols[found].kind != .Class {
 		return -1, 0
 	}
@@ -6864,7 +6876,13 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 		}
 		return ck_class_attr(n, cid, csym, mode)
 	}
-	if nodes[nd.a].kind == .Name && symbols[ck_lookup(nodes[nd.a].a, nodes[nd.a].pos)].kind == .Func {
+	if nodes[nd.a].kind == .Name {
+		fn_sym, fn_ok := ck_lookup_opt(nodes[nd.a].a, ld_pos_is_lib_or_tp(nodes[nd.a].pos))
+		if !fn_ok && !ld_pos_is_lib_or_tp(nodes[nd.a].pos) {
+			fn_sym = ck_lookup(nodes[nd.a].a, nodes[nd.a].pos)
+			fn_ok = true
+		}
+		if fn_ok && symbols[fn_sym].kind == .Func {
 		// posixpath.py: `splitext.__doc__ = genericpath._splitext.__doc__`; a function keeps the attributes set on it in a table (func_attrs)
 		if ld_pos_is_lib_or_tp(nd.pos) {
 			nodes[n].d = ATTR_DYNAMIC
@@ -6872,6 +6890,7 @@ ck_attr_access :: proc(n: u32, mode: Ck_Attr_Mode) -> Type_Id {
 			return TY_VALUE
 		}
 		fatal(nd.pos, "attributes of functions are not supported: '%s.%s' (a function cannot have attributes)", intern_get(nodes[nd.a].a), text)
+		}
 	}
 	ot := ck_expr(nd.a, false)
 	if text == "__class__" && mode == .Load && (ot == TY_INVALID || types[ot].kind != .Instance) {
