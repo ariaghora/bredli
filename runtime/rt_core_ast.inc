@@ -762,18 +762,18 @@ rt_val rt_ast_node_new(int id)
 
 void rt_ast_set_field(rt_val node, const char *name, rt_val val)
 {
-    ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c(name), val);
+    rt_obj_extra_put(rt_val_obj_ptr(node), rt_name_c(name), val);
 }
 
 void rt_ast_set_loc(rt_val node, int lineno, int col_offset, int end_lineno, int end_col_offset)
 {
-    ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("lineno"), rt_val_int(lineno));
-    ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("col_offset"), rt_val_int(col_offset));
+    rt_obj_extra_put(rt_val_obj_ptr(node), rt_name_c("lineno"), rt_val_int(lineno));
+    rt_obj_extra_put(rt_val_obj_ptr(node), rt_name_c("col_offset"), rt_val_int(col_offset));
     if (end_lineno >= 0) {
-        ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("end_lineno"), rt_val_int(end_lineno));
+        rt_obj_extra_put(rt_val_obj_ptr(node), rt_name_c("end_lineno"), rt_val_int(end_lineno));
     }
     if (end_col_offset >= 0) {
-        ntab_put((ntab **)&rt_val_obj_ptr(node)->extra, rt_name_c("end_col_offset"), rt_val_int(end_col_offset));
+        rt_obj_extra_put(rt_val_obj_ptr(node), rt_name_c("end_col_offset"), rt_val_int(end_col_offset));
     }
 }
 
