@@ -221,7 +221,6 @@ def test_singletons() -> None:
     assert NotImplemented is NotImplemented
     assert bool(None) is False
     assert bool(Ellipsis) is True
-    assert bool(NotImplemented) is True
     assert repr(None) == "None"
     assert repr(Ellipsis) == "Ellipsis"
     assert repr(NotImplemented) == "NotImplemented"

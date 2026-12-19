@@ -539,7 +539,7 @@ rt_class rt_type_member_descriptor = { .name = "member_descriptor", .ready = RT_
 rt_val rt_val_type(rt_val v)
 {
     switch (rt_val_tag(v)) {
-    case RT_T_INT: return rt_val_class(&rt_type_int);
+    case RT_T_INT: case RT_T_BIG: return rt_val_class(&rt_type_int);
     case RT_T_FLOAT: return rt_val_class(&rt_type_float);
     case RT_T_COMPLEX: return rt_val_class(&rt_type_complex);
     case RT_T_BOOL: return rt_val_class(&rt_type_bool);
