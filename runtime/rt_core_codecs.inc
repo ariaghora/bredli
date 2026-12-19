@@ -62,6 +62,51 @@ static rt_val codecs_unregister(rt_val *a, int64_t n)
 
 static rt_func cf_encode;
 static rt_func cf_decode;
+static rt_val codecs_encode_one(const char *enc, rt_val *a, int64_t n);
+static rt_val codecs_decode_one(const char *enc, rt_val *a, int64_t n);
+
+static rt_val codecs_ci_encode(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_STR) rt_fail("TypeError", "CodecInfo.encode() missing codec name");
+    return codecs_encode_one(a[0].v.s->p, a + 1, n - 1);
+}
+
+static rt_val codecs_ci_decode(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_STR) rt_fail("TypeError", "CodecInfo.decode() missing codec name");
+    return codecs_decode_one(a[0].v.s->p, a + 1, n - 1);
+}
+
+static rt_func cf_ci_encode = { .fn = codecs_ci_encode, .name = "encode", .nparams = -1 };
+static rt_func cf_ci_decode = { .fn = codecs_ci_decode, .name = "decode", .nparams = -1 };
+
+static rt_class *const codecs_info_bases[1] = { &rt_type_tuple };
+static rt_class codecs_info_class;
+static int codecs_info_inited;
+
+static rt_val codecs_ci_repr(rt_val *a, int64_t n)
+{
+    if (n < 1 || a[0].tag != RT_T_OBJ || !rt_class_is_subclass(a[0].v.o->cls, &codecs_info_class))
+        rt_fail("TypeError", "descriptor '__repr__' requires a 'CodecInfo' object");
+    rt_val nm = rt_val_getattr_default(a[0], rt_name_c("name"), cstr_val("?"));
+    const char *ns = (nm.tag == RT_T_STR) ? nm.v.s->p : "?";
+    char buf[160];
+    int len = snprintf(buf, sizeof buf, "<codecs.CodecInfo object for encoding %s at %p>", ns, (void *)a[0].v.o);
+    return rt_val_str(make_str(buf, (size_t)len));
+}
+
+static rt_func cf_ci_repr = { .fn = codecs_ci_repr, .name = "CodecInfo.__repr__", .nparams = -1 };
+static rt_slot codecs_info_slots[] = {
+    { "__repr__", { RT_T_FUNC, { .fn = &cf_ci_repr } }, 1, 0, NULL },
+};
+static rt_class codecs_info_class = {
+    .name = "CodecInfo",
+    .slots = codecs_info_slots,
+    .nslots = 1,
+    .size = sizeof(rt_pobj),
+    .bases = codecs_info_bases,
+    .nbases = 1,
+};
 
 static rt_val codecs_lookup(rt_val *a, int64_t n)
 {
@@ -84,12 +129,26 @@ static rt_val codecs_lookup(rt_val *a, int64_t n)
     int ckind = 0, carg = 0;
     const char *cname = NULL;
     if (rt_codec_lookup(low.v.s->p, &ckind, &carg, &cname)) {
-        rt_tuple *ci = rt_tuple_new(4);
-        ci->items[0] = rt_val_func(&cf_encode);
-        ci->items[1] = rt_val_func(&cf_decode);
-        ci->items[2] = rt_val_none();
-        ci->items[3] = rt_val_none();
-        return rt_val_tuple(ci);
+        rt_cls_enable();
+        if (!codecs_info_inited) {
+            codecs_info_inited = 1;
+            rt_class_init(&codecs_info_class);
+        }
+        rt_val enc_name = cstr_val(cname);
+        rt_val enc_fn = rt_bound_new(enc_name, rt_val_func(&cf_ci_encode));
+        rt_val dec_fn = rt_bound_new(enc_name, rt_val_func(&cf_ci_decode));
+        rt_val vals[4] = { enc_fn, dec_fn, rt_val_none(), rt_val_none() };
+        rt_pobj *po = (rt_pobj *)rt_obj_new(&codecs_info_class, sizeof(rt_pobj));
+        po->payload = rt_val_tuple(rt_tuple_from(4, vals));
+        nm_set(&po->hdr, "name", enc_name);
+        nm_set(&po->hdr, "encode", enc_fn);
+        nm_set(&po->hdr, "decode", dec_fn);
+        nm_set(&po->hdr, "streamreader", rt_val_none());
+        nm_set(&po->hdr, "streamwriter", rt_val_none());
+        nm_set(&po->hdr, "incrementalencoder", rt_val_none());
+        nm_set(&po->hdr, "incrementaldecoder", rt_val_none());
+        nm_set(&po->hdr, "_is_text_encoding", rt_val_bool(ckind != 9));
+        return rt_val_obj(&po->hdr);
     }
     rt_fail_fmt("LookupError", "unknown encoding: %s", a[0].v.s->p);
 }
