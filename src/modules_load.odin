@@ -6032,7 +6032,10 @@ ld_mark_eval_mod_objs :: proc() {
 		}
 	}
 	for mi in 1 ..< len(ld_modules) {
-		if ld_modules[mi].parent == -1 || wanted[ld_modules[mi].name_text] || (has_dyn_imp && ld_modules[mi].parent >= 0 && ld_modules[ld_modules[mi].parent].self_replaced) {
+		if ld_modules[mi].self_replaced {
+			continue
+		}
+		if has_dyn_imp || ld_modules[mi].parent == -1 || wanted[ld_modules[mi].name_text] {
 			ld_modules[mi].sync_mod_obj = true
 		}
 	}
