@@ -175,3 +175,168 @@ const char *sg_fallback_suffix(const char *msg, char *buf, size_t cap)
     else if (sg_twin()) snprintf(buf, cap, ". Did you mean to use a '%s' object?", sg_twin());
     return buf;
 }
+
+/* ---------- 1-argument dir(obj) ---------- */
+
+typedef struct {
+    rt_str *items;
+    int64_t len;
+    int64_t cap;
+} dir_buf;
+
+static void dir_push_str(dir_buf *b, rt_str s)
+{
+    if (b->len >= b->cap) {
+        int64_t ncap = b->cap ? b->cap * 2 : 64;
+        rt_str *ni = rt_alloc((size_t)ncap * sizeof *ni);
+        if (b->len > 0) memcpy(ni, b->items, (size_t)b->len * sizeof *ni);
+        b->items = ni;
+        b->cap = ncap;
+    }
+    b->items[b->len++] = s;
+}
+
+static void dir_push_cstr(dir_buf *b, const char *s)
+{
+    if (!s) return;
+    dir_push_str(b, make_str(s, strlen(s)));
+}
+
+static bool dir_add_table(dir_buf *b, const char *kind)
+{
+    if (!kind) return false;
+    for (size_t i = 0; i < sizeof dn_types / sizeof dn_types[0]; i++) {
+        if (strcmp(dn_types[i].type, kind) != 0) continue;
+        for (const char *const *p = dn_types[i].names; *p; p++) dir_push_cstr(b, *p);
+        return true;
+    }
+    return false;
+}
+
+static void dir_add_ntab(dir_buf *b, const ntab *t)
+{
+    if (!t) return;
+    if (t->dict) {
+        for (int64_t i = 0; i < t->dict->nent; i++) {
+            const rt_val k = t->dict->ent[i].key;
+            if (k.tag == RT_T_STR) dir_push_str(b, *k.v.s);
+        }
+        return;
+    }
+    for (int64_t i = 0; i < t->cap; i++) {
+        const rt_name *nm = t->ent[i].name;
+        if (nm && nm != &ntab_tomb) dir_push_str(b, nm->s);
+    }
+}
+
+static int dir_str_cmp(const void *x, const void *y)
+{
+    const rt_str *a = (const rt_str *)x, *b = (const rt_str *)y;
+    int64_t m = a->len < b->len ? a->len : b->len;
+    int c = m ? memcmp(a->p, b->p, (size_t)m) : 0;
+    return c ? c : (a->len < b->len ? -1 : a->len > b->len ? 1 : 0);
+}
+
+static rt_val dir_finish(dir_buf *b)
+{
+    if (b->len > 1) qsort(b->items, (size_t)b->len, sizeof *b->items, dir_str_cmp);
+    rt_list *l = rt_list_new();
+    for (int64_t i = 0; i < b->len; i++) {
+        if (i > 0 && b->items[i].len == b->items[i - 1].len &&
+            (b->items[i].len == 0 || memcmp(b->items[i].p, b->items[i - 1].p, (size_t)b->items[i].len) == 0))
+            continue;
+        rt_list_append(l, rt_val_str(b->items[i]));
+    }
+    return rt_val_list(l);
+}
+
+static rt_val dir_from_iterable(rt_val it_val)
+{
+    rt_iter it = rt_val_iter(it_val);
+    rt_list *l = rt_list_new();
+    rt_val v;
+    while (rt_iter_next(&it, &v)) rt_list_append(l, v);
+    if (l->len > 1) rt_list_sort_kw(l, rt_val_none(), rt_val_bool(0));
+    return rt_val_list(l);
+}
+
+static void dir_add_class_mro(dir_buf *b, rt_class *c, bool is_inst)
+{
+    class_ready(c);
+    if (c->is_exc) {
+        dir_add_table(b, is_inst ? "exc_inst" : "exc_cls");
+    } else {
+        bool matched = false;
+        if (!is_inst && (c->ready & RT_CLS_BUILTIN)) matched = dir_add_table(b, c->name);
+        if (!matched) dir_add_table(b, is_inst ? "object_inst" : "object_cls");
+    }
+    for (int32_t k = 0; k < c->nmro; k++) {
+        rt_class *m = c->mro[k];
+        if (m->ready & RT_CLS_BUILTIN) dir_add_table(b, m->name);
+        for (int32_t i = 0; i < m->nslots; i++) if (m->slots[i].set) dir_push_cstr(b, m->slots[i].name);
+        for (int32_t i = 0; i < m->ncattrs; i++) if (m->cattrs[i].present) dir_push_cstr(b, m->cattrs[i].name);
+        dir_add_ntab(b, (const ntab *)m->extra);
+    }
+}
+
+rt_val rt_dir_default(rt_val x)
+{
+    dir_buf b = { NULL, 0, 0 };
+    if (x.tag == RT_T_OBJ) {
+        rt_class *c = x.v.o->cls;
+        if (rt_class_is_subclass(c, &rt_native_module_class)) {
+            dir_add_ntab(&b, (const ntab *)x.v.o->extra);
+            return dir_finish(&b);
+        }
+        dir_add_class_mro(&b, c, true);
+        for (int32_t k = 0; k < c->nmro; k++) {
+            rt_class *m = c->mro[k];
+            for (int32_t i = 0; i < m->nfields; i++)
+                if (field_present(x.v.o, &m->fields[i])) dir_push_cstr(&b, m->fields[i].name);
+        }
+        dir_add_ntab(&b, (const ntab *)x.v.o->extra);
+        return dir_finish(&b);
+    }
+    if (x.tag == RT_T_CLASS) {
+        dir_add_class_mro(&b, x.v.c, false);
+        return dir_finish(&b);
+    }
+    if (!dir_add_table(&b, tag_name(x))) {
+        dir_add_table(&b, "object_inst");
+        if (x.tag == RT_T_FUNC) {
+            static const char *const fn_attrs[] = {
+                "__annotations__", "__call__", "__closure__", "__code__", "__defaults__", "__dict__",
+                "__doc__", "__globals__", "__kwdefaults__", "__module__", "__name__", "__qualname__", NULL
+            };
+            for (const char *const *p = fn_attrs; *p; p++) dir_push_cstr(&b, *p);
+            ntab **ft = func_attrs(x.v.fn, false);
+            if (ft && *ft) dir_add_ntab(&b, *ft);
+        } else if (x.tag == RT_T_BOUND) {
+            static const char *const bm_attrs[] = { "__call__", "__func__", "__self__", NULL };
+            for (const char *const *p = bm_attrs; *p; p++) dir_push_cstr(&b, *p);
+        } else if (x.tag == RT_T_MEMVIEW) {
+            static const char *const mv_attrs[] = {
+                "c_contiguous", "cast", "contiguous", "f_contiguous", "format", "hex", "itemsize",
+                "nbytes", "ndim", "obj", "readonly", "release", "shape", "strides", "suboffsets",
+                "tobytes", "tolist", "toreadonly", NULL
+            };
+            for (const char *const *p = mv_attrs; *p; p++) dir_push_cstr(&b, *p);
+        }
+    }
+    return dir_finish(&b);
+}
+
+rt_val rt_dir_val(rt_val x)
+{
+    rt_val res;
+    if (obj_dunder(x, "__dir__", NULL, 0, &res)) return dir_from_iterable(res);
+    if (x.tag == RT_T_OBJ && rt_class_is_subclass(x.v.o->cls, &rt_native_module_class)) {
+        rt_val dflt = { RT_T_DUMMY, { 0 } };
+        rt_val mfn = rt_val_getattr_default(x, rt_name_c("__dir__"), dflt);
+        if (mfn.tag != RT_T_DUMMY) {
+            res = rt_val_call(mfn, NULL, 0);
+            return dir_from_iterable(res);
+        }
+    }
+    return rt_dir_default(x);
+}

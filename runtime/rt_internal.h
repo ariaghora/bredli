@@ -364,6 +364,8 @@ rt_val obj_call_method(rt_val recv, const char *name, rt_val *args, int64_t narg
 void sg_note(rt_val e, const char *msg);
 const char *sg_suffix(rt_val exc, char *buf, size_t cap);
 const char *sg_fallback_suffix(const char *msg, char *buf, size_t cap);
+rt_val rt_dir_default(rt_val x);
+rt_val rt_dir_val(rt_val x);
 void descr_init(void);
 rt_val descr_get(rt_val d, rt_val inst, bool has_inst, rt_class *owner);
 int descr_kind(rt_val v);

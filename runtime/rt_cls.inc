@@ -783,7 +783,7 @@ static rt_val ond_getattribute(rt_val *a, int64_t n) { ond_argc(n, 1); return rt
 static rt_val ond_subclasshook(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); return rt_not_implemented(); }
 static rt_val ond_reduce(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); rt_fail("TypeError", "object.__reduce__() is not implemented"); }
 static rt_val ond_reduce_ex(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); rt_fail("TypeError", "object.__reduce_ex__() is not implemented"); }
-static rt_val ond_dir(rt_val *a, int64_t n) { ond_argc(n, 0); return rt_f3_dir(a, 1); }
+static rt_val ond_dir(rt_val *a, int64_t n) { ond_argc(n, 0); return rt_dir_default(a[0]); }
 static rt_val ond_getstate(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); return rt_val_none(); }
 static rt_val ond_sizeof(rt_val *a, int64_t n) { (void)a; ond_argc(n, 0); return rt_val_int(32); }
 static rt_func ond_f_eq = { .fn = ond_eq, .name = "object.__eq__", .nparams = -1 };

@@ -64,9 +64,7 @@ ck_misc_builtin :: proc(nd: Node, name: string) -> Type_Id {
 			}
 			return TY_LIST
 		}
-		if ck_expr(args[0], false) != TY_VALUE && !ld_pos_is_lib_or_tp(nd.pos) {
-			fatal(nd.pos, "the builtin 'dir' is only supported for a value of unknown type (a module): the attributes of an instance, a class or a builtin value are not listed")
-		}
+		ck_expr(args[0], false)
 		return TY_LIST
 	case "divmod":
 		args := ck_args(nd, name, 2, 2)
