@@ -7844,7 +7844,13 @@ ck_isa_static_name :: proc(m: u32) -> bool {
 	if class_id, _ := ck_name_class(m); class_id >= 0 {
 		return true
 	}
-	sym := ck_lookup(mn.a, mn.pos)
+	sym, found := ck_lookup_opt(mn.a, ld_pos_is_lib_or_tp(mn.pos))
+	if !found {
+		if ld_pos_is_lib_or_tp(mn.pos) {
+			return false
+		}
+		sym = ck_lookup(mn.a, mn.pos)
+	}
 	return symbols[sym].kind == .Builtin && symbols[sym].builtin == .Exc_Class
 }
 
