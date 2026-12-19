@@ -2273,6 +2273,8 @@ static rt_slot code_slots[] = {
     { "replace", { RT_T_FUNC, { .fn = &rt_code_fn_replace } }, 1, 0, NULL },
 };
 rt_class rt_type_code = { .name = "code", .slots = code_slots, .nslots = 1, .ready = RT_CLS_BUILTIN };
+rt_class rt_type_getset_descriptor = { .name = "getset_descriptor", .ready = RT_CLS_BUILTIN };
+rt_class rt_type_member_descriptor = { .name = "member_descriptor", .ready = RT_CLS_BUILTIN };
 
 rt_val rt_val_type(rt_val v)
 {

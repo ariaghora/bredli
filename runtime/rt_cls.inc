@@ -54,8 +54,6 @@ static bool cls_unusable_base(rt_class *b)
  * for each name of `__slots__`. They print as CPython's do, and obj_find does not take them for attributes of an instance (cls_is_desc). */
 static rt_slot cls_getset_slots[] = { RT_SLOT("__repr__"), RT_SLOT("__get__") };
 static rt_slot cls_member_slots[] = { RT_SLOT("__repr__") };
-static rt_class cls_getset_cls = { .name = "getset_descriptor", .slots = cls_getset_slots, .nslots = 2 };
-static rt_class cls_member_cls = { .name = "member_descriptor", .slots = cls_member_slots, .nslots = 1 };
 
 static rt_val cls_desc_repr(rt_val *a, int64_t n)
 {
@@ -101,28 +99,36 @@ static rt_val cls_type_get_annotations(rt_val *a, int64_t n)
     return d;
 }
 
-static rt_val cls_desc_new(rt_class *k, const char *text)
+static rt_val cls_desc_new(rt_class *k, const char *text, const char *dname, rt_class *objcls)
 {
     static int done;
     if (!done) {
         done = 1;
+        rt_type_getset_descriptor.slots = cls_getset_slots;
+        rt_type_getset_descriptor.nslots = 2;
+        rt_type_getset_descriptor.ready &= ~RT_CLS_READY;
+        rt_type_member_descriptor.slots = cls_member_slots;
+        rt_type_member_descriptor.nslots = 1;
+        rt_type_member_descriptor.ready &= ~RT_CLS_READY;
         static const char *const gnames[] = { "__repr__", "__get__" };
         static const char *const mnames[] = { "__repr__" };
         rt_val gf[2];
         gf[0] = rt_val_func(rt_func_new(cls_desc_repr, "getset_descriptor.__repr__", 1, 0, NULL));
         gf[1] = rt_val_func(rt_func_new(cls_getset_get, "getset_descriptor.__get__", -1, 0, NULL));
         rt_val mf = rt_val_func(rt_func_new(cls_desc_repr, "member_descriptor.__repr__", 1, 0, NULL));
-        rt_class_define(&cls_getset_cls, gnames, gf, 2);
-        rt_class_define(&cls_member_cls, mnames, &mf, 1);
+        rt_class_define(&rt_type_getset_descriptor, gnames, gf, 2);
+        rt_class_define(&rt_type_member_descriptor, mnames, &mf, 1);
     }
     rt_obj *o = rt_obj_new(k, sizeof *o);
     ntab_put((ntab **)&o->extra, cls_nm("__canopy_text__"), cstr_val(text));
+    if (dname) ntab_put((ntab **)&o->extra, cls_nm("__name__"), cstr_val(dname));
+    if (objcls) ntab_put((ntab **)&o->extra, cls_nm("__objclass__"), rt_val_class(objcls));
     return rt_val_obj(o);
 }
 
 static bool cls_is_desc(rt_val v)
 {
-    return v.tag == RT_T_OBJ && (v.v.o->cls == &cls_getset_cls || v.v.o->cls == &cls_member_cls);
+    return v.tag == RT_T_OBJ && (v.v.o->cls == &rt_type_getset_descriptor || v.v.o->cls == &rt_type_member_descriptor);
 }
 
 static char *cls_text2(const char *kind, const char *name, const char *owner)
@@ -206,14 +212,14 @@ static void cls_fill_namespace(rt_class *c, rt_val bases)
     rt_class *first = bases.v.t->len > 0 ? bases.v.t->items[0].v.c : NULL;
     if (!ntab_find(nt, rt_wk(RT_WK_MODULE))) ntab_put((ntab **)&c->extra, rt_wk(RT_WK_MODULE), cstr_val("__main__"));
     if (!(first && cls_provides(first, 0)) && (!has_slots || slot_dict))
-        ntab_put((ntab **)&c->extra, rt_wk(RT_WK_DICT), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__dict__", "")));
+        ntab_put((ntab **)&c->extra, rt_wk(RT_WK_DICT), cls_desc_new(&rt_type_getset_descriptor, cls_text2("attribute", "__dict__", ""), "__dict__", c));
     if (!(first && cls_provides(first, 1)) && (!has_slots || slot_weak))
-        ntab_put((ntab **)&c->extra, rt_wk(RT_WK_WEAKREF), cls_desc_new(&cls_getset_cls, cls_text2("attribute", "__weakref__", "")));
+        ntab_put((ntab **)&c->extra, rt_wk(RT_WK_WEAKREF), cls_desc_new(&rt_type_getset_descriptor, cls_text2("attribute", "__weakref__", ""), "__weakref__", c));
     for (int64_t i = 0; i < nitems; i++) {
         if (items[i].tag != RT_T_STR) continue;
         const rt_name *nm = cls_mangle_slot(c->name, *items[i].v.s);
         if (nm->wk == RT_WK_DICT || nm->wk == RT_WK_WEAKREF || ntab_find(nt, nm)) continue;
-        ntab_put((ntab **)&c->extra, nm, cls_desc_new(&cls_member_cls, cls_text2("member", nm->s.p, c->name)));
+        ntab_put((ntab **)&c->extra, nm, cls_desc_new(&rt_type_member_descriptor, cls_text2("member", nm->s.p, c->name), nm->s.p, c));
     }
     if (!ntab_find(nt, rt_wk(RT_WK_DOC))) ntab_put((ntab **)&c->extra, rt_wk(RT_WK_DOC), rt_val_none());
 }
@@ -613,19 +619,19 @@ rt_val cls_dict_snapshot(rt_class *c)
     }
     for (int64_t i = 0; i < n; i++) rt_dict_set(d, rt_val_str(order[i]->name->s), order[i]->v);
     if (c == &rt_type_type && !ntab_find(t, cls_nm("__annotations__"))) {
-        rt_val ad = cls_desc_new(&cls_getset_cls, "<attribute '__annotations__' of 'type' objects>");
+        rt_val ad = cls_desc_new(&rt_type_getset_descriptor, "<attribute '__annotations__' of 'type' objects>", "__annotations__", &rt_type_type);
         ntab_put((ntab **)&ad.v.o->extra, cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_annotations, "type.__annotations__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__annotations__"), ad);
     }
     if (c == &rt_type_type && !ntab_find(t, cls_nm("__mro__"))) {
-        rt_val md = cls_desc_new(&cls_getset_cls, "<attribute '__mro__' of 'type' objects>");
+        rt_val md = cls_desc_new(&rt_type_getset_descriptor, "<attribute '__mro__' of 'type' objects>", "__mro__", &rt_type_type);
         ntab_put((ntab **)&md.v.o->extra, cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_mro, "type.__mro__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__mro__"), md);
     }
     if (c == &rt_type_type && !ntab_find(t, cls_nm("__dict__"))) {
-        rt_val dd = cls_desc_new(&cls_getset_cls, "<attribute '__dict__' of 'type' objects>");
+        rt_val dd = cls_desc_new(&rt_type_getset_descriptor, "<attribute '__dict__' of 'type' objects>", "__dict__", &rt_type_type);
         ntab_put((ntab **)&dd.v.o->extra, cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_dict, "type.__dict__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__dict__"), dd);
