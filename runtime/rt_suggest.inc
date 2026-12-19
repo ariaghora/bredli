@@ -98,6 +98,27 @@ static void sg_add_ntab(const char **cand, int *n, const ntab *t)
     }
 }
 
+static void sg_add_obj_extra(const char **cand, int *n, const rt_obj *o)
+{
+    const rt_shape_bag *bag = (const rt_shape_bag *)o->extra;
+    if (!bag) return;
+    if (shape_bag_is_dict(bag)) {
+        const rt_dict *d = shape_bag_dict(bag);
+        for (int64_t i = 0; i < d->nent; i++) {
+            const rt_val k = d->ent[i].key;
+            if (!rt_val_is_str(k)) continue;
+            char *s = arena_alloc((size_t)rt_val_str_ptr(k)->len + 1);
+            memcpy(s, rt_val_str_ptr(k)->p, (size_t)rt_val_str_ptr(k)->len);
+            s[rt_val_str_ptr(k)->len] = 0;
+            sg_add(cand, n, s);
+        }
+        return;
+    }
+    for (const rt_shape *p = bag->shape; p && p->slot_idx >= 0; p = p->parent) {
+        sg_add(cand, n, p->name->s.p);
+    }
+}
+
 /* the best name of dir(obj) for the missing sg_name, or NULL */
 static const char *sg_best(void)
 {
@@ -116,7 +137,7 @@ static const char *sg_best(void)
             for (int32_t i = 0; i < m->nfields; i++)
                 if (!rt_val_is_obj(sg_recv) || field_present(rt_val_obj_ptr(sg_recv), &m->fields[i])) sg_add(cand, &n, m->fields[i].name);
         }
-        if (!sg_on_class && rt_val_is_obj(sg_recv)) sg_add_ntab(cand, &n, (const ntab *)rt_val_obj_ptr(sg_recv)->extra);
+        if (!sg_on_class && rt_val_is_obj(sg_recv)) sg_add_obj_extra(cand, &n, rt_val_obj_ptr(sg_recv));
     } else if (!sg_on_class) {
         sg_add_table(cand, &n, sg_type);
     }
@@ -229,6 +250,23 @@ static void dir_add_ntab(dir_buf *b, const ntab *t)
     }
 }
 
+static void dir_add_obj_extra(dir_buf *b, const rt_obj *o)
+{
+    const rt_shape_bag *bag = (const rt_shape_bag *)o->extra;
+    if (!bag) return;
+    if (shape_bag_is_dict(bag)) {
+        const rt_dict *d = shape_bag_dict(bag);
+        for (int64_t i = 0; i < d->nent; i++) {
+            const rt_val k = d->ent[i].key;
+            if (rt_val_is_str(k)) dir_push_str(b, *rt_val_str_ptr(k));
+        }
+        return;
+    }
+    for (const rt_shape *p = bag->shape; p && p->slot_idx >= 0; p = p->parent) {
+        dir_push_str(b, p->name->s);
+    }
+}
+
 static int dir_str_cmp(const void *x, const void *y)
 {
     const rt_str *a = (const rt_str *)x, *b = (const rt_str *)y;
@@ -285,7 +323,7 @@ rt_val rt_dir_default(rt_val x)
     if (rt_val_is_obj(x)) {
         rt_class *c = rt_val_obj_ptr(x)->cls;
         if (rt_class_is_subclass(c, &rt_native_module_class)) {
-            dir_add_ntab(&b, (const ntab *)rt_val_obj_ptr(x)->extra);
+            dir_add_obj_extra(&b, rt_val_obj_ptr(x));
             return dir_finish(&b);
         }
         dir_add_class_mro(&b, c, true);
@@ -294,7 +332,7 @@ rt_val rt_dir_default(rt_val x)
             for (int32_t i = 0; i < m->nfields; i++)
                 if (field_present(rt_val_obj_ptr(x), &m->fields[i])) dir_push_cstr(&b, m->fields[i].name);
         }
-        dir_add_ntab(&b, (const ntab *)rt_val_obj_ptr(x)->extra);
+        dir_add_obj_extra(&b, rt_val_obj_ptr(x));
         return dir_finish(&b);
     }
     if (rt_val_is_class(x)) {

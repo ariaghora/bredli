@@ -519,8 +519,7 @@ bool obj_find(rt_val recv, const rt_name *n, rt_val *out, bool *bind)
         *bind = true;
         return true;
     }
-    const ntab_ent *e = ntab_find((const ntab *)o->extra, n);
-    if (e) { *out = e->v; return true; }
+    if (o->extra && rt_obj_extra_get(o, n, out)) return true;
     if (c->ready & RT_CLS_HAS_FIELDS) {
         for (int32_t k = 0; k < c->nmro; k++) {
             rt_class *m = c->mro[k];
@@ -789,21 +788,21 @@ static bool func_find(const rt_func *f, const rt_name *n, rt_val *out)
         if (has_va) vnames->items[vi++] = cstr_val("args");
         if (has_vkw) vnames->items[vi++] = cstr_val("kwargs");
         rt_val empty_t = rt_val_tuple(rt_tuple_empty());
-        ntab_put((ntab **)&co->extra, rt_name_c("co_name"), cstr_val(func_short_name(f)));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_qualname"), cstr_val(f->name ? f->name : "?"));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_filename"), cstr_val("<compiled>"));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_firstlineno"), rt_val_int(1));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_argcount"), rt_val_int(npos));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_posonlyargcount"), rt_val_int(f->sig ? f->sig->nposonly : 0));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(nkw));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_nlocals"), rt_val_int(nvars));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int((has_va ? 4 : 0) | (has_vkw ? 8 : 0) | f->co_flags));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_varnames"), rt_val_tuple(vnames));
-        ntab_put((ntab **)&co->extra, rt_name_c("co_consts"), empty_t);
-        ntab_put((ntab **)&co->extra, rt_name_c("co_names"), empty_t);
-        ntab_put((ntab **)&co->extra, rt_name_c("co_freevars"), empty_t);
-        ntab_put((ntab **)&co->extra, rt_name_c("co_cellvars"), empty_t);
-        ntab_put((ntab **)&co->extra, rt_name_c("co_code"), rt_bytes_lit("", 0));
+        rt_obj_extra_put(co, rt_name_c("co_name"), cstr_val(func_short_name(f)));
+        rt_obj_extra_put(co, rt_name_c("co_qualname"), cstr_val(f->name ? f->name : "?"));
+        rt_obj_extra_put(co, rt_name_c("co_filename"), cstr_val("<compiled>"));
+        rt_obj_extra_put(co, rt_name_c("co_firstlineno"), rt_val_int(1));
+        rt_obj_extra_put(co, rt_name_c("co_argcount"), rt_val_int(npos));
+        rt_obj_extra_put(co, rt_name_c("co_posonlyargcount"), rt_val_int(f->sig ? f->sig->nposonly : 0));
+        rt_obj_extra_put(co, rt_name_c("co_kwonlyargcount"), rt_val_int(nkw));
+        rt_obj_extra_put(co, rt_name_c("co_nlocals"), rt_val_int(nvars));
+        rt_obj_extra_put(co, rt_name_c("co_flags"), rt_val_int((has_va ? 4 : 0) | (has_vkw ? 8 : 0) | f->co_flags));
+        rt_obj_extra_put(co, rt_name_c("co_varnames"), rt_val_tuple(vnames));
+        rt_obj_extra_put(co, rt_name_c("co_consts"), empty_t);
+        rt_obj_extra_put(co, rt_name_c("co_names"), empty_t);
+        rt_obj_extra_put(co, rt_name_c("co_freevars"), empty_t);
+        rt_obj_extra_put(co, rt_name_c("co_cellvars"), empty_t);
+        rt_obj_extra_put(co, rt_name_c("co_code"), rt_bytes_lit("", 0));
         ntab_put(func_attrs(f, true), n, cv);
         *out = cv;
         return true;
@@ -828,12 +827,6 @@ bool object_attr(rt_val recv, const rt_name *n, bool probe, rt_val *out)
     if (!probe) rt_fail_fmt("NotImplementedError", "the value of the attribute '%s' of an instance is not supported", n->s.p);
     return true;
 }
-static int ntab_seq_cmp(const void *a, const void *b)
-{
-    int64_t x = (*(const ntab_ent *const *)a)->seq, y = (*(const ntab_ent *const *)b)->seq;
-    return x < y ? -1 : x > y;
-}
-
 /* an instance of a built-in exception class holds attributes of the C side (errno, the value of a StopIteration, ...) in its table */
 static bool obj_hidden_attrs(rt_class *c) { return rt_class_is_subclass(c, &rt_exc_OSError) || rt_class_is_subclass(c, &rt_exc_StopIteration); }
 static bool obj_hidden_name(const rt_name *n)
@@ -857,8 +850,8 @@ static bool cls_has_fields(rt_class *c)
  * StopIteration class get a copy of their attributes: a change of such a dict is not seen by the instance (GAPS.md). */
 static rt_val obj_dict(rt_obj *o)
 {
-    ntab *t = (ntab *)o->extra;
-    if (t && t->dict) return rt_val_dict(t->dict);
+    rt_shape_bag *bag = (rt_shape_bag *)o->extra;
+    if (bag && shape_bag_is_dict(bag)) return bag->slots[0];
     rt_class *c = o->cls;
     class_ready(c);
     rt_dict *d = rt_dict_new();
@@ -872,29 +865,18 @@ static rt_val obj_dict(rt_obj *o)
             copy = true;
         }
     }
-    int64_t n = 0;
-    if (t && t->cap) {
-        const ntab_ent **order = rt_alloc((size_t)t->cap * sizeof *order);
-        for (int64_t i = 0; i < t->cap; i++) {
-            const ntab_ent *e = &t->ent[i];
-            if (e->name && e->name != &ntab_tomb) order[n++] = e;
-        }
-        qsort(order, (size_t)n, sizeof *order, ntab_seq_cmp);
-        for (int64_t i = 0; i < n; i++) {
-            if (obj_hidden_attrs(c) && obj_hidden_name(order[i]->name)) continue;
-            rt_dict_set(d, ntab_key(order[i]->name), order[i]->v);
+    if (bag && bag->shape->nslots > 0u) {
+        const rt_name *names[RT_SHAPE_MAX_SLOTS];
+        uint32_t n = bag->shape->nslots;
+        shape_collect_names(bag->shape, names);
+        for (uint32_t i = 0; i < n; i++) {
+            if (obj_hidden_attrs(c) && obj_hidden_name(names[i])) continue;
+            rt_dict_set(d, ntab_key(names[i]), bag->slots[i]);
         }
     }
     if (copy) return rt_val_dict(d);
-    if (!t) {
-        t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
-        o->extra = t;
-        rt_gc_wb(o);
-    }
-    t->dict = d;
-    rt_gc_wb(t);
-    t->ent = NULL;
-    t->cap = t->used = t->live = 0;
+    o->extra = shape_bag_new_dict(d);
+    rt_gc_wb(o);
     return rt_val_dict(d);
 }
 
@@ -902,23 +884,21 @@ static rt_val obj_dict(rt_obj *o)
 static void obj_dict_assign(rt_obj *o, rt_dict *d)
 {
     rt_class *c = o->cls;
-    ntab *t = (ntab *)o->extra;
-    if (!t) {
-        t = rt_alloc_kind(sizeof *t, RT_GCK_NTAB);
-        o->extra = t;
-        rt_gc_wb(o);
-    }
     if (!cls_has_fields(c) && !obj_hidden_attrs(c)) {
-        t->dict = d;
-        rt_gc_wb(t);
-        t->ent = NULL;
-        t->cap = t->used = t->live = 0;
+        rt_shape_bag *bag = (rt_shape_bag *)o->extra;
+        if (bag && shape_bag_is_dict(bag)) {
+            bag->slots[0] = rt_val_dict(d);
+            rt_gc_wb(bag);
+        } else {
+            o->extra = shape_bag_new_dict(d);
+            rt_gc_wb(o);
+        }
         return;
     }
     for (int64_t i = 0; i < d->nent; i++) {
         const rt_dict_entry *e = &d->ent[i];
         if (!rt_val_is_str(e->key)) continue;
-        ntab_put((ntab **)&o->extra, rt_name_intern(*rt_val_str_ptr(e->key)), e->value);
+        rt_obj_extra_put(o, rt_name_intern(*rt_val_str_ptr(e->key)), e->value);
     }
 }
 

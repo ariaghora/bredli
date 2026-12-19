@@ -88,7 +88,7 @@ static int pfs_int_arg(rt_val v)
 
 static rt_class pfs_stat_result_class = { .name = "stat_result" };
 
-static void pfs_put(rt_obj *o, const char *k, rt_val v) { ntab_put((ntab **)&o->extra, rt_name_c(k), v); }
+static void pfs_put(rt_obj *o, const char *k, rt_val v) { rt_obj_extra_put(o, rt_name_c(k), v); }
 
 #if defined(__APPLE__)
 #define PFS_ATIM(st) ((st)->st_atimespec)

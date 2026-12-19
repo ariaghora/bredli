@@ -591,14 +591,6 @@ void rt_attr_fail_class(const rt_class *c, const char *name)
     rt_fail_fmt("AttributeError", "type object '%s' has no attribute '%s'", c->name, name);
 }
 
-rt_bool rt_obj_extra_get(const rt_obj *o, const rt_name *name, rt_val *out)
-{
-    const ntab_ent *e = ntab_find((const ntab *)o->extra, name);
-    if (!e) return false;
-    if (out) *out = e->v;
-    return true;
-}
-
 static rt_val *field_ref(rt_obj *o, const rt_field *f) { return (rt_val *)((char *)o + f->offset); }
 static bool field_present(const rt_obj *o, const rt_field *f) { return f->present_offset < 0 || *((const uint8_t *)o + f->present_offset) != 0; }
 static void field_set_present(rt_obj *o, const rt_field *f, uint8_t flag) { if (f->present_offset >= 0) *((uint8_t *)o + f->present_offset) = flag; }

@@ -498,27 +498,14 @@ static rt_val code_replace(rt_val *a, int64_t n)
         rt_fail("TypeError", "descriptor 'replace' requires a 'code' object");
     rt_obj *src = rt_val_obj_ptr(a[0]);
     rt_obj *dst = rt_obj_new(&rt_type_code, sizeof(rt_obj));
-    const ntab *t = (const ntab *)src->extra;
-    if (t) {
-        if (t->dict) {
-            for (int64_t i = 0; i < t->dict->nent; i++) {
-                rt_val k = t->dict->ent[i].key;
-                if (rt_val_is_str(k)) ntab_put((ntab **)&dst->extra, rt_name_intern(*rt_val_str_ptr(k)), t->dict->ent[i].value);
-            }
-        } else {
-            for (int64_t i = 0; i < t->cap; i++) {
-                if (t->ent[i].name && t->ent[i].name != &ntab_tomb)
-                    ntab_put((ntab **)&dst->extra, t->ent[i].name, t->ent[i].v);
-            }
-        }
-    }
+    rt_obj_extra_copy(dst, src);
     if (rt_val_is_dict(a[1])) {
         rt_dict *kw = rt_val_dict_ptr(a[1]);
         for (int64_t i = 0; i < kw->nent; i++) {
             rt_val k = kw->ent[i].key;
             if (rt_val_is_dummy(k)) continue;
             if (!rt_val_is_str(k)) rt_fail("TypeError", "keywords must be strings");
-            ntab_put((ntab **)&dst->extra, rt_name_intern(*rt_val_str_ptr(k)), kw->ent[i].value);
+            rt_obj_extra_put(dst, rt_name_intern(*rt_val_str_ptr(k)), kw->ent[i].value);
         }
     }
     return rt_val_obj(dst);
@@ -963,7 +950,7 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             return;
         }
         if (rt_cls_ops && rt_cls_ops->slots_deny(ob->cls, name)) no_dict_fail(o, name, &v);
-        ntab_put((ntab **)&ob->extra, name, v);
+        rt_obj_extra_put(ob, name, v);
         return;
     }
     case RT_T_CLASS: {
@@ -1041,8 +1028,9 @@ void rt_raw_setattr(rt_val o, const rt_name *name, rt_val v)
             rt_val_func_ptr(o)->name = rt_val_str_ptr(v)->p;
             rt_gc_wb(rt_val_func_ptr(o));
         } else if (name->wk == RT_WK_CODE && rt_val_is_obj(v) && rt_val_obj_ptr(v)->cls == &rt_type_code) {
-            const ntab_ent *fe = ntab_find((const ntab *)rt_val_obj_ptr(v)->extra, rt_name_c("co_flags"));
-            if (fe && rt_val_is_int(fe->v)) rt_val_func_ptr(o)->co_flags = (int32_t)rt_val_i48(fe->v);
+            rt_val fv;
+            if (rt_obj_extra_get(rt_val_obj_ptr(v), rt_name_c("co_flags"), &fv) && rt_val_is_int(fv))
+                rt_val_func_ptr(o)->co_flags = (int32_t)rt_val_i48(fv);
         }
         return;
     default: no_dict_fail(o, name, &v);
@@ -1086,7 +1074,7 @@ void rt_raw_delattr(rt_val o, const rt_name *name)
                 return;
             }
         }
-        if (rt_val_obj_ptr(o)->extra && ntab_del((ntab *)ob->extra, name)) return;
+        if (ob->extra && rt_obj_extra_del(ob, name)) return;
         rt_field *f = rt_class_field(ob->cls, name);
         if (f && field_present(ob, f)) {
             if (f->present_offset < 0) rt_fail_fmt("NotImplementedError", "field '%s' of %s has no present flag, so it cannot be deleted", name->s.p, ob->cls->name);

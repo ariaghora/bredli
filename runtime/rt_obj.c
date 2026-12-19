@@ -2,6 +2,7 @@
 #include "rt_internal.h"
 #include "rt_attrnames.inc"
 #include "rt_name_cls.inc"
+#include "rt_shape.inc"
 #include "rt_inst.inc"
 #include "rt_call.inc"
 #include "rt_ic.inc"

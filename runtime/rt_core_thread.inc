@@ -354,10 +354,10 @@ static rt_val thr_ehargs_init(rt_val *a, int64_t n)
     if (cnt != 4) rt_fail_fmt("TypeError", "_thread._ExceptHookArgs() takes a 4-sequence (%lld-sequence given)", (long long)cnt);
     rt_pobj *po = (rt_pobj *)rt_val_obj_ptr(a[0]);
     po->payload = rt_val_tuple(rt_tuple_from(4, vals));
-    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("exc_type"), vals[0]);
-    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("exc_value"), vals[1]);
-    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("exc_traceback"), vals[2]);
-    ntab_put((ntab **)&rt_val_obj_ptr(a[0])->extra, rt_name_c("thread"), vals[3]);
+    rt_obj_extra_put(rt_val_obj_ptr(a[0]), rt_name_c("exc_type"), vals[0]);
+    rt_obj_extra_put(rt_val_obj_ptr(a[0]), rt_name_c("exc_value"), vals[1]);
+    rt_obj_extra_put(rt_val_obj_ptr(a[0]), rt_name_c("exc_traceback"), vals[2]);
+    rt_obj_extra_put(rt_val_obj_ptr(a[0]), rt_name_c("thread"), vals[3]);
     return rt_val_none();
 }
 

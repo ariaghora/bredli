@@ -160,6 +160,7 @@ typedef struct rt_list rt_list;
 typedef struct rt_tuple rt_tuple;
 typedef struct rt_dict rt_dict;
 typedef struct rt_obj rt_obj;
+typedef struct rt_shape rt_shape;
 typedef struct rt_class rt_class;
 typedef struct rt_func rt_func;
 typedef struct rt_view rt_view;
@@ -1223,11 +1224,11 @@ void rt_val_delattr(rt_val o, const rt_name *name);                      /* a fi
 /* ---------- per-callsite inline caches (plain ISO C11, GC-safe via rt_mro_epoch) ---------- */
 enum {
     RT_AIC_EMPTY = 0,
-    RT_AIC_FIELD = 1,          /* fixed struct field (offset, present_offset); check !ob->extra */
-    RT_AIC_EXTRA = 2,          /* no data desc, no field, no class attr: probe ob->extra */
-    RT_AIC_CLASS_VAL = 3,      /* non-descriptor class attr (val cached); check ob->extra first */
+    RT_AIC_FIELD = 1,          /* fixed struct field (offset, present_offset); guarded by (cls, shape, epoch) */
+    RT_AIC_SHAPE_SLOT = 2,     /* dynamic attr in shape bag: bag->slots[offset]; guarded by (cls, shape, epoch) */
+    RT_AIC_CLASS_VAL = 3,      /* non-descriptor class attr (val cached); guarded by (cls, shape, epoch) */
     RT_AIC_PROPERTY = 4,       /* exact builtin property with direct 1-param plain C fget & no __getattr__ */
-    RT_AIC_BOUND = 5,          /* class method rt_func*; check ob->extra first, else bind */
+    RT_AIC_BOUND = 5,          /* class method rt_func*; guarded by (cls, shape, epoch), else bind */
     RT_AIC_CLS_VAL = 6,        /* attribute on RT_T_CLASS receiver (non-descriptor or staticmethod) */
     RT_AIC_PROPERTY_ENV = 7,   /* exact builtin property with direct 1-param closure fget (has_env & 1) & no __getattr__ */
     RT_AIC_PROPERTY_CALL = 8   /* exact builtin property with general rt_func fget & no __getattr__ */
@@ -1235,6 +1236,7 @@ enum {
 typedef struct {
     uint64_t epoch;
     const rt_class *cls;
+    rt_shape *shape;
     rt_val val;
     int32_t offset;
     int32_t present_offset;
@@ -1245,10 +1247,12 @@ typedef struct {
     uint8_t next;
 } rt_attr_ic;
 
-enum { RT_SIC_EMPTY = 0, RT_SIC_FIELD = 1, RT_SIC_EXTRA = 2 };
+enum { RT_SIC_EMPTY = 0, RT_SIC_FIELD = 1, RT_SIC_SHAPE_SET = 2, RT_SIC_SHAPE_ADD = 3 };
 typedef struct {
     uint64_t epoch;
     const rt_class *cls;
+    rt_shape *shape;
+    rt_shape *next_shape;
     int32_t offset;
     int32_t present_offset;
     uint8_t kind;
@@ -1264,13 +1268,16 @@ enum {
     RT_CIC_FUNC = 2,
     RT_CIC_NOBIND = 3,
     RT_CIC_CLASSMETHOD = 4,
-    RT_CIC_CLS_NOBIND = 5,
-    RT_CIC_CLS_CLASSMETHOD = 6
+    RT_CIC_SHAPE_SLOT = 5,
+    RT_CIC_CLS_NOBIND = 6,
+    RT_CIC_CLS_CLASSMETHOD = 7
 };
 typedef struct {
     uint64_t epoch;
     const rt_class *cls;
+    rt_shape *shape;
     const rt_func *fn;
+    int32_t slot_idx;
     uint8_t kind;
 } rt_call_ic_ent;
 typedef struct {

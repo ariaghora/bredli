@@ -214,22 +214,7 @@ static rt_class ty_mp_cls = {
 static rt_val ty_ns_repr(rt_val *a, int64_t n)
 {
     if (n < 1 || !rt_val_is_obj(a[0])) return cstr_val("namespace()");
-    rt_obj *o = rt_val_obj_ptr(a[0]);
-    rt_str out = rt_str_concat((rt_str){ o->cls->name, (int64_t)strlen(o->cls->name) }, RT_STR("("));
-    const ntab *t = (const ntab *)o->extra;
-    bool first = true;
-    if (t && t->cap) {
-        for (int64_t i = 0; i < t->cap; i++) {
-            const ntab_ent *e = &t->ent[i];
-            if (!e->name || e->name == &ntab_tomb) continue;
-            if (!first) out = rt_str_concat(out, RT_STR(", "));
-            first = false;
-            out = rt_str_concat(out, e->name->s);
-            out = rt_str_concat(out, RT_STR("="));
-            out = rt_str_concat(out, rt_val_repr(e->v));
-        }
-    }
-    return rt_val_str(rt_str_concat(out, RT_STR(")")));
+    return rt_val_str(rt_obj_extra_ns_repr(rt_val_obj_ptr(a[0])));
 }
 
 static rt_val ty_ns_init(rt_val *a, int64_t n)

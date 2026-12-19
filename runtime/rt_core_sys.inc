@@ -152,7 +152,7 @@ static rt_val sys_exit(rt_val *a, int64_t n)
     rt_val code = (n == 0) ? rt_val_none() : a[0];
     rt_val e = (n == 0 || rt_val_is_none(a[0])) ? rt_exc_make(&rt_exc_SystemExit, 0, NULL)
                                                  : rt_exc_make(&rt_exc_SystemExit, 1, &a[0]);
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("code"), code);
+    rt_obj_extra_put(rt_val_obj_ptr(e), rt_name_c("code"), code);
     rt_raise_val(e);
 }
 static rt_val sys_trace_fn = RT_VAL_NONE_INIT;

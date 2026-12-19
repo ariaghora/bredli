@@ -5,7 +5,7 @@
  * getattr / setattr / hasattr work on it like on any object.  The compiler turns `import m` of a native core into rt_native_module("m")
  * and `m.name` into rt_native_attr("m", "name"); `from m import a` is `a = m.a`. */
 
-void nm_set(rt_obj *m, const char *attr, rt_val v) { ntab_put((ntab **)&m->extra, rt_name_c(attr), v); }
+void nm_set(rt_obj *m, const char *attr, rt_val v) { rt_obj_extra_put(m, rt_name_c(attr), v); }
 
 static rt_val nm_repr(rt_val *a, int64_t n)
 {

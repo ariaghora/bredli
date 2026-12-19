@@ -434,6 +434,9 @@ extern rt_class ellipsis_cls;
 extern rt_func rt_code_fn_replace;
 ntab_ent *ntab_find(const ntab *t, const rt_name *n);
 void ntab_put(ntab **tp, const rt_name *n, rt_val v);
+void rt_obj_extra_put(rt_obj *o, const rt_name *name, rt_val v);
+bool rt_obj_extra_del(rt_obj *o, const rt_name *name);
+rt_str rt_obj_extra_ns_repr(const rt_obj *o);
 void class_ready(rt_class *c);
 static inline void rt_class_ready_inline(rt_class *c) { if (!(c->ready & RT_CLS_READY)) (class_ready)(c); }
 #define class_ready(c) rt_class_ready_inline(c)

@@ -120,9 +120,9 @@ static rt_val cls_desc_new(rt_class *k, const char *text, const char *dname, rt_
         rt_class_define(&rt_type_member_descriptor, mnames, &mf, 1);
     }
     rt_obj *o = rt_obj_new(k, sizeof *o);
-    ntab_put((ntab **)&o->extra, cls_nm("__canopy_text__"), cstr_val(text));
-    if (dname) ntab_put((ntab **)&o->extra, cls_nm("__name__"), cstr_val(dname));
-    if (objcls) ntab_put((ntab **)&o->extra, cls_nm("__objclass__"), rt_val_class(objcls));
+    rt_obj_extra_put(o, cls_nm("__canopy_text__"), cstr_val(text));
+    if (dname) rt_obj_extra_put(o, cls_nm("__name__"), cstr_val(dname));
+    if (objcls) rt_obj_extra_put(o, cls_nm("__objclass__"), rt_val_class(objcls));
     return rt_val_obj(o);
 }
 
@@ -632,19 +632,19 @@ rt_val cls_dict_snapshot(rt_class *c)
     for (int64_t i = 0; i < n; i++) rt_dict_set(d, rt_val_str(order[i]->name->s), order[i]->v);
     if (c == &rt_type_type && !ntab_find(t, cls_nm("__annotations__"))) {
         rt_val ad = cls_desc_new(&rt_type_getset_descriptor, "<attribute '__annotations__' of 'type' objects>", "__annotations__", &rt_type_type);
-        ntab_put((ntab **)&rt_val_obj_ptr(ad)->extra, cls_nm("__canopy_get__"),
+        rt_obj_extra_put(rt_val_obj_ptr(ad), cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_annotations, "type.__annotations__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__annotations__"), ad);
     }
     if (c == &rt_type_type && !ntab_find(t, cls_nm("__mro__"))) {
         rt_val md = cls_desc_new(&rt_type_getset_descriptor, "<attribute '__mro__' of 'type' objects>", "__mro__", &rt_type_type);
-        ntab_put((ntab **)&rt_val_obj_ptr(md)->extra, cls_nm("__canopy_get__"),
+        rt_obj_extra_put(rt_val_obj_ptr(md), cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_mro, "type.__mro__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__mro__"), md);
     }
     if (c == &rt_type_type && !ntab_find(t, cls_nm("__dict__"))) {
         rt_val dd = cls_desc_new(&rt_type_getset_descriptor, "<attribute '__dict__' of 'type' objects>", "__dict__", &rt_type_type);
-        ntab_put((ntab **)&rt_val_obj_ptr(dd)->extra, cls_nm("__canopy_get__"),
+        rt_obj_extra_put(rt_val_obj_ptr(dd), cls_nm("__canopy_get__"),
                  rt_val_func(rt_func_new(cls_type_get_dict, "type.__dict__", 1, 0, NULL)));
         rt_dict_set(d, cstr_val("__dict__"), dd);
     }

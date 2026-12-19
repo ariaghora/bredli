@@ -247,11 +247,11 @@ static _Noreturn void tok_raise_syntax(rt_tok_iter *s, rt_class *cls, const char
         nargs = 2;
     }
     rt_val e = rt_exc_make(cls, nargs, args);
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("msg"), msg_v);
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("lineno"), rt_val_int(lineno));
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("offset"), rt_val_int(offset));
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("text"), text_v);
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, rt_name_c("filename"), fn_v);
+    rt_obj_extra_put(rt_val_obj_ptr(e), rt_name_c("msg"), msg_v);
+    rt_obj_extra_put(rt_val_obj_ptr(e), rt_name_c("lineno"), rt_val_int(lineno));
+    rt_obj_extra_put(rt_val_obj_ptr(e), rt_name_c("offset"), rt_val_int(offset));
+    rt_obj_extra_put(rt_val_obj_ptr(e), rt_name_c("text"), text_v);
+    rt_obj_extra_put(rt_val_obj_ptr(e), rt_name_c("filename"), fn_v);
     rt_raise_val(e);
 }
 

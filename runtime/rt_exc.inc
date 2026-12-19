@@ -50,15 +50,15 @@ static const rt_name *ose_id(int k)
     return ose_names[k];
 }
 
-static bool ose_has(rt_val e, int k) { return ntab_find((const ntab *)rt_val_obj_ptr(e)->extra, ose_id(k)) != NULL; }
+static bool ose_has(rt_val e, int k) { return rt_obj_extra_get(rt_val_obj_ptr(e), ose_id(k), NULL); }
 
 static rt_val ose_get(rt_val e, int k)
 {
-    const ntab_ent *x = ntab_find((const ntab *)rt_val_obj_ptr(e)->extra, ose_id(k));
-    return x ? x->v : rt_val_none();
+    rt_val v;
+    return rt_obj_extra_get(rt_val_obj_ptr(e), ose_id(k), &v) ? v : rt_val_none();
 }
 
-static void ose_put(rt_val e, int k, rt_val v) { ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, ose_id(k), v); }
+static void ose_put(rt_val e, int k, rt_val v) { rt_obj_extra_put(rt_val_obj_ptr(e), ose_id(k), v); }
 
 static void ose_blank(rt_val e)
 {

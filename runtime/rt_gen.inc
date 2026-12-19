@@ -27,7 +27,7 @@ static rt_val gen_stop_exc(rt_val value)
     rt_val args[1];
     args[0] = value;
     rt_val e = rt_exc_make(&rt_exc_StopIteration, rt_val_is_none(value) ? 0 : 1, args);
-    ntab_put((ntab **)&rt_val_obj_ptr(e)->extra, gen_value_name(), value);
+    rt_obj_extra_put(rt_val_obj_ptr(e), gen_value_name(), value);
     return e;
 }
 
@@ -36,8 +36,8 @@ static _Noreturn void gen_raise_stop(rt_val value) { rt_raise_val(gen_stop_exc(v
 /* the value a StopIteration carries: .value, else args[0], else None */
 static rt_val gen_stop_value(rt_val exc)
 {
-    const ntab_ent *x = ntab_find((const ntab *)rt_val_obj_ptr(exc)->extra, gen_value_name());
-    if (x) return x->v;
+    rt_val v;
+    if (rt_obj_extra_get(rt_val_obj_ptr(exc), gen_value_name(), &v)) return v;
     rt_val args = ((struct rt_exc *)rt_val_obj_ptr(exc))->args;
     if (rt_val_is_tuple(args) && rt_val_tuple_ptr(args)->len > 0) return rt_val_tuple_ptr(args)->items[0];
     return rt_val_none();
@@ -650,21 +650,21 @@ static rt_val gen_prop_code(rt_val *a, int64_t n)
     rt_obj *co = rt_obj_new(&rt_type_code, sizeof(rt_obj));
     int64_t flags = (g->base.cls == &rt_agen_class ? 0x200 : g->base.cls == &rt_coro_class ? 0x80 : 0x20) | (g->iter_coro ? 0x100 : 0);
     rt_val empty_t = rt_val_tuple(rt_tuple_empty());
-    ntab_put((ntab **)&co->extra, rt_name_c("co_name"), gen_cstr(gen_short_name(g->name)));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_qualname"), gen_cstr(g->name ? g->name : "?"));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_filename"), gen_cstr("<compiled>"));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_firstlineno"), rt_val_int(1));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_argcount"), rt_val_int(0));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_posonlyargcount"), rt_val_int(0));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_kwonlyargcount"), rt_val_int(0));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_nlocals"), rt_val_int(0));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_flags"), rt_val_int(flags));
-    ntab_put((ntab **)&co->extra, rt_name_c("co_varnames"), empty_t);
-    ntab_put((ntab **)&co->extra, rt_name_c("co_consts"), empty_t);
-    ntab_put((ntab **)&co->extra, rt_name_c("co_names"), empty_t);
-    ntab_put((ntab **)&co->extra, rt_name_c("co_freevars"), empty_t);
-    ntab_put((ntab **)&co->extra, rt_name_c("co_cellvars"), empty_t);
-    ntab_put((ntab **)&co->extra, rt_name_c("co_code"), rt_bytes_lit("", 0));
+    rt_obj_extra_put(co, rt_name_c("co_name"), gen_cstr(gen_short_name(g->name)));
+    rt_obj_extra_put(co, rt_name_c("co_qualname"), gen_cstr(g->name ? g->name : "?"));
+    rt_obj_extra_put(co, rt_name_c("co_filename"), gen_cstr("<compiled>"));
+    rt_obj_extra_put(co, rt_name_c("co_firstlineno"), rt_val_int(1));
+    rt_obj_extra_put(co, rt_name_c("co_argcount"), rt_val_int(0));
+    rt_obj_extra_put(co, rt_name_c("co_posonlyargcount"), rt_val_int(0));
+    rt_obj_extra_put(co, rt_name_c("co_kwonlyargcount"), rt_val_int(0));
+    rt_obj_extra_put(co, rt_name_c("co_nlocals"), rt_val_int(0));
+    rt_obj_extra_put(co, rt_name_c("co_flags"), rt_val_int(flags));
+    rt_obj_extra_put(co, rt_name_c("co_varnames"), empty_t);
+    rt_obj_extra_put(co, rt_name_c("co_consts"), empty_t);
+    rt_obj_extra_put(co, rt_name_c("co_names"), empty_t);
+    rt_obj_extra_put(co, rt_name_c("co_freevars"), empty_t);
+    rt_obj_extra_put(co, rt_name_c("co_cellvars"), empty_t);
+    rt_obj_extra_put(co, rt_name_c("co_code"), rt_bytes_lit("", 0));
     g->code_obj = rt_val_obj(co);
     return g->code_obj;
 }
@@ -677,14 +677,14 @@ static rt_val gen_prop_frame(rt_val *a, int64_t n)
         rt_class_init(&gen_frame_class);
         rt_obj *fr = rt_obj_new(&gen_frame_class, sizeof(rt_obj));
         rt_val co = gen_prop_code(a, n);
-        ntab_put((ntab **)&fr->extra, rt_name_c("f_code"), co);
-        ntab_put((ntab **)&fr->extra, rt_name_c("f_lineno"), rt_val_int(1));
-        ntab_put((ntab **)&fr->extra, rt_name_c("f_back"), rt_val_none());
-        ntab_put((ntab **)&fr->extra, rt_name_c("f_locals"), rt_val_dict(rt_dict_new()));
-        ntab_put((ntab **)&fr->extra, rt_name_c("f_globals"), rt_val_dict(rt_globals_dict()));
+        rt_obj_extra_put(fr, rt_name_c("f_code"), co);
+        rt_obj_extra_put(fr, rt_name_c("f_lineno"), rt_val_int(1));
+        rt_obj_extra_put(fr, rt_name_c("f_back"), rt_val_none());
+        rt_obj_extra_put(fr, rt_name_c("f_locals"), rt_val_dict(rt_dict_new()));
+        rt_obj_extra_put(fr, rt_name_c("f_globals"), rt_val_dict(rt_globals_dict()));
         g->frame_obj = rt_val_obj(fr);
     }
-    ntab_put((ntab **)&rt_val_obj_ptr(g->frame_obj)->extra, rt_name_c("f_lasti"), rt_val_int(g->state == GEN_CREATED ? -1 : g->pc));
+    rt_obj_extra_put(rt_val_obj_ptr(g->frame_obj), rt_name_c("f_lasti"), rt_val_int(g->state == GEN_CREATED ? -1 : g->pc));
     return g->frame_obj;
 }
 

@@ -314,7 +314,7 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
     for (int64_t i = 0; i < npos; i++) {
         rt_val fn = ast_seq_get(fields_v, i);
         if (rt_val_is_str(fn)) {
-            ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(fn)), pos->items[i]);
+            rt_obj_extra_put(self, rt_name_intern(*rt_val_str_ptr(fn)), pos->items[i]);
         }
         field_set[i] = 1;
     }
@@ -337,10 +337,10 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
                     rt_fail_fmt("TypeError", "%s%s got multiple values for argument '%.*s'",
                                 pfx, cls->name, (int)klen, ks);
                 }
-                ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(kv_k)), kv_v);
+                rt_obj_extra_put(self, rt_name_intern(*rt_val_str_ptr(kv_k)), kv_v);
                 field_set[fidx] = 1;
             } else if (ast_seq_contains_str(attrs_v, ks, klen)) {
-                ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(kv_k)), kv_v);
+                rt_obj_extra_put(self, rt_name_intern(*rt_val_str_ptr(kv_k)), kv_v);
             } else {
                 if (!pfx) pfx = ast_class_qual_prefix(cls);
                 rt_fail_fmt("TypeError", "%s%s.__init__ got an unexpected keyword argument '%.*s'",
@@ -359,11 +359,11 @@ static rt_val ast_init_impl(rt_val *a, int64_t n)
             rt_val ft;
             if (rt_dict_lookup(rt_val_dict_ptr(ftypes_v), fn, &ft)) {
                 if (ast_is_list_field_type(ft)) {
-                    ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(fn)), rt_val_list(rt_list_new()));
+                    rt_obj_extra_put(self, rt_name_intern(*rt_val_str_ptr(fn)), rt_val_list(rt_list_new()));
                     continue;
                 }
                 if (rt_val_is_class(ft) && rt_val_class_ptr(ft) == ast_cls_raw(RT_AST_EXPR_CONTEXT)) {
-                    ntab_put((ntab **)&self->extra, rt_name_intern(*rt_val_str_ptr(fn)), rt_ast_node_new(RT_AST_LOAD));
+                    rt_obj_extra_put(self, rt_name_intern(*rt_val_str_ptr(fn)), rt_ast_node_new(RT_AST_LOAD));
                     continue;
                 }
             }
