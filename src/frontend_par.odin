@@ -1,7 +1,10 @@
 package main
 
 import "core:c/libc"
+import "core:mem"
+import vmem "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 // Parallel multi-file frontend: wave/frontier discovery + concurrent file read, UTF-8 check,
@@ -185,9 +188,43 @@ fe_restore_state :: proc(s: ^Fe_Saved_State) {
 	rn_skip = s.rn_skip
 }
 
-fe_reset_worker_parser_state :: proc() {
-	nodes = make([dynamic]Node, 0, 256)
-	extra = make([dynamic]u32, 0, 256)
+FE_WORKER_ARRAY_RESERVE :: uint(64 * mem.Megabyte)
+
+fe_worker_arenas_init: bool
+fe_node_arenas:        [PAR_MAX_WORKERS]vmem.Arena
+fe_extra_arenas:       [PAR_MAX_WORKERS]vmem.Arena
+
+fe_ensure_worker_arenas :: proc() {
+	if fe_worker_arenas_init {
+		return
+	}
+	n := par_worker_count()
+	for w in 0 ..< n {
+		arena_check(vmem.arena_init_static(&fe_node_arenas[w], FE_WORKER_ARRAY_RESERVE))
+		arena_check(vmem.arena_init_static(&fe_extra_arenas[w], FE_WORKER_ARRAY_RESERVE))
+		fe_node_arenas[w].flags += {.Single_Thread}
+		fe_extra_arenas[w].flags += {.Single_Thread}
+	}
+	fe_worker_arenas_init = true
+}
+
+fe_destroy_worker_arenas :: proc() {
+	if !fe_worker_arenas_init {
+		return
+	}
+	n := par_worker_count()
+	for w in 0 ..< n {
+		vmem.arena_destroy(&fe_node_arenas[w])
+		vmem.arena_destroy(&fe_extra_arenas[w])
+	}
+	fe_worker_arenas_init = false
+}
+
+fe_reset_worker_parser_state :: proc(worker_id: int) {
+	vmem.arena_free_all(&fe_node_arenas[worker_id])
+	vmem.arena_free_all(&fe_extra_arenas[worker_id])
+	nodes = make([dynamic]Node, 0, 1024, vmem.arena_allocator(&fe_node_arenas[worker_id]))
+	extra = make([dynamic]u32, 0, 1024, vmem.arena_allocator(&fe_extra_arenas[worker_id]))
 	append(&nodes, Node{})
 	append(&extra, 0)
 	intern_names = make([dynamic]string, 0, 128)
@@ -270,7 +307,11 @@ fe_parse_one_file :: proc(worker_id: int, path: string) -> ^Par_Parsed_File {
 	saved := fe_save_state()
 	defer fe_restore_state(&saved)
 
-	fe_reset_worker_parser_state()
+	fe_reset_worker_parser_state(worker_id)
+	defer {
+		vmem.arena_free_all(&fe_node_arenas[worker_id])
+		vmem.arena_free_all(&fe_extra_arenas[worker_id])
+	}
 	source = data
 	source_path = path
 	source_is_combined = false
@@ -294,8 +335,8 @@ fe_parse_one_file :: proc(worker_id: int, path: string) -> ^Par_Parsed_File {
 	catch.active = false
 
 	pf.root = module_root
-	pf.local_nodes = nodes[:]
-	pf.local_extra = extra[:]
+	pf.local_nodes = slice.clone(nodes[:])
+	pf.local_extra = slice.clone(extra[:])
 	pf.local_strings = intern_names[:]
 	pf.have_walrus = have_walrus
 	pf.p_rtc_made = p_rtc_made
@@ -847,6 +888,7 @@ ld_prefetch_waves :: proc(main_root: u32, main_path: string) {
 	if len(wave) == 0 {
 		return
 	}
+	fe_ensure_worker_arenas()
 	// Keep single-file imports zero-overhead unless wave 0 has multiple files or expands further.
 	next_wave := make([dynamic]Wave_Task, 0, 64)
 	for len(wave) > 0 {

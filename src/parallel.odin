@@ -235,6 +235,7 @@ par_reset_stage :: proc() {
 
 // Cleanly shut down background worker threads (no-op if the pool was never started).
 par_pool_shutdown :: proc() {
+	fe_destroy_worker_arenas()
 	if !par_pool.initialized {
 		return
 	}
