@@ -340,6 +340,7 @@ rt_bool rt_list_contains(rt_list *l, rt_val x)
 rt_tuple *rt_tuple_new(int64_t n)
 {
     if (n < 0 || n > RT_MAX_ELEMS) rt_fail("MemoryError", "");
+    if (n == 0) return rt_tuple_empty();
     rt_tuple *t = rt_alloc(sizeof(rt_tuple) + (size_t)n * sizeof(rt_val));
     t->len = n;
     for (int64_t i = 0; i < n; i++) t->items[i] = rt_val_none();
@@ -370,7 +371,8 @@ static rt_tuple *rt_empty_tuple;
 rt_tuple *rt_tuple_empty(void)
 {
     if (!rt_empty_tuple) {
-        rt_empty_tuple = rt_tuple_new(0);
+        rt_empty_tuple = rt_alloc(sizeof(rt_tuple));
+        rt_empty_tuple->len = 0;
         rt_gc_add_root(&rt_empty_tuple, sizeof rt_empty_tuple);
     }
     return rt_empty_tuple;
@@ -523,11 +525,9 @@ void dict_alloc(rt_dict *d, int64_t sz)                  /* sz: power of two >= 
 rt_dict *rt_dict_new_cap(int64_t n)
 {
     rt_dict *d = rt_alloc(sizeof *d);
+    if (n <= 0) return d;
     int64_t sz = 8;
     while (sz * 2 / 3 < n) sz <<= 1;
-    d->len = 0;
-    d->keykind = 0;
-    d->proxy = 0;
     dict_alloc(d, sz);
     return d;
 }
@@ -555,6 +555,7 @@ static void dict_resize(rt_dict *d, int64_t used)
 
 int64_t dict_find(rt_dict *d, rt_val key, int64_t h, int64_t *pslot)   /* entry index or -1 */
 {
+    if (d->len == 0 || !d->idx) return -1;
     uint64_t perturb = (uint64_t)h, i = perturb & (uint64_t)d->mask;
     for (;;) {
         int32_t ix = d->idx[i];
@@ -598,6 +599,7 @@ static inline bool dict_entry_matches_name(const rt_dict_entry *e, const rt_name
 
 int64_t dict_find_name(rt_dict *d, const rt_name *n, int64_t *pslot)
 {
+    if (d->len == 0 || !d->idx) return -1;
     int64_t h = n->dict_hash;
     uint64_t perturb = (uint64_t)h, i = perturb & (uint64_t)d->mask;
     for (;;) {
@@ -627,9 +629,13 @@ void dict_set_name(rt_dict *d, const rt_name *n, rt_val v)
 {
     int64_t h = n->dict_hash;
     if (d->keykind == 0) d->keykind = 1;
-    int64_t ix = dict_find_name(d, n, NULL);
-    if (ix >= 0) { d->ent[ix].value = v; return; }
-    if (d->nent >= d->cap) dict_resize(d, d->len);
+    if (!d->ent) {
+        dict_alloc(d, 8);
+    } else {
+        int64_t ix = dict_find_name(d, n, NULL);
+        if (ix >= 0) { d->ent[ix].value = v; return; }
+        if (d->nent >= d->cap) dict_resize(d, d->len);
+    }
     rt_val key = { RT_T_STR, { 0 } };
     key.v.s = &n->s;
     dict_place_raw(d, key, h, v);
@@ -673,10 +679,14 @@ void dict_set_raw(rt_dict *d, rt_val key, rt_val v)
     int64_t h = dict_key_hash(key);
     int kk = key.tag == RT_T_STR ? 1 : 2;
     if (d->keykind == 0) d->keykind = kk;
-    else if (d->keykind == 1 && kk == 2) { dict_resize(d, d->len); d->keykind = 2; }   /* CPython converts a str-keyed dict on the first other key, growing it to used*3 */
-    int64_t ix = dict_find(d, key, h, NULL);
-    if (ix >= 0) { d->ent[ix].value = v; return; }
-    if (d->nent >= d->cap) dict_resize(d, d->len);                  /* CPython: GROWTH_RATE(d) = used * 3 */
+    else if (d->keykind == 1 && kk == 2) { if (d->ent) dict_resize(d, d->len); d->keykind = 2; }   /* CPython converts a str-keyed dict on the first other key, growing it to used*3 */
+    if (!d->ent) {
+        dict_alloc(d, 8);
+    } else {
+        int64_t ix = dict_find(d, key, h, NULL);
+        if (ix >= 0) { d->ent[ix].value = v; return; }
+        if (d->nent >= d->cap) dict_resize(d, d->len);              /* CPython: GROWTH_RATE(d) = used * 3 */
+    }
     dict_place_raw(d, key, h, v);
     d->len++;
 }

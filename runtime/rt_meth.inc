@@ -873,7 +873,7 @@ static void str_tr_append(char **buf, size_t *len, size_t *cap, const char *p, s
     if (*len + n > *cap) {
         size_t nc = *cap ? *cap * 2 : 64;
         while (nc < *len + n) nc *= 2;
-        char *nb = (char *)rt_alloc(nc);
+        char *nb = (char *)rt_alloc_atomic(nc);
         if (*len) memcpy(nb, *buf, *len);
         *buf = nb;
         *cap = nc;
@@ -1136,7 +1136,7 @@ static void sort_values_run(rt_val *a, int64_t n)
     while (minrun >= 64) { r |= minrun & 1; minrun >>= 1; }
     minrun += r;
     int64_t nruns = 0, cap = n / minrun + 2;
-    int64_t *bound = rt_alloc((size_t)(cap + 1) * sizeof(int64_t));
+    int64_t *bound = rt_alloc_atomic((size_t)(cap + 1) * sizeof(int64_t));
     bound[0] = 0;
     for (int64_t lo = 0; lo < n; ) {
         int64_t remaining = n - lo, run = sort_count_run(a + lo, remaining);
@@ -1206,7 +1206,7 @@ static void sort_i64_run(rt_int *a, int64_t n)
     while (minrun >= 64) { r |= minrun & 1; minrun >>= 1; }
     minrun += r;
     int64_t nruns = 0, cap = n / minrun + 2;
-    int64_t *bound = rt_alloc((size_t)(cap + 1) * sizeof(int64_t));
+    int64_t *bound = rt_alloc_atomic((size_t)(cap + 1) * sizeof(int64_t));
     bound[0] = 0;
     for (int64_t lo = 0; lo < n; ) {
         int64_t rem = n - lo, run = 1;
@@ -1227,7 +1227,7 @@ static void sort_i64_run(rt_int *a, int64_t n)
         bound[++nruns] = lo;
     }
     if (nruns == 1) return;
-    rt_int *tmp = rt_alloc((size_t)n * sizeof(rt_int));
+    rt_int *tmp = rt_alloc_atomic((size_t)n * sizeof(rt_int));
     while (nruns > 1) {
         int64_t out = 0;
         for (int64_t k = 0; k < nruns; k += 2) {
@@ -1633,9 +1633,13 @@ static rt_val dict_method_bm(rt_dict *d, uint16_t bid, const char *name, rt_val 
         return none_val();
     case RT_BM_clear:
         need_args("dict", name, nargs, 0, 0);
+        d->ent = NULL;
+        d->idx = NULL;
+        d->cap = 0;
+        d->mask = 0;
+        d->nent = 0;
         d->len = 0;
         d->keykind = 0;
-        dict_alloc(d, 8);
         return none_val();
     case RT_BM_copy: {
         need_args("dict", name, nargs, 0, 0);

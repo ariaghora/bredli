@@ -89,7 +89,7 @@ static _Noreturn void sig_too_many(const rt_func *fn, int64_t npos, int64_t kwon
     rt_fail_str("TypeError", sb_take(mark));
 }
 
-static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, int64_t *out_n)
+static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, int64_t *out_n, rt_val *sbuf, int64_t scap)
 {
     const rt_sig *sg = fn->sig;
     if (sg->bind) return sg->bind(fn, pos, npos, kn, kv, nkw, out_n);
@@ -97,9 +97,10 @@ static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char
     const int64_t total = nnamed + (sg->varargs ? 1 : 0) + (sg->varkw ? 1 : 0);
     const char *name = fn->name ? fn->name : "?";
     if (nkw > 0 && !fn->pnames) rt_fail_fmt("TypeError", "%s() takes no keyword arguments", name);
-    rt_val *full = rt_alloc((size_t)(total > 0 ? total : 1) * sizeof(rt_val));
-    bool *set = rt_alloc((size_t)(nnamed > 0 ? nnamed : 1));
-    memset(set, 0, (size_t)(nnamed > 0 ? nnamed : 1));
+    rt_val *full = (sbuf && total <= scap) ? sbuf : rt_alloc((size_t)(total > 0 ? total : 1) * sizeof(rt_val));
+    bool set_buf[32];
+    bool *set = nnamed <= 32 ? set_buf : rt_alloc_atomic((size_t)nnamed);
+    if (nnamed > 0) memset(set, 0, (size_t)nnamed);
     for (int64_t i = 0; i < total; i++) { full[i] = rt_val_none(); full[i].tag = RT_T_DUMMY; }
     rt_dict *kwd = sg->varkw ? rt_dict_new() : NULL;
     int64_t ncopy = npos < np ? npos : np;
@@ -189,7 +190,7 @@ static const char *callee_name(rt_val f)
     else n = tag_name(f);
     if (!user) return n;
     size_t len = strlen(n) + 10;
-    char *b = rt_alloc(len);
+    char *b = rt_alloc_atomic(len);
     snprintf(b, len, "__main__.%s", n);
     return b;
 }
@@ -310,14 +311,16 @@ rt_val rt_call_ex(rt_val f, rt_list *pos, rt_dict *kw)
     if (pos->len > 0 && pos->kind != RT_LIST_VAL) rt_list_box(pos);
     int64_t nkw = kw ? kw->len : 0;
     if (nkw == 0) return rt_val_call(f, pos->u.v, pos->len);
-    const char **kn = rt_alloc((size_t)nkw * sizeof(char *));
-    rt_val *kv = rt_alloc((size_t)nkw * sizeof(rt_val));
+    const char *kn_buf[16];
+    rt_val kv_buf[16];
+    const char **kn = nkw <= 16 ? kn_buf : rt_alloc((size_t)nkw * sizeof(char *));
+    rt_val *kv = nkw <= 16 ? kv_buf : rt_alloc((size_t)nkw * sizeof(rt_val));
     int64_t k = 0;
     for (int64_t i = 0; i < kw->nent; i++) {
         const rt_dict_entry *e = &kw->ent[i];
         if (e->key.tag == RT_T_DUMMY) continue;
         const rt_str *s = e->key.v.s;
-        char *c = rt_alloc((size_t)s->len + 1);
+        char *c = rt_alloc_atomic((size_t)s->len + 1);
         memcpy(c, s->p, (size_t)s->len);
         c[s->len] = 0;
         kn[k] = c;

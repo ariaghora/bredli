@@ -134,7 +134,7 @@ static bool cls_is_desc(rt_val v)
 static char *cls_text2(const char *kind, const char *name, const char *owner)
 {
     size_t len = strlen(kind) + strlen(name) + strlen(owner) + 32;
-    char *s = rt_alloc(len);
+    char *s = rt_alloc_atomic(len);
     if (owner[0]) snprintf(s, len, "<%s '%s' of '%s' objects>", kind, name, owner);
     else snprintf(s, len, "<%s '%s'>", kind, name);
     return s;
@@ -175,7 +175,7 @@ static const rt_name *cls_mangle_slot(const char *cname, rt_str s)
         size_t clen = strlen(cname);
         if (clen > 0) {
             size_t total = 1 + clen + (size_t)s.len;
-            char *buf = rt_alloc(total + 1);
+            char *buf = rt_alloc_atomic(total + 1);
             buf[0] = '_';
             memcpy(buf + 1, cname, clen);
             memcpy(buf + 1 + clen, s.p, (size_t)s.len);

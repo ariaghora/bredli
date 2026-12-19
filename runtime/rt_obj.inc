@@ -17,7 +17,6 @@ static void name_grow(void)
 {
     int64_t ncap = name_cap ? name_cap * 2 : 128;
     const rt_name **nt = rt_alloc((size_t)ncap * sizeof *nt);
-    memset(nt, 0, (size_t)ncap * sizeof *nt);
     for (int64_t i = 0; i < name_cap; i++) {
         const rt_name *n = name_tab[i];
         if (!n) continue;
@@ -44,7 +43,7 @@ const rt_name *rt_name_intern(rt_str s)
         j = (j + 1) & mask;
     }
     rt_name *n = rt_alloc(sizeof *n);
-    char *p = rt_alloc((size_t)s.len + 1);
+    char *p = rt_alloc_atomic((size_t)s.len + 1);
     if (s.len) memcpy(p, s.p, (size_t)s.len);
     p[s.len] = 0;
     n->s = (rt_str){ p, s.len };
@@ -231,12 +230,11 @@ static void ntab_insert_raw(ntab *t, const rt_name *n, rt_val v, int64_t seq)
 
 static void ntab_rehash(ntab *t)
 {
-    int64_t ncap = 8;
+    int64_t ncap = 4;
     while (ncap < (t->live + 2) * 2) ncap <<= 1;
     ntab_ent *old = t->ent;
     int64_t ocap = t->cap;
     t->ent = rt_alloc((size_t)ncap * sizeof(ntab_ent));
-    memset(t->ent, 0, (size_t)ncap * sizeof(ntab_ent));
     t->cap = ncap;
     t->used = 0;
     for (int64_t i = 0; i < ocap; i++) if (old[i].name && old[i].name != &ntab_tomb) ntab_insert_raw(t, old[i].name, old[i].v, old[i].seq);
@@ -247,7 +245,6 @@ void ntab_put(ntab **tp, const rt_name *n, rt_val v)
     ntab *t = *tp;
     if (!t) {
         t = rt_alloc(sizeof *t);
-        memset(t, 0, sizeof *t);
         *tp = t;
     }
     if (t->dict) { dict_set_name(t->dict, n, v); return; }
@@ -439,7 +436,6 @@ rt_obj *rt_obj_new(rt_class *c, size_t size)
     class_ready(c);
     if (size < sizeof(rt_obj)) size = sizeof(rt_obj);
     rt_obj *o = rt_alloc(size);
-    memset(o, 0, size);
     o->cls = c;
     if (c->ready & RT_CLS_HAS_DEL) {
         rt_gc_set_finalizer_runner(rt_obj_run_finalizer);
@@ -655,7 +651,8 @@ static rt_val invoke_func(const rt_func *fn, rt_val *args, int64_t nargs)
         rt_val env = fn->env;
         r = fn->fn(&env, 1);
     } else {
-        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        rt_val sbuf[16];
+        rt_val *buf = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
         buf[0] = fn->env;
         for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
         r = fn->fn(buf, nargs + 1);
@@ -665,21 +662,23 @@ static rt_val invoke_func(const rt_func *fn, rt_val *args, int64_t nargs)
     return r;
 }
 
-static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, int64_t *out_n);   /* rt_sig.inc */
+static rt_val *bind_sig(const rt_func *fn, rt_val *pos, int64_t npos, const char *const *kn, rt_val *kv, int64_t nkw, int64_t *out_n, rt_val *sbuf, int64_t scap);   /* rt_sig.inc */
 static _Noreturn void kw_unexpected(const rt_func *fn, const char *bad, int64_t first);   /* rt_sig.inc */
 
 static rt_val call_func(const rt_func *fn, rt_val *args, int64_t nargs)
 {
     if (fn->sig) {
         int64_t n;
-        rt_val *full = bind_sig(fn, args, nargs, NULL, NULL, 0, &n);
+        rt_val sbuf[16];
+        rt_val *full = bind_sig(fn, args, nargs, NULL, NULL, 0, &n, sbuf, 16);
         return invoke_func(fn, full, n);
     }
     if (fn->nparams < 0) return invoke_func(fn, args, nargs);
     int64_t required = fn->nparams - fn->ndefaults;
     if (nargs > fn->nparams || nargs < required) arg_count_fail(fn, nargs);
     if (nargs == fn->nparams) return invoke_func(fn, args, nargs);
-    rt_val *full = rt_alloc((size_t)fn->nparams * sizeof(rt_val));
+    rt_val fbuf[16];
+    rt_val *full = fn->nparams <= 16 ? fbuf : rt_alloc((size_t)fn->nparams * sizeof(rt_val));
     for (int64_t i = 0; i < fn->nparams; i++) full[i] = i < nargs ? args[i] : fn->defaults[i - required];
     return invoke_func(fn, full, fn->nparams);
 }
@@ -766,7 +765,8 @@ rt_val rt_cell_set(rt_val cell, rt_val v)
 rt_val call_self(rt_val fn, rt_val self, rt_val *args, int64_t nargs)     /* fn(self, *args) */
 {
     if (nargs == 0) return rt_val_call(fn, &self, 1);
-    rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+    rt_val sbuf[16];
+    rt_val *buf = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
     buf[0] = self;
     for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
     return rt_val_call(fn, buf, nargs + 1);
@@ -798,7 +798,8 @@ static rt_val call_special_kw(rt_val o, rt_class *c, rt_val fn, rt_val *args, in
     if (nkw == 0) return call_special(o, c, fn, args, nargs);
     if (fn.tag == RT_T_FUNC) {
         if (fn.v.fn->has_env & RT_FUNC_NOBIND) return rt_call_kw(fn, args, nargs, kn, kv, nkw);
-        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        rt_val sbuf[16];
+        rt_val *buf = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
         buf[0] = o;
         for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
         return rt_call_kw(fn, buf, nargs + 1, kn, kv, nkw);
@@ -1363,7 +1364,6 @@ static rt_val obj_dict(rt_obj *o)
     if (copy) return rt_val_dict(d);
     if (!t) {
         t = rt_alloc(sizeof *t);
-        memset(t, 0, sizeof *t);
         o->extra = t;
     }
     t->dict = d;
@@ -1379,7 +1379,6 @@ static void obj_dict_assign(rt_obj *o, rt_dict *d)
     ntab *t = (ntab *)o->extra;
     if (!t) {
         t = rt_alloc(sizeof *t);
-        memset(t, 0, sizeof *t);
         o->extra = t;
     }
     if (!cls_has_fields(c) && !obj_hidden_attrs(c)) {
@@ -1835,7 +1834,8 @@ rt_val call_func_kw(const rt_func *fn, rt_val *pos, int64_t npos, const char *co
 {
     if (fn->sig) {
         int64_t n;
-        rt_val *full = bind_sig(fn, pos, npos, kn, kv, nkw, &n);
+        rt_val sbuf[16];
+        rt_val *full = bind_sig(fn, pos, npos, kn, kv, nkw, &n, sbuf, 16);
         return invoke_func(fn, full, n);
     }
     {
@@ -1845,9 +1845,11 @@ rt_val call_func_kw(const rt_func *fn, rt_val *pos, int64_t npos, const char *co
     if (fn->nparams < 0 || !fn->pnames) rt_fail_fmt("TypeError", "%s() takes no keyword arguments", fn->name ? fn->name : "?");
     int64_t n = fn->nparams;
     if (npos > n) arg_count_fail(fn, npos);
-    rt_val *full = rt_alloc((size_t)(n > 0 ? n : 1) * sizeof(rt_val));
-    bool *set = rt_alloc((size_t)(n > 0 ? n : 1));
-    memset(set, 0, (size_t)(n > 0 ? n : 1));
+    rt_val fbuf[16];
+    bool set_buf[32];
+    rt_val *full = n <= 16 ? fbuf : rt_alloc((size_t)n * sizeof(rt_val));
+    bool *set = n <= 32 ? set_buf : rt_alloc_atomic((size_t)n);
+    if (n > 0) memset(set, 0, (size_t)n);
     for (int64_t i = 0; i < npos; i++) { full[i] = pos[i]; set[i] = true; }
     for (int64_t j = 0; j < nkw; j++) {
         int64_t idx = -1;
@@ -1877,7 +1879,8 @@ rt_val rt_call_kw(rt_val f, rt_val *args, int64_t nargs, const char *const *kn, 
     case RT_T_BOUND: {
         rt_val bout;
         if (bm_bound_call_kw(f.v.m->self, f.v.m->fn, args, nargs, kn, kv, nkw, &bout)) return bout;
-        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
+        rt_val sbuf[16];
+        rt_val *buf = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof(rt_val));
         buf[0] = f.v.m->self;
         for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
         return rt_call_kw(f.v.m->fn, buf, nargs + 1, kn, kv, nkw);
