@@ -1514,7 +1514,7 @@ static bool attr_lookup_impl(rt_val recv, const rt_name *n, rt_val *out, bool ra
         if (recv.v.o->cls == &rt_super_cls) {
             return super_obj_attr(recv, n, out);
         }
-        if (!raw && (recv.v.o->cls->ready & RT_CLS_HAS_GETATTRIBUTE)) {
+        if (!raw && (class_ready(recv.v.o->cls), cls_has_getattribute(recv.v.o->cls))) {
             rt_val gat;
             if (mro_method(recv.v.o->cls, rt_wk(RT_WK_GETATTRIBUTE), &gat)) {
                 rt_val arg = rt_val_str(n->s);
@@ -3025,7 +3025,7 @@ void rt_raw_delattr(rt_val o, const rt_name *name)
 
 rt_val rt_obj_call_method(rt_val recv, const rt_name *n, rt_val *args, int64_t nargs)
 {
-    if (recv.tag == RT_T_OBJ && recv.v.o->cls != &rt_super_cls && !(recv.v.o->cls->ready & RT_CLS_HAS_GETATTRIBUTE)) {
+    if (recv.tag == RT_T_OBJ && recv.v.o->cls != &rt_super_cls && !(class_ready(recv.v.o->cls), cls_has_getattribute(recv.v.o->cls))) {
         rt_val f;
         bool bind;
         if (obj_find(recv, n, &f, &bind)) {
