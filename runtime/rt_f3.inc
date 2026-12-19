@@ -297,12 +297,18 @@ rt_val rt_f3_ascii(rt_val *a, int64_t n)
 rt_bool rt_f3_isinstance(rt_val x, rt_val spec)
 {
     if (spec.tag == RT_T_CLASS) {
+        if (x.tag == RT_T_OBJ && x.v.o->cls == spec.v.c) return true;
         bool hooked;
-        if (rt_cls_ops && !(x.tag == RT_T_OBJ && x.v.o->cls == spec.v.c) && rt_cls_ops->check_hook(spec.v.c, "__instancecheck__", x, &hooked)) return hooked;
+        if (rt_cls_ops && rt_cls_ops->check_hook(spec.v.c, "__instancecheck__", x, &hooked)) return hooked;
         return f3_isinstance_plain(x, spec.v.c);
     }
     if (spec.tag == RT_T_TUPLE) {
-        for (int64_t i = 0; i < spec.v.t->len; i++) if (rt_f3_isinstance(x, spec.v.t->items[i])) return true;
+        const rt_tuple *t = spec.v.t;
+        for (int64_t i = 0; i < t->len; i++) {
+            rt_val it = t->items[i];
+            if (it.tag == RT_T_CLASS && x.tag == RT_T_OBJ && x.v.o->cls == it.v.c) return true;
+            if (rt_f3_isinstance(x, it)) return true;
+        }
         return false;
     }
     if (spec.tag == RT_T_OBJ && spec.v.o->cls == &rt_type_union) {

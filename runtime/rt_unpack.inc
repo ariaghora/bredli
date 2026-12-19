@@ -6,6 +6,26 @@ int rt_unpack_mode = 0;
 
 rt_list *rt_unpack(rt_val x, int64_t n, int64_t star)
 {
+    if (star < 0 && x.tag == RT_T_TUPLE) {
+        const rt_tuple *t = x.v.t;
+        if (t->len < n) rt_fail_fmt("ValueError", "not enough values to unpack (expected %lld, got %lld)", (long long)n, (long long)t->len);
+        if (t->len > n) rt_fail_fmt("ValueError", "too many values to unpack (expected %lld, got %lld)", (long long)n, (long long)t->len);
+        rt_list *out = rt_list_new_cap(n > 0 ? n : 1);
+        if (n > 0) { memcpy(out->u.v, t->items, (size_t)n * sizeof(rt_val)); out->len = n; }
+        return out;
+    }
+    if (star < 0 && x.tag == RT_T_LIST) {
+        const rt_list *l = x.v.l;
+        if (l->len < n) rt_fail_fmt("ValueError", "not enough values to unpack (expected %lld, got %lld)", (long long)n, (long long)l->len);
+        if (l->len > n) rt_fail_fmt("ValueError", "too many values to unpack (expected %lld, got %lld)", (long long)n, (long long)l->len);
+        rt_list *out = rt_list_new_cap(n > 0 ? n : 1);
+        if (n > 0) {
+            if (l->kind == RT_LIST_VAL) memcpy(out->u.v, l->u.v, (size_t)n * sizeof(rt_val));
+            else for (int64_t k = 0; k < n; k++) out->u.v[k] = rt_val_int(l->u.i[k]);
+            out->len = n;
+        }
+        return out;
+    }
     rt_list *out = rt_list_new_cap(n > 0 ? n : 1);
     rt_unpack_mode = 1;
     rt_iter it = rt_val_iter(x);

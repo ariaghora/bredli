@@ -442,33 +442,41 @@ rt_val rt_zip_val(void) { return rt_val_func(&rt_zip_fn); }
 /* the with statement: the parser's try/except/finally calls these three (docs/DESIGN.md "Generators", with) */
 rt_val rt_with_enter(rt_val mgr)
 {
-    rt_val f;
-    bool bind;
-    const rt_name *en = rt_name_c("__enter__");
-    const rt_name *xn = rt_name_c("__exit__");
-    bool has_e = mgr.tag == RT_T_OBJ && obj_find(mgr, en, &f, &bind);
-    bool has_x = mgr.tag == RT_T_OBJ && obj_find(mgr, xn, &f, &bind);
+    static const rt_name *en, *xn;
+    if (!en) { en = rt_name_c("__enter__"); xn = rt_name_c("__exit__"); }
+    rt_val ef, xf;
+    bool ebind = false, xbind = false;
+    bool has_e = mgr.tag == RT_T_OBJ && obj_find(mgr, en, &ef, &ebind);
+    bool has_x = mgr.tag == RT_T_OBJ && obj_find(mgr, xn, &xf, &xbind);
     if (!has_x) rt_fail_fmt("TypeError", "'%s' object does not support the context manager protocol (missed __exit__ method)", tag_name(mgr));
     if (!has_e) rt_fail_fmt("TypeError", "'%s' object does not support the context manager protocol (missed __enter__ method)", tag_name(mgr));
+    if (!(mgr.v.o->cls->ready & RT_CLS_HAS_GETATTRIBUTE) && ef.tag == RT_T_FUNC) {
+        if (ebind && !(ef.v.fn->has_env & RT_FUNC_NOBIND)) return call_self(ef, mgr, NULL, 0);
+        return rt_val_call(ef, NULL, 0);
+    }
     return rt_obj_call_method(mgr, en, NULL, 0);
 }
 
 rt_bool rt_with_exit(rt_val mgr, rt_val exc)
 {
+    static const rt_name *xn;
+    if (!xn) xn = rt_name_c("__exit__");
     rt_val a[3];
     a[0] = rt_val_type(exc);
     a[1] = exc;
     a[2] = rt_val_none();
-    return rt_val_truthy(rt_obj_call_method(mgr, rt_name_c("__exit__"), a, 3));
+    return rt_val_truthy(rt_obj_call_method(mgr, xn, a, 3));
 }
 
 rt_val rt_with_exit_none(rt_val mgr)
 {
+    static const rt_name *xn;
+    if (!xn) xn = rt_name_c("__exit__");
     rt_val a[3];
     a[0] = rt_val_none();
     a[1] = rt_val_none();
     a[2] = rt_val_none();
-    (void)rt_obj_call_method(mgr, rt_name_c("__exit__"), a, 3);
+    (void)rt_obj_call_method(mgr, xn, a, 3);
     return rt_val_none();
 }
 
@@ -476,7 +484,7 @@ rt_val rt_with_exit_none(rt_val mgr)
 rt_val rt_next_builtin(rt_val it, int has_default, rt_val dflt)
 {
     rt_val f;
-    if (it.tag != RT_T_OBJ || !mro_method(it.v.o->cls, rt_name_c("__next__"), &f)) {
+    if (it.tag != RT_T_OBJ || !mro_method(it.v.o->cls, rt_wk(RT_WK_NEXT), &f)) {
         rt_fail_fmt("TypeError", "'%s' object is not an iterator", tag_name(it));
     }
     rt_val out;

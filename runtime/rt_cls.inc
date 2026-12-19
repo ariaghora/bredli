@@ -373,7 +373,7 @@ static rt_val cls_default_construct(rt_class *c, rt_val *args, int64_t nargs, co
     class_ready(c);
     if (nkw == 0) return class_construct_plain(c, args, nargs);
     rt_val init_fn;
-    if (c->construct || !mro_method(c, cls_nm("__init__"), &init_fn)) rt_fail_fmt("TypeError", "%s() takes no arguments", c->name);
+    if (c->construct || !mro_method(c, rt_wk(RT_WK_INIT), &init_fn)) rt_fail_fmt("TypeError", "%s() takes no arguments", c->name);
     rt_val self = c->is_exc ? exc_new_instance(c, args, nargs) : cls_alloc(c, args, nargs);
     rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof *buf);
     buf[0] = self;
@@ -403,17 +403,18 @@ static bool cls_construct_hook(rt_class *c, rt_val *args, int64_t nargs, const c
     rt_val fn;
     rt_val cv = rt_val_class(c);
     rt_class *m = cls_meta(c);
-    if (m != &rt_type_type && mro_method(m, cls_nm("__call__"), &fn)) {
+    if (m != &rt_type_type && mro_method(m, rt_wk(RT_WK_CALL), &fn)) {
         *out = rt_call_special_kw(cv, m, fn, args, nargs, kn, kv, nkw);
         return true;
     }
-    if (mro_method(c, cls_nm("__new__"), &fn)) {
-        rt_val *buf = rt_alloc((size_t)(nargs + 1) * sizeof *buf);
+    if (mro_method(c, rt_wk(RT_WK_NEW), &fn)) {
+        rt_val sbuf[16];
+        rt_val *buf = nargs < 16 ? sbuf : rt_alloc((size_t)(nargs + 1) * sizeof *buf);
         buf[0] = cv;
         for (int64_t i = 0; i < nargs; i++) buf[i + 1] = args[i];
         rt_val obj = nkw ? rt_call_kw(fn, buf, nargs + 1, kn, kv, nkw) : rt_val_call(fn, buf, nargs + 1);
         rt_val init;
-        if (obj.tag == RT_T_OBJ && rt_class_is_subclass(obj.v.o->cls, c) && mro_method(obj.v.o->cls, cls_nm("__init__"), &init)) {
+        if (obj.tag == RT_T_OBJ && rt_class_is_subclass(obj.v.o->cls, c) && mro_method(obj.v.o->cls, rt_wk(RT_WK_INIT), &init)) {
             buf[0] = obj;
             rt_val r = nkw ? rt_call_kw(init, buf, nargs + 1, kn, kv, nkw) : rt_val_call(init, buf, nargs + 1);
             if (r.tag != RT_T_NONE) rt_fail_fmt("TypeError", "__init__() should return None, not '%s'", tag_name(r));
@@ -502,7 +503,7 @@ static bool cls_native_kw(const rt_func *f, rt_val *pos, int64_t npos, const cha
     if (f == &ond_f_init) {
         if ((npos > 1 || nkw > 0) && npos >= 1 && pos[0].tag == RT_T_OBJ) {
             rt_val nw;
-            if (!mro_method(pos[0].v.o->cls, cls_nm("__new__"), &nw))
+            if (!mro_method(pos[0].v.o->cls, rt_wk(RT_WK_NEW), &nw))
                 rt_fail_fmt("TypeError", "%s.__init__() takes exactly one argument (the instance to initialize)", pos[0].v.o->cls->name);
         }
         *out = rt_val_none();
@@ -539,9 +540,15 @@ static bool cls_slots_deny(rt_class *c, const rt_name *name)
         else if (e->v.tag == RT_T_LIST) { rt_list_box(e->v.v.l); items = e->v.v.l->u.v; n = e->v.v.l->len; }
         for (int64_t i = 0; i < n; i++) {
             if (items[i].tag != RT_T_STR) continue;
-            const rt_name *nm = cls_mangle_slot(c->mro[k]->name, *items[i].v.s);
-            if (nm == n_dict) return false;
-            if (nm == name) listed = true;
+            const rt_str *ss = items[i].v.s;
+            if (ss->len >= 2 && ss->p[0] == '_' && ss->p[1] == '_' && !(ss->len >= 4 && ss->p[ss->len - 2] == '_' && ss->p[ss->len - 1] == '_')) {
+                const rt_name *nm = cls_mangle_slot(c->mro[k]->name, *ss);
+                if (nm == n_dict) return false;
+                if (nm == name) listed = true;
+            } else {
+                if (ss->len == 8 && memcmp(ss->p, "__dict__", 8) == 0) return false;
+                if (ss == &name->s || (ss->len == name->s.len && (ss->len == 0 || memcmp(ss->p, name->s.p, (size_t)ss->len) == 0))) listed = true;
+            }
         }
     }
     return !listed;
@@ -553,7 +560,12 @@ static bool cls_check_hook(rt_class *c, const char *meth, rt_val arg, bool *res)
     rt_class *m = cls_meta(c);
     if (m == &rt_type_type) return false;
     rt_val fn;
-    if (!mro_method(m, cls_nm(meth), &fn)) return false;
+    const rt_name *mn = (meth[0] == '_' && meth[1] == '_' && meth[2] == 'i' && strcmp(meth, "__instancecheck__") == 0)
+        ? rt_wk(RT_WK_INSTANCECHECK)
+        : (meth[0] == '_' && meth[1] == '_' && meth[2] == 's' && strcmp(meth, "__subclasscheck__") == 0)
+            ? rt_wk(RT_WK_SUBCLASSCHECK)
+            : cls_nm(meth);
+    if (!mro_method(m, mn, &fn)) return false;
     rt_val r = call_self(fn, rt_val_class(c), &arg, 1);
     *res = rt_val_truthy(r);
     return true;

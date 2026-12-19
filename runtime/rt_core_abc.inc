@@ -220,7 +220,10 @@ static rt_val abc_f_reset_caches(rt_val *a, int64_t n)
 /* object_new's check: a class whose own `__abstractmethods__` is not empty cannot be instantiated */
 static void abc_check_abstract(rt_class *c)
 {
-    const ntab_ent *e = ntab_find((const ntab *)c->extra, abc_nm("__abstractmethods__"));
+    if (!c->extra) return;
+    static const rt_name *n_absm;
+    if (!n_absm) n_absm = abc_nm("__abstractmethods__");
+    const ntab_ent *e = ntab_find((const ntab *)c->extra, n_absm);
     if (!e || e->v.tag != RT_T_SET || e->v.v.st->used == 0) return;
     rt_list *names = rt_list_new();
     rt_iter it = rt_val_iter(e->v);

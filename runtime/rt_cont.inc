@@ -861,6 +861,7 @@ rt_iter rt_val_iter(rt_val x)
     }
 }
 
+#undef rt_iter_next
 rt_bool rt_iter_next(rt_iter *it, rt_val *out)
 {
     switch (it->kind) {

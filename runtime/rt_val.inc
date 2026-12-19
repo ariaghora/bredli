@@ -817,6 +817,22 @@ static _Noreturn void index_type_error(const char *what, rt_val i)
 
 rt_val rt_val_getitem(rt_val x, rt_val i)
 {
+    if (x.tag == RT_T_DICT) return rt_dict_get(x.v.d, i);
+    if (i.tag == RT_T_INT) {
+        int64_t k = i.v.i;
+        if (x.tag == RT_T_TUPLE) {
+            const rt_tuple *t = x.v.t;
+            if ((uint64_t)k < (uint64_t)t->len) return t->items[k];
+            if (k < 0 && (uint64_t)(k + t->len) < (uint64_t)t->len) return t->items[k + t->len];
+            rt_fail("IndexError", "tuple index out of range");
+        }
+        if (x.tag == RT_T_LIST) {
+            const rt_list *l = x.v.l;
+            if (k < 0) k += l->len;
+            if ((uint64_t)k < (uint64_t)l->len) return rt_list_item(l, k);
+            rt_fail("IndexError", "list index out of range");
+        }
+    }
     rt_val sa, sb, sc;
     if (i.tag == RT_T_OBJ && x.tag != RT_T_DICT && x.tag != RT_T_OBJ && x.tag != RT_T_CLASS && rt_slice_unpack(i, &sa, &sb, &sc))
         return rt_val_slice(x, sa, sb, sc);
@@ -1614,8 +1630,17 @@ rt_val rt_val_call_method_nm(rt_val recv, const rt_name *nm, rt_val *args, int64
             rt_list_append(recv.v.l, args[0]);
             return rt_val_none();
         }
+        if (bid == RT_BM_extend && nargs == 1) {
+            rt_list_extend(recv.v.l, args[0]);
+            return rt_val_none();
+        }
         break;
     case RT_T_DICT:
+        if (bid == RT_BM_get && (nargs == 1 || nargs == 2)) {
+            rt_val out;
+            if (rt_dict_lookup(recv.v.d, args[0], &out)) return out;
+            return nargs == 2 ? args[1] : rt_val_none();
+        }
         if (bid == RT_BM_keys) { no_args("dict", name, nargs); return rt_dict_keys(recv.v.d); }
         if (bid == RT_BM_values) { no_args("dict", name, nargs); return rt_dict_values(recv.v.d); }
         if (bid == RT_BM_items) { no_args("dict", name, nargs); return rt_dict_items(recv.v.d); }
@@ -1627,6 +1652,10 @@ rt_val rt_val_call_method_nm(rt_val recv, const rt_name *nm, rt_val *args, int64
     case RT_T_TUPLE: break;
     case RT_T_SET:
         if (bid == RT_BM___iter__) break;
+        if (bid == RT_BM_add && nargs == 1 && !recv.v.st->frozen) {
+            rt_set_add(recv.v.st, args[0]);
+            return rt_val_none();
+        }
         return rt_set_ops->call_method(recv, name, args, nargs);
     case RT_T_BYTES: case RT_T_BYTEARRAY: case RT_T_MEMVIEW:
         if (bid == RT_BM___iter__ && recv.tag != RT_T_MEMVIEW) break;

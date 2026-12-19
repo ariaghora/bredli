@@ -800,6 +800,26 @@ rt_val rt_dict_keys(rt_dict *d);  rt_val rt_dict_values(rt_dict *d);  rt_val rt_
 /* ---------- iteration: rt_iter it = rt_val_iter(x); rt_val v; while (rt_iter_next(&it, &v)) { ... } ---------- */
 rt_iter rt_val_iter(rt_val x);                                           /* TypeError: 'int' object is not iterable */
 rt_bool rt_iter_next(rt_iter *it, rt_val *out);                          /* list: live; dict: RuntimeError: dictionary changed size during iteration */
+static inline rt_bool rt_iter_next_inline(rt_iter *it, rt_val *out)
+{
+    if (it->kind == RT_IT_TUPLE) {
+        if (it->pos < it->u.t->len) { *out = it->u.t->items[it->pos++]; return true; }
+        it->kind = RT_IT_DONE;
+        return false;
+    }
+    if (it->kind == RT_IT_LIST) {
+        rt_list *l = it->u.l;
+        if (it->pos < l->len) {
+            int64_t p = it->pos++;
+            *out = l->kind == RT_LIST_INT ? rt_val_int(l->u.i[p]) : l->u.v[p];
+            return true;
+        }
+        it->kind = RT_IT_DONE;
+        return false;
+    }
+    return (rt_iter_next)(it, out);
+}
+#define rt_iter_next(it, out) rt_iter_next_inline((it), (out))
 rt_iter rt_list_iter(rt_list *l);  rt_iter rt_tuple_iter(rt_tuple *t);  rt_iter rt_dict_iter(rt_dict *d);   /* dict: keys */
 rt_iter rt_str_iter(rt_str s);                                           /* yields one-character strs */
 rt_iter rt_range_iter(rt_int start, rt_int stop, rt_int step);
@@ -1003,7 +1023,8 @@ enum {
     RT_AIC_EXTRA = 2,          /* no data desc, no field, no class attr: probe ob->extra */
     RT_AIC_CLASS_VAL = 3,      /* non-descriptor class attr (val cached); check ob->extra first */
     RT_AIC_PROPERTY = 4,       /* exact builtin property with direct 1-param plain C fget & no __getattr__ */
-    RT_AIC_BOUND = 5           /* class method rt_func*; check ob->extra first, else bind */
+    RT_AIC_BOUND = 5,          /* class method rt_func*; check ob->extra first, else bind */
+    RT_AIC_CLS_VAL = 6         /* attribute on RT_T_CLASS receiver (non-descriptor or staticmethod) */
 };
 typedef struct {
     uint64_t epoch;
@@ -1014,7 +1035,7 @@ typedef struct {
     uint8_t kind;
 } rt_attr_ic_ent;
 typedef struct {
-    rt_attr_ic_ent e[2];
+    rt_attr_ic_ent e[4];
     uint8_t next;
 } rt_attr_ic;
 
@@ -1027,11 +1048,19 @@ typedef struct {
     uint8_t kind;
 } rt_setattr_ic_ent;
 typedef struct {
-    rt_setattr_ic_ent e[2];
+    rt_setattr_ic_ent e[4];
     uint8_t next;
 } rt_setattr_ic;
 
-enum { RT_CIC_EMPTY = 0, RT_CIC_DIRECT = 1, RT_CIC_FUNC = 2, RT_CIC_NOBIND = 3, RT_CIC_CLASSMETHOD = 4 };
+enum {
+    RT_CIC_EMPTY = 0,
+    RT_CIC_DIRECT = 1,
+    RT_CIC_FUNC = 2,
+    RT_CIC_NOBIND = 3,
+    RT_CIC_CLASSMETHOD = 4,
+    RT_CIC_CLS_NOBIND = 5,
+    RT_CIC_CLS_CLASSMETHOD = 6
+};
 typedef struct {
     uint64_t epoch;
     const rt_class *cls;
@@ -1039,7 +1068,7 @@ typedef struct {
     uint8_t kind;
 } rt_call_ic_ent;
 typedef struct {
-    rt_call_ic_ent e[2];
+    rt_call_ic_ent e[4];
     uint8_t next;
 } rt_call_ic;
 
@@ -1049,15 +1078,18 @@ rt_val rt_val_call_method_ic_slow(rt_val recv, const rt_name *nm, rt_val *args, 
 
 static inline rt_val rt_val_getattr_ic(rt_val o, const rt_name *name, rt_attr_ic *ic)
 {
+    uint64_t ep = rt_mro_epoch;
+    const rt_attr_ic_ent *e = &ic->e[0];
     if (o.tag == RT_T_OBJ) {
         rt_obj *ob = o.v.o;
-        const rt_attr_ic_ent *e = &ic->e[0];
-        if (e->cls == ob->cls && e->epoch == rt_mro_epoch) {
+        if (e->cls == ob->cls && e->epoch == ep) {
             if (e->kind == RT_AIC_CLASS_VAL && !ob->extra) return e->val;
             if (e->kind == RT_AIC_FIELD && !ob->extra && (e->present_offset < 0 || *((const uint8_t *)ob + e->present_offset) != 0))
                 return *(const rt_val *)((const char *)ob + e->offset);
             if (e->kind == RT_AIC_PROPERTY) return e->val.v.fn->fn(&o, 1);
         }
+    } else if (o.tag == RT_T_CLASS) {
+        if (e->cls == o.v.c && e->epoch == ep && e->kind == RT_AIC_CLS_VAL) return e->val;
     }
     return rt_val_getattr_ic_slow(o, name, ic);
 }
