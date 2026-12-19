@@ -72,9 +72,9 @@ par_worker_count :: proc() -> int {
 }
 
 par_init_worker_arenas :: proc(w: int) {
-	arena_check(vmem.arena_init_growing(&par_pool.persist_arenas[w], 4 * mem.Megabyte))
-	arena_check(vmem.arena_init_growing(&par_pool.stage_arenas[w], 4 * mem.Megabyte))
-	arena_check(vmem.arena_init_growing(&par_pool.scratch_arenas[w], 1 * mem.Megabyte))
+	arena_check(vmem.arena_init_growing(&par_pool.persist_arenas[w], 256 * mem.Kilobyte))
+	arena_check(vmem.arena_init_growing(&par_pool.stage_arenas[w], 256 * mem.Kilobyte))
+	arena_check(vmem.arena_init_growing(&par_pool.scratch_arenas[w], 64 * mem.Kilobyte))
 	par_pool.persist_arenas[w].flags += {.Single_Thread}
 	par_pool.stage_arenas[w].flags += {.Single_Thread}
 	par_pool.scratch_arenas[w].flags += {.Single_Thread}
@@ -186,7 +186,7 @@ par_for :: proc(
 
 	sync.mutex_lock(&par_pool.mu)
 	par_pool.job_fn = fn
-	par_pool.job_data = user_data
+	par_pool.job_data = rawptr(uintptr(user_data))
 	par_pool.job_count = count
 	par_pool.job_chunk = eff_chunk
 	par_pool.job_alloc_mode = alloc_mode
@@ -202,6 +202,7 @@ par_for :: proc(
 	for par_pool.active_workers > 0 {
 		sync.cond_wait(&par_pool.done_cond, &par_pool.mu)
 	}
+	par_pool.job_data = nil
 	sync.mutex_unlock(&par_pool.mu)
 }
 

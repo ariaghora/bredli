@@ -355,6 +355,7 @@ queue_runtime_jobs :: proc(
 	cache_dir, fp: string,
 	index: ^Cache_Index,
 	jobs: ^[dynamic]Cc_Job,
+	allow_parallel := true,
 ) -> (rt_objects: [dynamic]string, rt_cached: int, rt_total: int) {
 	if !rt_dir_is_split(rt_dir, embedded) {
 		obj := strings.concatenate({tmp, "/rt.o"})
@@ -389,7 +390,8 @@ queue_runtime_jobs :: proc(
 		has_hdrs  = h_ok && ih_ok,
 		results   = results,
 	}
-	par_for(rt_total, 2, 2, .Persist, &prep_ctx, rt_prep_worker)
+	min_par := 2 if allow_parallel else (rt_total + 1)
+	par_for(rt_total, min_par, 2, .Persist, &prep_ctx, rt_prep_worker)
 
 	for u, i in RT_UNITS {
 		res := results[i]
@@ -564,7 +566,7 @@ build_split :: proc(opts: Options, units: []Split_Unit, tmp: string) -> (msg: st
 	jobs := make([dynamic]Cc_Job)
 	objects := make([dynamic]string, 0, len(units))
 
-	rt_objects, rt_cached, rt_total := queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, &cache_index, &jobs)
+	rt_objects, rt_cached, rt_total := queue_runtime_jobs(rt_dir, tmp, embedded, use_cache, cache_dir, fp, &cache_index, &jobs, len(units) > 1)
 	rt_missing := rt_total - rt_cached
 
 	total := len(units)
