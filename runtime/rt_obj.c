@@ -1,7 +1,10 @@
-/* canopy runtime: objects, classes, descriptors, signatures, attribute suggestions, native payloads. */
+/* canopy runtime: objects, classes, calls, inline caches, descriptors, signatures, attribute suggestions. */
 #include "rt_internal.h"
 #include "rt_attrnames.inc"
-#include "rt_obj.inc"
+#include "rt_name_cls.inc"
+#include "rt_inst.inc"
+#include "rt_call.inc"
+#include "rt_ic.inc"
 #include "rt_sig.inc"
 #include "rt_descr.inc"
 #include "rt_suggest.inc"
