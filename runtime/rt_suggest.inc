@@ -329,10 +329,10 @@ rt_val rt_dir_default(rt_val x)
 rt_val rt_dir_val(rt_val x)
 {
     rt_val res;
-    if (obj_dunder(x, "__dir__", NULL, 0, &res)) return dir_from_iterable(res);
+    if (obj_dunder_nm(x, rt_wk(RT_WK_DIR), NULL, 0, &res)) return dir_from_iterable(res);
     if (x.tag == RT_T_OBJ && rt_class_is_subclass(x.v.o->cls, &rt_native_module_class)) {
         rt_val dflt = { RT_T_DUMMY, { 0 } };
-        rt_val mfn = rt_val_getattr_default(x, rt_name_c("__dir__"), dflt);
+        rt_val mfn = rt_val_getattr_default(x, rt_wk(RT_WK_DIR), dflt);
         if (mfn.tag != RT_T_DUMMY) {
             res = rt_val_call(mfn, NULL, 0);
             return dir_from_iterable(res);

@@ -769,7 +769,7 @@ rt_pint rt_range_arg(rt_val v)                                           /* a ra
         if (rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&v, RT_T_INT);
         if (v.tag == RT_T_OBJ) {
             rt_val idx;
-            if (obj_dunder(v, "__index__", NULL, 0, &idx)) {
+            if (obj_dunder_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &idx)) {
                 if (idx.tag == RT_T_INT || idx.tag == RT_T_BIG) return idx;
                 if (idx.tag == RT_T_BOOL) return rt_val_int(idx.v.i);
                 rt_fail_fmt("TypeError", "__index__ returned non-int (type %s)", tag_name(idx));

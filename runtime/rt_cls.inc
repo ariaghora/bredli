@@ -759,7 +759,7 @@ static rt_val ond_ne(rt_val *a, int64_t n)
 {
     ond_argc(n, 1);
     rt_val r;
-    if (obj_dunder(a[0], "__eq__", &a[1], 1, &r)) return is_not_impl(r) ? r : rt_val_bool(!rt_val_truthy(r));
+    if (obj_dunder_nm(a[0], rt_wk(RT_WK_EQ), &a[1], 1, &r)) return is_not_impl(r) ? r : rt_val_bool(!rt_val_truthy(r));
     return rt_val_is(a[0], a[1]) ? rt_val_bool(0) : rt_not_implemented();
 }
 static rt_val ond_order(rt_val *a, int64_t n) { (void)a; ond_argc(n, 1); return rt_not_implemented(); }

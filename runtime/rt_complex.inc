@@ -455,12 +455,12 @@ static bool cx_to_double_dunder(rt_val v, double *out)
     if (v.tag == RT_T_BIG) { *out = rt_big_to_double(v); return true; }
     if (v.tag == RT_T_OBJ) {
         rt_val r;
-        if (rt_obj_special(v, "__float__", NULL, 0, &r)) {
+        if (rt_obj_special_nm(v, rt_wk(RT_WK_FLOAT), NULL, 0, &r)) {
             if (r.tag == RT_T_FLOAT) { *out = r.v.f; return true; }
             if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_FLOAT)) { *out = r.v.f; return true; }
             rt_fail_fmt("TypeError", "%s.__float__() must return a float, not %s", tag_name(v), tag_name(r));
         }
-        if (rt_obj_special(v, "__index__", NULL, 0, &r)) {
+        if (rt_obj_special_nm(v, rt_wk(RT_WK_INDEX), NULL, 0, &r)) {
             if (r.tag == RT_T_INT || r.tag == RT_T_BOOL) { *out = (double)r.v.i; return true; }
             if (r.tag == RT_T_BIG) { *out = rt_big_to_double(r); return true; }
             if (r.tag == RT_T_OBJ && rt_cls_ops && rt_cls_ops->pl_unwrap_tag(&r, RT_T_INT)) {

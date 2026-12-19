@@ -56,7 +56,7 @@ rt_val rt_f3_divmod(rt_val *a, int64_t n)
     (void)n;
     rt_val x = a[0], y = a[1], out;
     if (x.tag == RT_T_OBJ || y.tag == RT_T_OBJ) {
-        if (rt_obj_binop("__divmod__", "__rdivmod__", x, y, &out)) return out;
+        if (rt_obj_binop_nm(rt_wk(RT_WK_DIVMOD), rt_wk(RT_WK_RDIVMOD), x, y, &out)) return out;
     } else if ((f3_int(x) || x.tag == RT_T_FLOAT) && (f3_int(y) || y.tag == RT_T_FLOAT)) {
         if (f3_zero(y)) rt_fail("ZeroDivisionError", "division by zero");
         rt_tuple *t = rt_tuple_new(2);
@@ -122,7 +122,7 @@ rt_val rt_f3_pow(rt_val *a, int64_t n)
         rt_val args[2], out;
         args[0] = y;
         args[1] = z;
-        if (rt_obj_special(x, "__pow__", args, 2, &out) && !rt_is_not_impl_obj(out)) return out;
+        if (rt_obj_special_nm(x, rt_wk(RT_WK_POW), args, 2, &out) && !rt_is_not_impl_obj(out)) return out;
     }
     if (!(f3_int(x) && f3_int(y) && f3_int(z))) {
         if (x.tag == RT_T_COMPLEX || y.tag == RT_T_COMPLEX || z.tag == RT_T_COMPLEX) rt_fail("ValueError", "complex modulo");

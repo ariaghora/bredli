@@ -90,13 +90,13 @@ rt_iter rt_iter_reversed(rt_val x)
     }
     case RT_T_OBJ: {
         rt_val rev;
-        if (obj_dunder(x, "__reversed__", NULL, 0, &rev)) return rt_val_iter(rev);
+        if (obj_dunder_nm(x, rt_wk(RT_WK_REVERSED), NULL, 0, &rev)) return rt_val_iter(rev);
         if (rt_cls_ops && rt_cls_ops->pl_obj_kind(x)) return rt_iter_reversed(((rt_pobj *)x.v.o)->payload);      /* an instance of a class that derives from list, tuple, str, dict ... */
         rt_fail_fmt("TypeError", "'%s' object is not reversible", tag_name(x));
     }
     case RT_T_CLASS: {
         rt_val rev;
-        if (obj_dunder(x, "__reversed__", NULL, 0, &rev)) return rt_val_iter(rev);
+        if (obj_dunder_nm(x, rt_wk(RT_WK_REVERSED), NULL, 0, &rev)) return rt_val_iter(rev);
         rt_fail_fmt("TypeError", "'%s' object is not reversible", tag_name(x));
     }
     default:

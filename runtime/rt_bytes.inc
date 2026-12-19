@@ -136,7 +136,7 @@ bool by_buf(rt_val v, const unsigned char **p, int64_t *n)
  * its result, which must be a bytes (a bytearray is refused too) */
 bool by_dunder_bytes(rt_val o, rt_val *out)
 {
-    if (o.tag != RT_T_OBJ || !rt_obj_special(o, "__bytes__", NULL, 0, out)) return false;
+    if (o.tag != RT_T_OBJ || !rt_obj_special_nm(o, rt_wk(RT_WK_BYTES), NULL, 0, out)) return false;
     if (out->tag != RT_T_BYTES) rt_fail_fmt("TypeError", "%s.__bytes__() must return a bytes, not %s", tag_name(o), tag_name(*out));
     return true;
 }
