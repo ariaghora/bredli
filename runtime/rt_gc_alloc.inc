@@ -186,9 +186,6 @@ static uintptr_t gc_flat_base;
 static uintptr_t gc_flat_span;
 static int gc_flat_complete;
 static int gc_flat_need_rebuild = 1;
-static gc_page **gc_young_pages;
-static size_t gc_young_pages_len;
-static size_t gc_young_pages_cap;
 static gc_page **gc_dirty_pages;
 static size_t gc_dirty_pages_len;
 static size_t gc_dirty_pages_cap;
@@ -502,23 +499,6 @@ static void gc_cons_old_push(gc_page *p)
     gc_cons_old_pages[gc_cons_old_len++] = p;
 }
 
-static void gc_young_page_push(gc_page *p)
-{
-    if (!gc_flat_complete || gc_flat_need_rebuild) return;
-    uintptr_t a = (uintptr_t)p;
-    if (a < gc_flat_base || (a - gc_flat_base) >= gc_flat_span) {
-        gc_flat_need_rebuild = 1;
-        return;
-    }
-    if (gc_young_pages_len == gc_young_pages_cap) {
-        size_t nc = gc_young_pages_cap ? gc_young_pages_cap * 2 : 128;
-        gc_page **nr = realloc(gc_young_pages, nc * sizeof *nr);
-        if (!nr) { gc_flat_need_rebuild = 1; return; }
-        gc_young_pages = nr;
-        gc_young_pages_cap = nc;
-    }
-    gc_young_pages[gc_young_pages_len++] = p;
-}
 
 static void gc_dirty_page_push(gc_page *p)
 {

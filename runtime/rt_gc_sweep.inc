@@ -36,15 +36,8 @@ static void gc_collect_body(int scan_stack, int run_finalizers, int force_major,
         gc_rem_large_overflow = 0;
     }
     gc_prepare_large_sorted(is_major);
-    if (!is_major && gc_flat_complete && !gc_flat_need_rebuild) {
-        for (size_t i = 0; i < gc_young_pages_len; i++) {
-            size_t pg = (size_t)(((uintptr_t)gc_young_pages[i] - gc_flat_base) >> GC_PAGE_SHIFT);
-            gc_flat_bits[pg >> 6] |= (uint64_t)1 << (pg & 63u);
-        }
-        gc_young_pages_len = 0;
-    } else {
+    if (is_major || !gc_flat_complete || gc_flat_need_rebuild) {
         gc_prepare_flat_map();
-        gc_young_pages_len = 0;
         gc_flat_need_rebuild = 0;
     }
     if (!is_major && gc_flat_complete && gc_minor_fbits) {
