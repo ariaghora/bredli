@@ -57,6 +57,8 @@ parse_counters_reset :: proc() {
 	cv_lc_counter = 0
 	cv_counter = 0
 	p_fused_at = -1
+	p_lambda_hoists = 0
+	clear(&p_lam_hoist_list)
 }
 
 // For the tests of this file's idea: the C name prefix of a module.
