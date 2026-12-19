@@ -975,6 +975,9 @@ void rt_gen_init_props(void)
     static int done;
     if (done) return;
     done = 1;
+    rt_class_init(&rt_gen_class);
+    rt_class_init(&rt_coro_class);
+    rt_class_init(&rt_agen_class);
     gen_set_ro_prop(&rt_gen_class, "gi_running", &gnf_p_running);
     gen_set_ro_prop(&rt_gen_class, "gi_suspended", &gnf_p_suspended);
     gen_set_ro_prop(&rt_gen_class, "gi_state", &gnf_p_state);
