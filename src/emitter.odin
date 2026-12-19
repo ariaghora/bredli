@@ -138,10 +138,8 @@ emit_c :: proc() -> string {
 	em_init_close()
 	gc_root_calls := em_gc_emit_roots()
 	em_tmp = 0
-	em_ln("int main(int argc, char **argv) {")
+	em_ln("static void canopy_main(int argc, char **argv) {")
 	em_ind = 1
-	em_ln("rt_init();")
-	em_ln("rt_gc_set_stack_base(&argv);")
 	for cid in 0 ..< len(classes) {
 		for b in classes[cid].bases {
 			if b.native {
@@ -180,6 +178,12 @@ emit_c :: proc() -> string {
 		em_ln(name, "();")
 	}
 	em_ln("rt_finish();")
+	em_ind = 0
+	em_ln("}")
+	em_ln()
+	em_ln("int main(int argc, char **argv) {")
+	em_ind = 1
+	em_ln("rt_run_main(canopy_main, argc, argv);")
 	em_ln("return 0;")
 	em_ind = 0
 	em_ln("}")

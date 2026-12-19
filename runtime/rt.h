@@ -372,6 +372,7 @@ rt_int rt_num_to_int(rt_num);               /* float: truncation rules of rt_flo
 void *rt_alloc(size_t n);                                               /* GC-managed, 16 byte aligned, zeroed, scannable for pointers */
 void *rt_alloc_atomic(size_t n);                                        /* GC-managed, 16 byte aligned, contents unspecified, pointer-free */
 void rt_gc_set_stack_base(const void *p);                               /* stack base for conservative scanning (called at main entry) */
+void rt_run_main(void (*fn)(int, char **), int argc, char **argv);      /* run main body in a child stack frame below stack_base */
 void rt_gc_add_root(const void *addr, size_t size);                     /* register static/global memory range as GC root */
 void rt_gc_collect(void);                                               /* run a full conservative mark-sweep cycle */
 _Noreturn void rt_fail_fmt(const char *error_name, const char *fmt, ...);   /* printf style, message limited to 1023 bytes */

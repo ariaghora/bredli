@@ -112,6 +112,15 @@ void rt_init(void)
     rt_gc_set_stack_base(&probe);
 }
 
+void rt_run_main(void (*fn)(int, char **), int argc, char **argv)
+{
+    volatile uintptr_t stack_anchor = 0;
+    void (*volatile entry)(int, char **) = fn;
+    rt_init();
+    rt_gc_set_stack_base((const void *)&stack_anchor);
+    entry(argc, argv);
+}
+
 void rt_finish(void)
 {
     if (rt_atexit_run_hook) rt_atexit_run_hook();
