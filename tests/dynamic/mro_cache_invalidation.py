@@ -2,6 +2,12 @@
 # descriptor precedence transitions, and GC safety (no dead class retention).
 import gc
 
+def set_a(o, nm: str, v) -> None:
+    setattr(o, nm, v)
+
+def del_a(o, nm: str) -> None:
+    delattr(o, nm)
+
 # 1. Mutating a base-class method/attribute after repeated subclass lookups
 class Grand:
     val = "grand"
@@ -63,26 +69,26 @@ print("3_nondata:", before_set[-1])
 def _dset(self, obj, value):
     obj.__dict__["_stored"] = value
 
-setattr(DynDescr, "__set__", _dset)
+set_a(DynDescr, "__set__", _dset)
 print("3_after_add_set:", h.x)
 h.x = "written"
 print("3_after_write:", h.__dict__.get("_stored"))
 
 # Remove __set__ dynamically -> reverts to NON-data descriptor (instance dict wins again!)
-delattr(DynDescr, "__set__")
+del_a(DynDescr, "__set__")
 print("3_after_del_set:", h.x)
 
 # Attach __delete__ dynamically -> becomes DATA descriptor again!
 def _ddel(self, obj):
     obj.__dict__["_deleted"] = True
 
-setattr(DynDescr, "__delete__", _ddel)
+set_a(DynDescr, "__delete__", _ddel)
 print("3_after_add_delete:", h.x)
 delattr(h, "x")
 print("3_after_del_call:", h.__dict__.get("_deleted"))
 
 # Remove __delete__ dynamically -> reverts to NON-data descriptor!
-delattr(DynDescr, "__delete__")
+del_a(DynDescr, "__delete__")
 print("3_after_del_delete:", h.x)
 
 # 4. Shadowing a class attribute on an instance, then deleting the instance attribute
@@ -107,7 +113,7 @@ D2 = type("D2", (), {"tag": "d2"})
 Child = type("Child", (D1,), {})
 ch = Child()
 print("5_before_bases:", [ch.tag for _ in range(5)][-1])
-setattr(Child, "__bases__", (D2,))
+set_a(Child, "__bases__", (D2,))
 print("5_after_bases:", ch.tag)
 
 # 6. Dynamic __hash__ mutation after caching
@@ -119,7 +125,7 @@ class Hashable:
 
 ho = Hashable(7)
 print("6_hash_before:", hash(ho))
-setattr(Hashable, "__hash__", lambda self: self.n * 100)
+set_a(Hashable, "__hash__", lambda self: self.n * 100)
 print("6_hash_after:", hash(ho))
 
 # 7. GC safety: creating and dropping dynamic classes/instances in a loop must not be pinned by MRO cache
