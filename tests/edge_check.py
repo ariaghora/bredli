@@ -116,10 +116,7 @@ def cases(seed: int, nrandom: int) -> list[tuple[str, str]]:
         sa, sb, sc = r.choice(bounds), r.choice(bounds), r.choice(bounds[:1] + ["1", "-1", "2", "-2", "3", str(INT_MAX), "4611686018427387904", "-4611686018427387904"])
         sl = slice(*(None if x == "N" else int(x) for x in (sa, sb, sc)))
         res = rg[sl]
-        if all(fits(v) for v in (res.start, res.stop, res.step)):
-            out.append((f"slice {a} {b} {c} {sa} {sb} {sc}", f"O {res!r}"))
-        else:
-            out.append((f"slice {a} {b} {c} {sa} {sb} {sc}", "E OverflowError"))
+        out.append((f"slice {a} {b} {c} {sa} {sb} {sc}", f"O {res!r}"))
         for v in [r.choice(rng_vals) for _ in range(3)] + [a, a + c if fits(a + c) else a, b, rg[n - 1] if n else a]:
             if fits(v):
                 out.append((f"in {a} {b} {c} {v}", f"O {v in rg}"))

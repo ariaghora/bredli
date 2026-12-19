@@ -310,7 +310,11 @@ static int64_t pl_obj_hash(rt_val o, const char **bad)
         return h;
     }
     rt_val r = call_self(fn, o, NULL, 0);
-    if (rt_val_is_big(r)) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
+    if (rt_val_is_big(r)) {
+        rt_int iv;
+        int64_t h = rt_big_to_i64(r, &iv) ? iv : rt_big_hash(r);
+        return h == -1 ? -2 : h;
+    }
     if (!rt_val_is_int(r) && !rt_val_is_bool(r)) rt_fail("TypeError", "__hash__ method should return an integer");
     return rt_val_i48(r) == -1 ? -2 : rt_val_i48(r);
 }

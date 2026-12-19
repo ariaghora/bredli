@@ -756,7 +756,11 @@ int64_t rt_obj_hash(rt_val o, const char **bad)
     if (hres == MRO_HASH_UNHASHABLE) { *bad = c->name; return 0; }
     if (hres == MRO_HASH_CUSTOM) {
         rt_val r = call_special(o, c, hfn, NULL, 0);
-        if (rt_val_is_big(r)) { int64_t h = rt_big_hash(r); return h == -1 ? -2 : h; }
+        if (rt_val_is_big(r)) {
+            rt_int iv;
+            int64_t h = rt_big_to_i64(r, &iv) ? iv : rt_big_hash(r);
+            return h == -1 ? -2 : h;
+        }
         if (!rt_val_is_int(r) && !rt_val_is_bool(r)) rt_fail("TypeError", "__hash__ method should return an integer");
         return rt_val_i48(r) == -1 ? -2 : rt_val_i48(r);
     }

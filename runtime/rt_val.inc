@@ -945,7 +945,7 @@ rt_val rt_val_slice(rt_val x, rt_val a, rt_val b, rt_val c)
         rt_int ns64, ne64, nstep64;
         rt_wide_add_i64(&ns, r->start);
         rt_wide_add_i64(&ne, r->start);
-        if (!rt_wide_to_i64(ns, &ns64) || !rt_wide_to_i64(ne, &ne64) || !rt_wide_to_i64(nstep, &nstep64)) rt_overflow();
+        if (!rt_wide_to_i64(ns, &ns64) || !rt_wide_to_i64(ne, &ne64) || !rt_wide_to_i64(nstep, &nstep64)) return range_slice_pint(r, a, b, c);
         return rt_val_range(ns64, ne64, nstep64);
     }
     if (rt_val_is_list(x)) return rt_val_list(rt_list_slice(rt_val_list_ptr(x), ha, ia, hb, ib, hc, ic));
