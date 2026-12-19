@@ -7961,6 +7961,8 @@ static rt_val ev_build_math_module(void)
     return mod;
 }
 
+static bool ev_hydrate_module_attr(rt_val mod, const rt_name *nm);
+
 static bool ev_dyn_import(rt_str full, rt_val *out);
 
 static rt_val ev_import_module(const char *name)
@@ -8429,7 +8431,19 @@ static EvRes ev_exec_stmt(EvFrame *F, EvNode *n)
             EvAlias a = n->u.imp.aliases[i];
             const rt_name *nm = rt_name_c(a.name);
             if (!rt_val_hasattr(mod, nm)) {
-                rt_fail_fmt("ImportError", "cannot import name '%s' from '%s'", a.name, n->u.imp.module);
+                size_t mlen = strlen(n->u.imp.module), alen = strlen(a.name);
+                char *sub = rt_alloc_atomic(mlen + 1 + alen + 1);
+                memcpy(sub, n->u.imp.module, mlen);
+                sub[mlen] = '.';
+                memcpy(sub + mlen + 1, a.name, alen + 1);
+                rt_val submod;
+                if (ev_dyn_import(make_str(sub, mlen + 1 + alen), &submod)) {
+                    ev_store_name(F, a.bind_node, submod);
+                    continue;
+                }
+                if (!ev_hydrate_module_attr(mod, nm)) {
+                    rt_fail_fmt("ImportError", "cannot import name '%s' from '%s'", a.name, n->u.imp.module);
+                }
             }
             ev_store_name(F, a.bind_node, rt_val_getattr(mod, nm));
         }
@@ -10794,7 +10808,8 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
             } else {
                 sb_puts(".py");
             }
-            rt_str fpath = sb_take(mark);
+            rt_str fpath_raw = sb_take(mark);
+            rt_str fpath = make_str(fpath_raw.p, (size_t)fpath_raw.len);
             FILE *fp = fopen(fpath.p, "rb");
             if (!fp) continue;
             if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); continue; }
@@ -10839,6 +10854,57 @@ static bool ev_dyn_import(rt_str full, rt_val *out)
         }
     }
     return false;
+}
+
+static bool ev_hydrate_module_attr(rt_val mod, const rt_name *nm)
+{
+    if (mod.tag != RT_T_OBJ) return false;
+    rt_val dflt = { RT_T_DUMMY, { 0 } };
+    rt_val marker = rt_val_getattr_default(mod, rt_name_c("__canopy_hydrated__"), dflt);
+    if (marker.tag != RT_T_DUMMY) return false;
+    rt_val fval = rt_val_getattr_default(mod, rt_name_c("__file__"), dflt);
+    if (fval.tag != RT_T_STR || fval.v.s->len < 4) return false;
+    rt_str fpath = make_str(fval.v.s->p, (size_t)fval.v.s->len);
+    if (memcmp(fpath.p + fpath.len - 3, ".py", 3) != 0) return false;
+    FILE *fp = fopen(fpath.p, "rb");
+    if (!fp) return false;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return false; }
+    long fsz = ftell(fp);
+    if (fsz < 0) { fclose(fp); return false; }
+    rewind(fp);
+    char *buf = rt_alloc_atomic((size_t)fsz + 1);
+    size_t got = fsz > 0 ? fread(buf, 1, (size_t)fsz, fp) : 0;
+    fclose(fp);
+    buf[got] = '\0';
+
+    nm_set(mod.v.o, "__canopy_hydrated__", rt_val_bool(1));
+    rt_dict *scratch = rt_dict_new();
+    rt_val mname = rt_val_getattr_default(mod, rt_name_c("__name__"), cstr_val(""));
+    rt_val mpkg = rt_val_getattr_default(mod, rt_name_c("__package__"), cstr_val(""));
+    rt_dict_set(scratch, cstr_val("__name__"), mname);
+    rt_dict_set(scratch, cstr_val("__file__"), rt_val_str(fpath));
+    rt_dict_set(scratch, cstr_val("__package__"), mpkg);
+    rt_val sdict = rt_val_dict(scratch);
+    rt_try tr;
+    rt_try_push(&tr);
+    if (RT_SETJMP(tr.jb) == 0) {
+        EvCode *code = ev_compile_internal(buf, (int64_t)got, fpath.p, EV_MODE_EXEC);
+        rt_val eargs[4] = { rt_val_obj(&code->hdr), sdict, sdict, rt_val_none() };
+        (void)ev_exec_impl(eargs, 4);
+        rt_try_pop(&tr);
+    } else {
+        (void)rt_try_caught(&tr);
+        return false;
+    }
+    for (int64_t i = 0; i < scratch->nent; i++) {
+        rt_val k = scratch->ent[i].key;
+        if (k.tag != RT_T_STR) continue;
+        const rt_name *kn = rt_name_intern(*k.v.s);
+        if (!rt_val_hasattr(mod, kn)) {
+            rt_val_setattr(mod, kn, scratch->ent[i].value);
+        }
+    }
+    return rt_val_hasattr(mod, nm);
 }
 
 void rt_reg_mod__eval(void)
