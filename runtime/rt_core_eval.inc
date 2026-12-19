@@ -1347,7 +1347,7 @@ static void ev_nvec_push(EvNodeVec *v, EvNode *n)
 {
     if (v->len == v->cap) {
         int ncap = v->cap ? v->cap * 2 : 4;
-        EvNode **ni = (EvNode **)rt_alloc((size_t)ncap * sizeof(EvNode *));
+        EvNode **ni = (EvNode **)rt_alloc_kind((size_t)ncap * sizeof(EvNode *), RT_GCK_PTRS);
         if (v->len > 0) memcpy(ni, v->items, (size_t)v->len * sizeof(EvNode *));
         v->items = ni;
         v->cap = ncap;
@@ -1666,8 +1666,7 @@ struct EvNode {
 
 static EvNode *ev_node(EvNodeKind kind, int line)
 {
-    EvNode *n = (EvNode *)rt_alloc(sizeof *n);
-    memset(n, 0, sizeof *n);
+    EvNode *n = (EvNode *)rt_alloc_kind(sizeof *n, RT_GCK_IMMUTABLE);
     n->kind = kind;
     n->line = line;
     return n;
@@ -1890,7 +1889,7 @@ static EvParams ev_parse_params(EvParser *P, EvTokKind end_tok, int allow_ann)
         }
         if (ps.len == cap) {
             int ncap = cap ? cap * 2 : 4;
-            EvParam *ni = (EvParam *)rt_alloc((size_t)ncap * sizeof(EvParam));
+            EvParam *ni = (EvParam *)rt_alloc_kind((size_t)ncap * sizeof(EvParam), RT_GCK_IMMUTABLE);
             if (ps.len > 0) memcpy(ni, ps.items, (size_t)ps.len * sizeof(EvParam));
             ps.items = ni;
             cap = ncap;
@@ -1924,7 +1923,7 @@ static void ev_fpart_push(EvFStrPart **arr, int *len, int *cap, EvFStrPart part)
 {
     if (*len == *cap) {
         int ncap = *cap ? (*cap * 2) : 4;
-        EvFStrPart *na = (EvFStrPart *)rt_alloc((size_t)ncap * sizeof(EvFStrPart));
+        EvFStrPart *na = (EvFStrPart *)rt_alloc_kind((size_t)ncap * sizeof(EvFStrPart), RT_GCK_IMMUTABLE);
         if (*len > 0) memcpy(na, *arr, (size_t)(*len) * sizeof(EvFStrPart));
         *arr = na;
         *cap = ncap;
@@ -2703,7 +2702,7 @@ static EvCallArg *ev_parse_call_args(EvParser *P, int *out_n)
     while (P->lex.cur.kind != EV_TOK_RPAREN && P->lex.cur.kind != EV_TOK_EOF) {
         if (len == cap) {
             int ncap = cap ? cap * 2 : 4;
-            EvCallArg *na = (EvCallArg *)rt_alloc((size_t)ncap * sizeof(EvCallArg));
+            EvCallArg *na = (EvCallArg *)rt_alloc_kind((size_t)ncap * sizeof(EvCallArg), RT_GCK_IMMUTABLE);
             if (len > 0) memcpy(na, args, (size_t)len * sizeof(EvCallArg));
             args = na;
             cap = ncap;
@@ -3066,7 +3065,7 @@ static EvNode *ev_parse_comparison(EvParser *P)
         if (len == cap) {
             int ncap = cap ? cap * 2 : 4;
             EvOp *no = (EvOp *)rt_alloc_atomic((size_t)ncap * sizeof(EvOp));
-            EvNode **nc = (EvNode **)rt_alloc((size_t)ncap * sizeof(EvNode *));
+            EvNode **nc = (EvNode **)rt_alloc_kind((size_t)ncap * sizeof(EvNode *), RT_GCK_PTRS);
             if (len > 0) {
                 memcpy(no, ops, (size_t)len * sizeof(EvOp));
                 memcpy(nc, comps, (size_t)len * sizeof(EvNode *));
@@ -4739,8 +4738,7 @@ struct EvScope {
 
 static EvScope *ev_scope_new(EvScopeKind kind, EvScope *parent, const char *filename, const char *name, const char *qualname)
 {
-    EvScope *sc = (EvScope *)rt_alloc(sizeof *sc);
-    memset(sc, 0, sizeof *sc);
+    EvScope *sc = (EvScope *)rt_alloc_kind(sizeof *sc, RT_GCK_IMMUTABLE);
     sc->kind = kind;
     sc->parent = parent;
     sc->filename = filename;
@@ -4763,7 +4761,7 @@ static void ev_strlist_add(const char ***arr, int *len, int *cap, const char *s)
     if (ev_strlist_find(*arr, *len, s) >= 0) return;
     if (*len == *cap) {
         int ncap = *cap ? *cap * 2 : 4;
-        const char **na = (const char **)rt_alloc((size_t)ncap * sizeof(const char *));
+        const char **na = (const char **)rt_alloc_kind((size_t)ncap * sizeof(const char *), RT_GCK_PTRS);
         if (*len > 0) memcpy(na, *arr, (size_t)(*len) * sizeof(const char *));
         *arr = na;
         *cap = ncap;
@@ -4777,7 +4775,7 @@ static int ev_scope_add_local(EvScope *sc, const char *name)
     if (idx >= 0) return idx;
     if (sc->nlocals == sc->cap_locals) {
         int ncap = sc->cap_locals ? sc->cap_locals * 2 : 8;
-        const char **nl = (const char **)rt_alloc((size_t)ncap * sizeof(const char *));
+        const char **nl = (const char **)rt_alloc_kind((size_t)ncap * sizeof(const char *), RT_GCK_PTRS);
         uint8_t *nc = (uint8_t *)rt_alloc_atomic((size_t)ncap);
         memset(nc, 0, (size_t)ncap);
         if (sc->nlocals > 0) {
@@ -4808,7 +4806,7 @@ static int ev_scope_add_free(EvScope *sc, const char *name, int from_free, int p
     if (idx >= 0) return idx;
     if (sc->nfrees == sc->cap_frees) {
         int ncap = sc->cap_frees ? sc->cap_frees * 2 : 4;
-        EvFreeSpec *nf = (EvFreeSpec *)rt_alloc((size_t)ncap * sizeof(EvFreeSpec));
+        EvFreeSpec *nf = (EvFreeSpec *)rt_alloc_kind((size_t)ncap * sizeof(EvFreeSpec), RT_GCK_IMMUTABLE);
         if (sc->nfrees > 0) memcpy(nf, sc->frees, (size_t)sc->nfrees * sizeof(EvFreeSpec));
         sc->frees = nf;
         sc->cap_frees = ncap;
@@ -7179,17 +7177,20 @@ static rt_val ev_make_func(EvFrame *F, EvNode *fn)
     for (int i = 0; i < ps->len; i++) {
         if ((ps->items[i].kind == 0 || ps->items[i].kind == 1) && ps->items[i].dflt) npos_dflt++;
     }
-    rt_val *pos_dflts = npos_dflt > 0 ? (rt_val *)rt_alloc((size_t)npos_dflt * sizeof(rt_val)) : NULL;
+    rt_val *pos_dflts = npos_dflt > 0 ? (rt_val *)rt_alloc_kind((size_t)npos_dflt * sizeof(rt_val), RT_GCK_VALS) : NULL;
     int pi = 0;
     for (int i = 0; i < ps->len; i++) {
         if ((ps->items[i].kind == 0 || ps->items[i].kind == 1) && ps->items[i].dflt) {
-            pos_dflts[pi++] = ev_eval_expr(F, ps->items[i].dflt);
+            rt_val dv = ev_eval_expr(F, ps->items[i].dflt);
+            pos_dflts[pi] = dv;
+            rt_gc_wb_val(&pos_dflts[pi], dv);
+            pi++;
         }
     }
 
     int nnamed = ps->npos + ps->nkwonly;
     static const char *const ev_empty_pnames[1] = { NULL };
-    const char **pnames = nnamed > 0 ? (const char **)rt_alloc((size_t)nnamed * sizeof(const char *)) : NULL;
+    const char **pnames = nnamed > 0 ? (const char **)rt_alloc_kind((size_t)nnamed * sizeof(const char *), RT_GCK_PTRS) : NULL;
     const char *const *pnames_arg = pnames ? (const char *const *)pnames : (ps->varkw_idx >= 0 ? ev_empty_pnames : NULL);
     int ni = 0;
     for (int i = 0; i < ps->len; i++) {
@@ -7202,21 +7203,22 @@ static rt_val ev_make_func(EvFrame *F, EvNode *fn)
     int need_sig = (ps->nposonly > 0 || ps->nkwonly > 0 || ps->varargs_idx >= 0 || ps->varkw_idx >= 0);
     rt_sig *sig = NULL;
     if (need_sig) {
-        sig = (rt_sig *)rt_alloc(sizeof *sig);
-        memset(sig, 0, sizeof *sig);
+        sig = (rt_sig *)rt_alloc_kind(sizeof *sig, RT_GCK_IMMUTABLE);
         sig->nposonly = ps->nposonly;
         sig->nkwonly = ps->nkwonly;
         sig->varargs = (ps->varargs_idx >= 0) ? 1 : 0;
         sig->varkw = (ps->varkw_idx >= 0) ? 1 : 0;
         if (ps->nkwonly > 0) {
             uint8_t *kwhas = (uint8_t *)rt_alloc_atomic((size_t)ps->nkwonly);
-            rt_val *kwvals = (rt_val *)rt_alloc((size_t)ps->nkwonly * sizeof(rt_val));
+            rt_val *kwvals = (rt_val *)rt_alloc_kind((size_t)ps->nkwonly * sizeof(rt_val), RT_GCK_VALS);
             int ki = 0;
             for (int i = 0; i < ps->len; i++) {
                 if (ps->items[i].kind == 3) {
                     if (ps->items[i].dflt) {
                         kwhas[ki] = 2;
-                        kwvals[ki] = ev_eval_expr(F, ps->items[i].dflt);
+                        rt_val kv = ev_eval_expr(F, ps->items[i].dflt);
+                        kwvals[ki] = kv;
+                        rt_gc_wb_val(&kwvals[ki], kv);
                     } else {
                         kwhas[ki] = 0;
                         kwvals[ki] = ev_val_dummy();
@@ -7226,22 +7228,26 @@ static rt_val ev_make_func(EvFrame *F, EvNode *fn)
             }
             sig->kwhasdef = kwhas;
             sig->kwvals = kwvals;
+            rt_gc_wb(sig);
         }
     }
 
     /* Capture closure cells from enclosing frame */
-    EvFuncEnv *fenv = (EvFuncEnv *)rt_obj_new(&ev_func_env_cls, sizeof *fenv);
+    rt_class_ready_inline(&ev_func_env_cls);
+    EvFuncEnv *fenv = (EvFuncEnv *)rt_alloc_kind(sizeof *fenv, RT_GCK_IMMUTABLE);
+    fenv->hdr.cls = &ev_func_env_cls;
     fenv->func_node = fn;
     fenv->scope = sc;
     fenv->globals = F->globals;
     fenv->builtins = F->builtins;
     fenv->nfree = sc->nfrees;
     if (sc->nfrees > 0) {
-        fenv->free_cells = (rt_val *)rt_alloc((size_t)sc->nfrees * sizeof(rt_val));
+        fenv->free_cells = (rt_val *)rt_alloc_kind((size_t)sc->nfrees * sizeof(rt_val), RT_GCK_VALS);
         for (int i = 0; i < sc->nfrees; i++) {
             EvFreeSpec fs = sc->frees[i];
             fenv->free_cells[i] = fs.from_free ? F->frees[fs.parent_idx] : F->slots[fs.parent_idx];
         }
+        rt_gc_wb(fenv);
     }
 
     rt_func *f = sig
@@ -10473,21 +10479,34 @@ static void ev_extract_source(rt_val src, const char *fn_name, const char **out_
 static EvCode *ev_compile_internal(const char *src, size_t len, const char *filename, int mode)
 {
     ev_init_types();
-    EvNode *root = ev_parse_source(src, len, filename, mode);
-    EvScope *mod_scope = ev_scope_new(EV_SCOPE_MODULE, NULL, filename, "<module>", "<module>");
-    ev_scope_collect(mod_scope, root);
-    ev_scope_finalize_locals(mod_scope, 0, 1);
-    ev_scope_resolve(mod_scope, root, 0);
+    rt_gc_imm_begin();
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        EvNode *root = ev_parse_source(src, len, filename, mode);
+        EvScope *mod_scope = ev_scope_new(EV_SCOPE_MODULE, NULL, filename, "<module>", "<module>");
+        ev_scope_collect(mod_scope, root);
+        ev_scope_finalize_locals(mod_scope, 0, 1);
+        ev_scope_resolve(mod_scope, root, 0);
 
-    EvCode *code = (EvCode *)rt_obj_new(&rt_type_code, sizeof *code);
-    code->filename = ev_strdup(filename);
-    code->name = "<module>";
-    code->qualname = "<module>";
-    code->mode = mode;
-    code->firstlineno = 1;
-    code->root = root;
-    code->scope = mod_scope;
-    return code;
+        rt_class_ready_inline(&rt_type_code);
+        EvCode *code = (EvCode *)rt_alloc_kind(sizeof *code, RT_GCK_IMMUTABLE);
+        code->hdr.cls = &rt_type_code;
+        code->filename = ev_strdup(filename);
+        code->name = "<module>";
+        code->qualname = "<module>";
+        code->mode = mode;
+        code->firstlineno = 1;
+        code->root = root;
+        code->scope = mod_scope;
+        rt_try_pop(&t);
+        rt_gc_imm_end();
+        return code;
+    } else {
+        rt_val exc = rt_try_caught(&t);
+        rt_gc_imm_end();
+        rt_raise_again(exc);
+    }
 }
 
 static rt_val ev_run_code(EvCode *code, rt_val globals, rt_val locals, int want_value)
@@ -10691,7 +10710,19 @@ static rt_val ev_compile_impl(rt_val *a, int64_t n)
         if (mode == EV_MODE_EVAL) {
             while (len > 0 && (*p == ' ' || *p == '\t')) { p++; len--; }
         }
-        EvNode *root = ev_parse_source(p, len, filename, mode);
+        rt_gc_imm_begin();
+        rt_try t;
+        rt_try_push(&t);
+        EvNode *root = NULL;
+        if (RT_SETJMP(t.jb) == 0) {
+            root = ev_parse_source(p, len, filename, mode);
+            rt_try_pop(&t);
+            rt_gc_imm_end();
+        } else {
+            rt_val exc = rt_try_caught(&t);
+            rt_gc_imm_end();
+            rt_raise_again(exc);
+        }
         return ev_root_to_ast(root, mode);
     }
 

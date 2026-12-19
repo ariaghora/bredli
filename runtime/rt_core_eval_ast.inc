@@ -1546,37 +1546,50 @@ static EvNode *ev_ast_to_stmt(rt_val v)
 
 static EvCode *ev_compile_from_ast(rt_val ast_node, const char *filename, int mode)
 {
-    rt_class *c = rt_val_obj_ptr(ast_node)->cls;
-    EvNode *root = NULL;
-    if (mode == EV_MODE_EVAL) {
-        if (c != rt_ast_class(RT_AST_EXPRESSION)) {
-            rt_fail_fmt("TypeError", "expected Expression node, got %s", c->name);
+    rt_gc_imm_begin();
+    rt_try t;
+    rt_try_push(&t);
+    if (RT_SETJMP(t.jb) == 0) {
+        rt_class *c = rt_val_obj_ptr(ast_node)->cls;
+        EvNode *root = NULL;
+        if (mode == EV_MODE_EVAL) {
+            if (c != rt_ast_class(RT_AST_EXPRESSION)) {
+                rt_fail_fmt("TypeError", "expected Expression node, got %s", c->name);
+            }
+            root = ev_ast_to_expr(rt_val_getattr(ast_node, rt_name_c("body")));
+        } else if (mode == EV_MODE_SINGLE) {
+            if (c != rt_ast_class(RT_AST_INTERACTIVE)) {
+                rt_fail_fmt("TypeError", "expected Interactive node, got %s", c->name);
+            }
+            root = ev_ast_list_to_suite(rt_val_getattr(ast_node, rt_name_c("body")), 1);
+        } else {
+            if (c != rt_ast_class(RT_AST_MODULE)) {
+                rt_fail_fmt("TypeError", "expected Module node, got %s", c->name);
+            }
+            root = ev_ast_list_to_suite(rt_val_getattr(ast_node, rt_name_c("body")), 1);
         }
-        root = ev_ast_to_expr(rt_val_getattr(ast_node, rt_name_c("body")));
-    } else if (mode == EV_MODE_SINGLE) {
-        if (c != rt_ast_class(RT_AST_INTERACTIVE)) {
-            rt_fail_fmt("TypeError", "expected Interactive node, got %s", c->name);
-        }
-        root = ev_ast_list_to_suite(rt_val_getattr(ast_node, rt_name_c("body")), 1);
+
+        EvScope *mod_scope = ev_scope_new(EV_SCOPE_MODULE, NULL, filename, "<module>", "<module>");
+        ev_scope_collect(mod_scope, root);
+        ev_scope_finalize_locals(mod_scope, 0, 1);
+        ev_scope_resolve(mod_scope, root, 0);
+
+        rt_class_ready_inline(&rt_type_code);
+        EvCode *code = (EvCode *)rt_alloc_kind(sizeof *code, RT_GCK_IMMUTABLE);
+        code->hdr.cls = &rt_type_code;
+        code->filename = ev_strdup(filename);
+        code->name = "<module>";
+        code->qualname = "<module>";
+        code->mode = mode;
+        code->firstlineno = 1;
+        code->root = root;
+        code->scope = mod_scope;
+        rt_try_pop(&t);
+        rt_gc_imm_end();
+        return code;
     } else {
-        if (c != rt_ast_class(RT_AST_MODULE)) {
-            rt_fail_fmt("TypeError", "expected Module node, got %s", c->name);
-        }
-        root = ev_ast_list_to_suite(rt_val_getattr(ast_node, rt_name_c("body")), 1);
+        rt_val exc = rt_try_caught(&t);
+        rt_gc_imm_end();
+        rt_raise_again(exc);
     }
-
-    EvScope *mod_scope = ev_scope_new(EV_SCOPE_MODULE, NULL, filename, "<module>", "<module>");
-    ev_scope_collect(mod_scope, root);
-    ev_scope_finalize_locals(mod_scope, 0, 1);
-    ev_scope_resolve(mod_scope, root, 0);
-
-    EvCode *code = (EvCode *)rt_obj_new(&rt_type_code, sizeof *code);
-    code->filename = ev_strdup(filename);
-    code->name = "<module>";
-    code->qualname = "<module>";
-    code->mode = mode;
-    code->firstlineno = 1;
-    code->root = root;
-    code->scope = mod_scope;
-    return code;
 }
