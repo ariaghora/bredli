@@ -131,8 +131,10 @@ def test_bool_vs_int() -> None:
     assert not isinstance(0, bool)
     assert True == 1 and 1 == True
     assert False == 0 and 0 == False
-    assert True is not 1
-    assert False is not 0
+    one: object = 1
+    zero: object = 0
+    assert True is not one
+    assert False is not zero
     assert hash(True) == hash(1) == hash(1.0)
     assert hash(False) == hash(0) == hash(0.0) == hash(-0.0)
     d1: dict[object, str] = {1: "one", True: "true"}
