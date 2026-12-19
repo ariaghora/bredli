@@ -452,7 +452,7 @@ p_file_has_set_name :: proc() -> bool {
 	if p_set_name_seen == 0 {
 		p_set_name_seen = 1
 		for i := 0; p_tok_kind(i) != .Endmarker; i += 1 {
-			if p_tok_kind(i) == .Name && (p_tok_text(i) == "__set_name__" || p_tok_text(i) == "__dict__") {
+			if p_tok_kind(i) == .Name && (p_tok_text(i) == "__set_name__" || p_tok_text(i) == "__dict__" || p_tok_text(i) == "cached_property") {
 				p_set_name_seen = 2
 				break
 			}
@@ -502,6 +502,18 @@ p_body_has_class :: proc() -> bool {
 			stmt_start = true
 		case .Newline:
 			stmt_start = true
+		case .Op:
+			if stmt_start && depth == 1 && p_tok_text(i) == "@" {
+				dec_nm := p_tok_text(i + 1) if p_tok_kind(i + 1) == .Name else ""
+				is_builtin_dec := (dec_nm == "property" || dec_nm == "staticmethod" || dec_nm == "classmethod") && p_tok_kind(i + 2) == .Newline
+				is_prop_acc := p_tok_kind(i + 1) == .Name && p_tok_kind(i + 2) == .Op && p_tok_text(i + 2) == "." &&
+					p_tok_kind(i + 3) == .Name && (p_tok_text(i + 3) == "setter" || p_tok_text(i + 3) == "deleter" || p_tok_text(i + 3) == "getter") &&
+					p_tok_kind(i + 4) == .Newline
+				if !is_builtin_dec && !is_prop_acc {
+					return true
+				}
+			}
+			stmt_start = false
 		case .Name:
 			if (stmt_start && (p_tok_text(i) == "class" || (depth == 1 && rtc_body_stmt_keyword(p_tok_text(i))))) || rtc_marker_name(p_tok_text(i)) {
 				return true
