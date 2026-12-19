@@ -221,11 +221,11 @@ def test_list_int_and_sum_fastpath() -> None:
 
     empty: list[int] = []
     s_empty_bool: object = True
-    sentinel: int = 777
-    for sentinel in empty:
-        s_empty_bool += sentinel  # type: ignore[operator]
+    loop_marker: int = 777
+    for loop_marker in empty:
+        s_empty_bool += loop_marker  # type: ignore[operator]
     assert s_empty_bool is True
-    assert sentinel == 777
+    assert loop_marker == 777
 
     s_flt: float = 0.5
     for v in [1 << 50, 2]:
