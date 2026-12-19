@@ -141,6 +141,7 @@ static rt_val abc_f_subclasscheck(rt_val *a, int64_t n)
     if (d->negative_version < abc_counter) {
         d->negative = rt_set_empty(0);
         d->negative_version = abc_counter;
+        rt_gc_wb_val(d, d->negative);
     } else if (abc_in(d->negative, subclass)) {
         return rt_val_bool(0);
     }

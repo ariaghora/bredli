@@ -148,6 +148,7 @@ static rt_val property_init(rt_val *a, int64_t n)
     p->fset = n > 2 ? a[2] : rt_val_none();
     p->fdel = n > 3 ? a[3] : rt_val_none();
     p->doc = n > 4 ? a[4] : rt_val_none();
+    rt_gc_wb(p);
     descr_live++;
     return rt_val_none();
 }
@@ -156,7 +157,9 @@ static rt_val fnwrap_init(rt_val *a, int64_t n, int kind, const char *name)
 {
     if (n < 1 || descr_kind(a[0]) != kind) rt_fail_fmt("TypeError", "descriptor '__init__' requires a '%s' object", name);
     if (n != 2) rt_fail_fmt("TypeError", "%s expected 1 argument, got %lld", name, (long long)(n - 1));
-    ((rt_fnwrap *)rt_val_obj_ptr(a[0]))->fn = a[1];
+    rt_fnwrap *w = (rt_fnwrap *)rt_val_obj_ptr(a[0]);
+    w->fn = a[1];
+    rt_gc_wb_val(w, a[1]);
     descr_live++;
     return rt_val_none();
 }

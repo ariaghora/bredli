@@ -247,7 +247,11 @@ static void set_merge(rt_set *so, const rt_set *other)
     if ((uint64_t)(so->fill + other->used) * 5 >= (uint64_t)so->mask * 3) set_table_resize(so, (so->used + other->used) * 2);
     if (so->fill == 0 && so->mask == other->mask && other->fill == other->used) {
         for (int64_t i = 0; i <= other->mask; i++) {
-            if (!rt_val_is_set_null(other->table[i].key)) { so->table[i].key = other->table[i].key; so->table[i].hash = other->table[i].hash; }
+            if (!rt_val_is_set_null(other->table[i].key)) {
+                so->table[i].key = other->table[i].key;
+                so->table[i].hash = other->table[i].hash;
+                rt_gc_wb_val(&so->table[i], other->table[i].key);
+            }
         }
         so->fill = other->fill;
         so->used = other->used;
