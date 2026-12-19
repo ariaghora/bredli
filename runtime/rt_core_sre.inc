@@ -1692,15 +1692,22 @@ static rt_val sre_match_slice(const rt_sre_match *m, int64_t idx, rt_val def)
     if (m->is_bytes) {
         const unsigned char *bp = NULL;
         int64_t blen = 0;
-        if (!by_buf(m->string, &bp, &blen)) return def;
+        rt_val raw = m->string;
+        if (raw.tag == RT_T_OBJ && rt_cls_ops) {
+            rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTES);
+            if (raw.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTEARRAY);
+        }
+        if (!by_buf(raw, &bp, &blen)) return def;
         if (s > blen) s = blen;
         if (e > blen) e = blen;
         if (e < s) e = s;
         return by_new(RT_T_BYTES, bp + s, e - s);
     }
+    rt_val raw = m->string;
+    if (raw.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_STR);
     int64_t bs = m->bmark ? m->bmark[2 * idx] : s;
     int64_t be = m->bmark ? m->bmark[2 * idx + 1] : e;
-    return rt_val_str(make_str(m->string.v.s->p + bs, (size_t)(be - bs)));
+    return rt_val_str(make_str(raw.v.s->p + bs, (size_t)(be - bs)));
 }
 
 /* ---------- replacement template parsing & expansion (CPython 3.15.3 compatible) ---------- */
@@ -2006,13 +2013,20 @@ static void sre_tmpl_expand_into(const sre_parsed_tmpl *t, const rt_sre_match *m
             if (m->is_bytes) {
                 const unsigned char *bp = NULL;
                 int64_t blen = 0;
-                if (by_buf(m->string, &bp, &blen) && s <= blen && e <= blen && e > s) {
+                rt_val raw = m->string;
+                if (raw.tag == RT_T_OBJ && rt_cls_ops) {
+                    rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTES);
+                    if (raw.tag == RT_T_OBJ) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_BYTEARRAY);
+                }
+                if (by_buf(raw, &bp, &blen) && s <= blen && e <= blen && e > s) {
                     sre_buf_put(out, bp + s, (size_t)(e - s));
                 }
             } else {
+                rt_val raw = m->string;
+                if (raw.tag == RT_T_OBJ && rt_cls_ops) rt_cls_ops->pl_unwrap_tag(&raw, RT_T_STR);
                 int64_t bs = m->bmark ? m->bmark[2 * g] : s;
                 int64_t be = m->bmark ? m->bmark[2 * g + 1] : e;
-                if (be > bs) sre_buf_put(out, (const unsigned char *)(m->string.v.s->p + bs), (size_t)(be - bs));
+                if (be > bs) sre_buf_put(out, (const unsigned char *)(raw.v.s->p + bs), (size_t)(be - bs));
             }
         }
     }

@@ -1,5 +1,5 @@
 # Differential test for 1-arg dir(obj) on instances, classes, builtins, modules, and __dir__ protocol
-import math
+import sys
 
 
 class Base:
@@ -47,4 +47,4 @@ print("super_dir:", "b_attr" in sd, "extra_from_super" in sd, sd == sorted(sd))
 print("str_upper:", "upper" in dir("hi"), "split" in dir("hi"))
 print("list_append:", "append" in dir([]), "sort" in dir([]))
 print("dict_get:", "get" in dir({}), "items" in dir({}))
-print("math_sin:", "sin" in dir(math), "pi" in dir(math))
+print("sys_path:", "path" in dir(sys), "modules" in dir(sys))

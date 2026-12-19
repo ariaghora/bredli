@@ -1902,9 +1902,6 @@ ld_register :: proc(name_id: u32, f: Ld_Found, parent: int, pos: u32) -> int {
 		if intern_get(name_id) == "importlib._bootstrap" {
 			ld_expand_importlib_bootstrap(module_root)
 		}
-		if intern_get(name_id) == "importlib._bootstrap_external" {
-			ld_expand_importlib_bootstrap_external(module_root)
-		}
 		if intern_get(name_id) == "importlib" {
 			ld_expand_importlib_init(module_root)
 		}
@@ -2272,40 +2269,47 @@ ld_expand_importlib_bootstrap :: proc(root: u32) {
 	nodes[root].a = list_add(out[:])
 }
 
-ld_expand_importlib_bootstrap_external :: proc(root: u32) {
+ld_expand_importlib_init :: proc(root: u32) {
 	stmts := list_get(nodes[root].a)
 	for s in stmts {
 		nd := nodes[s]
-		if nd.kind == .Func_Def && intern_get(nd.a) == "_classify_pyc" {
-			pos := nd.pos
-			err := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("ImportError")}), b = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern("pyc bytecode not supported")})})})
-			r := node_add(Node{kind = .Raise, pos = pos, a = err})
+		if nd.kind == .Func_Def && intern_get(nd.a) == "import_module" {
 			body := list_get(nd.c)
-			nbody := make([dynamic]u32, 0, len(body) + 1, context.temp_allocator)
-			append(&nbody, r)
-			for bs in body {
-				append(&nbody, bs)
+			if len(body) == 0 {
+				break
 			}
+			last_idx := len(body) - 1
+			last_stmt := body[last_idx]
+			if nodes[last_stmt].kind != .Return {
+				break
+			}
+			pos := nodes[last_stmt].pos
+			// Wrap `return _bootstrap._gcd_import(name[level:], package, level)` so that when sys.path_hooks is empty,
+			// a ModuleNotFoundError falls back to Canopy's __import__(abs_name, None, None, ("_",), 0) -> rt_mod_run_lazy / ev_dyn_import
+			// without pulling all of importlib._bootstrap_external into every binary that imports importlib.
+			ph := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), b = intern("path_hooks")})
+			no_hooks := node_add(Node{kind = .Unary, pos = pos, op = .Not, a = ph})
+			lvl_gt0 := node_add(Node{kind = .Compare, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("level")}), b = list_add([]u32{u32(Op.Gt), node_add(Node{kind = .Int_Lit, pos = pos, a = 0})})})
+			slice_nd := node_add(Node{kind = .Slice, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("level")}), b = 0, c = 0})
+			name_tail := node_add(Node{kind = .Subscript, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("name")}), b = slice_nd})
+			res_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap")}), b = intern("_resolve_name")}), b = list_add([]u32{name_tail, node_add(Node{kind = .Name, pos = pos, a = intern("package")}), node_add(Node{kind = .Name, pos = pos, a = intern("level")})})})
+			abs_expr := node_add(Node{kind = .If_Exp, pos = pos, a = lvl_gt0, b = res_call, c = node_add(Node{kind = .Name, pos = pos, a = intern("name")})})
+			fl_tup := node_add(Node{kind = .Tuple_Display, pos = pos, a = list_add([]u32{node_add(Node{kind = .Str_Lit, pos = pos, a = intern("_")})})})
+			imp_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("__import__")}), b = list_add([]u32{abs_expr, node_add(Node{kind = .None_Lit, pos = pos}), node_add(Node{kind = .None_Lit, pos = pos}), fl_tup, node_add(Node{kind = .Int_Lit, pos = pos, a = 0})})})
+			inner_handler := node_add(Node{kind = .Except_Handler, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("ModuleNotFoundError")}), c = list_add([]u32{node_add(Node{kind = .Pass, pos = pos})})})
+			inner_try := node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{node_add(Node{kind = .Return, pos = pos, a = imp_call})}), b = list_add([]u32{inner_handler})})
+			if_fb := node_add(Node{kind = .If, pos = pos, a = no_hooks, b = list_add([]u32{inner_try})})
+			outer_handler := node_add(Node{kind = .Except_Handler, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("ModuleNotFoundError")}), c = list_add([]u32{if_fb, node_add(Node{kind = .Raise, pos = pos})})})
+			outer_try := node_add(Node{kind = .Try, pos = pos, a = list_add([]u32{last_stmt}), b = list_add([]u32{outer_handler})})
+			nbody := make([dynamic]u32, 0, len(body), context.temp_allocator)
+			for i := 0; i < last_idx; i += 1 {
+				append(&nbody, body[i])
+			}
+			append(&nbody, outer_try)
 			nodes[s].c = list_add(nbody[:])
 			break
 		}
 	}
-}
-
-ld_expand_importlib_init :: proc(root: u32) {
-	stmts := list_get(nodes[root].a)
-	out := make([dynamic]u32, 0, len(stmts) + 1, context.temp_allocator)
-	for s in stmts {
-		append(&out, s)
-	}
-	pos := nodes[root].pos
-	ph := node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), b = intern("path_hooks")})
-	cond := node_add(Node{kind = .Unary, pos = pos, op = .Not, a = ph})
-	setup_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap")}), b = intern("_setup")}), b = list_add([]u32{node_add(Node{kind = .Name, pos = pos, a = intern("sys")}), node_add(Node{kind = .Name, pos = pos, a = intern("_imp")})})})
-	inst_call := node_add(Node{kind = .Call, pos = pos, a = node_add(Node{kind = .Attribute, pos = pos, a = node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap_external")}), b = intern("_install")}), b = list_add([]u32{node_add(Node{kind = .Name, pos = pos, a = intern("_bootstrap")})})})
-	if_stmt := node_add(Node{kind = .If, pos = pos, a = cond, b = list_add([]u32{node_add(Node{kind = .Expr_Stmt, pos = pos, a = setup_call}), node_add(Node{kind = .Expr_Stmt, pos = pos, a = inst_call})})})
-	append(&out, if_stmt)
-	nodes[root].a = list_add(out[:])
 }
 
 ld_expand_makecodes :: proc(root: u32) {
