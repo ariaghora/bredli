@@ -7,8 +7,8 @@ import zipimport
 import pkgutil
 import pydoc
 
-print("frozen_is_bootstrap:", _frozen_importlib is importlib._bootstrap)
-print("frozen_ext_is_bootstrap_ext:", _frozen_importlib_external is importlib._bootstrap_external)
+print("frozen_eq_bootstrap:", _frozen_importlib == importlib._bootstrap, _frozen_importlib.__name__)
+print("frozen_ext_eq_bootstrap_ext:", _frozen_importlib_external == importlib._bootstrap_external, _frozen_importlib_external.__name__)
 print("zipimporter:", zipimport.zipimporter.__name__, issubclass(zipimport.ZipImportError, ImportError))
 print("zip_path_sep:", zipimport.path_sep, isinstance(zipimport._zip_directory_cache, dict))
 print("pkgutil_iter:", callable(pkgutil.iter_modules), callable(pkgutil.iter_importers))
